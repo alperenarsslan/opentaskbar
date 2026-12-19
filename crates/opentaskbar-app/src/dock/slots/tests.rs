@@ -106,6 +106,92 @@ fn chromium_browser_and_pwa_stay_separate_even_when_aggregating_by_exe() {
 }
 
 #[test]
+fn edge_profiles_keep_their_own_pins_and_windows() {
+    let exe = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+    let window = |hwnd, aumid: &str| RunningWindow {
+        hwnd,
+        pid: 7001,
+        title: "Edge".to_owned(),
+        exe_path: exe.to_owned(),
+        aumid: aumid.to_owned(),
+        is_foreground: false,
+    };
+    let windows = [
+        window(11, "MSEdge"),
+        window(12, "MSEdge.UserData.Profile1"),
+        window(13, "MSEdge.UserData.Profile2"),
+    ];
+    let browser_pin = PinnedApp {
+        name: "Edge".to_owned(),
+        launch_path: exe.to_owned(),
+        target_exe: Some(exe.to_owned()),
+        aumid: None,
+        icon_source: exe.to_owned(),
+    };
+    let profile_pin = PinnedApp {
+        name: "Work".to_owned(),
+        launch_path: r"C:\Users\Test\Work.lnk".to_owned(),
+        aumid: Some("MSEdge.UserData.Profile1".to_owned()),
+        icon_source: r"C:\Users\Test\Edge Profile.ico".to_owned(),
+        ..browser_pin.clone()
+    };
+    let settings = DockSettings::default();
+    let slots = build_slot_list(
+        &[browser_pin, profile_pin.clone()],
+        &windows,
+        None,
+        &settings,
+    );
+    let hwnds: Vec<_> = slots.iter().map(DockSlot::hwnds).collect();
+    assert_eq!(hwnds, [vec![11], vec![12], vec![13]]);
+    assert!(slots[0].pinned && slots[1].pinned && !slots[2].pinned);
+
+    // Pinning the remaining profile needs its own shortcut, never the bare executable.
+    let shortcut = r"C:\Users\Test\Home.lnk";
+    assert_eq!(
+        slot_pin_target(&slots[2], |_, id, _, _| {
+            assert_eq!(id, "MSEdge.UserData.Profile2");
+            Some(shortcut.to_owned())
+        })
+        .as_deref(),
+        Some(shortcut)
+    );
+    assert_eq!(slot_pin_target(&slots[2], |_, _, _, _| None), None);
+
+    // The default profile prefers its own shortcut but can fall back to the browser itself.
+    let running = build_slot_list(&[], &windows[..1], None, &settings);
+    assert_eq!(
+        slot_pin_target(&running[0], |_, _, _, _| None).as_deref(),
+        Some(running[0].launch_path.as_str())
+    );
+    // Windows may list the browser in AppsFolder, depending on its Start-menu shortcut.
+    for launch_path in [exe, r"shell:AppsFolder\MSEdge"] {
+        let mut slot = running[0].clone();
+        slot.launch_path = launch_path.to_owned();
+        assert_eq!(
+            slot_pin_target(&slot, |path, id, _, _| {
+                assert_eq!((path, id), (exe, "MSEdge"));
+                Some(shortcut.to_owned())
+            })
+            .as_deref(),
+            Some(shortcut)
+        );
+    }
+    // A registered web app keeps its AppsFolder target.
+    let mut web_app = running[0].clone();
+    web_app.aumid = Some("MSEdge._crx_abc".to_owned());
+    web_app.launch_path = r"shell:AppsFolder\MSEdge._crx_abc".to_owned();
+    assert_eq!(
+        slot_pin_target(&web_app, |_, _, _, _| None),
+        Some(web_app.launch_path.clone())
+    );
+
+    // With no window open the pin shows the profile's artwork, not the browser's.
+    let closed = build_slot_list(&[profile_pin], &[], None, &settings);
+    assert_eq!(closed[0].icon_source, r"C:\Users\Test\Edge Profile.ico");
+}
+
+#[test]
 fn preview_order_survives_activation_zorder_changes() {
     fn win(hwnd: usize, title: &str, foreground: bool) -> RunningWindow {
         RunningWindow {

@@ -2,6 +2,9 @@
 use crate::dock::sync::FrameGeometry;
 use crate::dock::*;
 use opentaskbar_core::wide;
+use opentaskbar_platform::pins::{
+    is_chromium_browser_exe, is_chromium_pwa_aumid, is_default_browser_aumid,
+};
 use std::borrow::Cow;
 use windows_sys::Win32::Graphics::Gdi::ValidateRect;
 use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
@@ -599,25 +602,33 @@ pub fn running_slot_identity(
 
 pub fn slot_pin_target(
     slot: &DockSlot,
-    resolve_chrome_pin: impl Fn(&str, &str, usize, u32) -> Option<String>,
+    resolve_browser_pin: impl Fn(&str, &str, usize, u32) -> Option<String>,
 ) -> Option<String> {
     if slot.pinned {
         return Some(slot.launch_path.clone());
     }
-    if apps_folder_aumid_from_spec(&slot.launch_path).is_some() {
-        return Some(slot.launch_path.clone());
+    let registered = apps_folder_aumid_from_spec(&slot.launch_path).is_some();
+    let browser_exe = std::iter::once(&slot.launch_path)
+        .chain(&slot.icon_candidates)
+        .find(|path| is_chromium_browser_exe(path));
+    if let Some((exe, id)) = browser_exe.zip(slot.aumid.as_deref()) {
+        let default_profile = is_default_browser_aumid(exe, id);
+        // Registered web apps launch through AppsFolder; a registered browser would open
+        // whichever profile was used last.
+        if default_profile || !registered {
+            let shortcut = slot
+                .windows
+                .iter()
+                .find_map(|window| resolve_browser_pin(exe, id, window.hwnd, window.pid));
+            // The executable alone cannot recreate a non-default profile or web app. It can
+            // stand in for the default profile, without its icon.
+            if shortcut.is_some() || !default_profile {
+                return shortcut;
+            }
+        }
     }
-    if is_chrome_exe(&slot.launch_path)
-        && let Some(id) = slot
-            .aumid
-            .as_deref()
-            .filter(|id| !id.eq_ignore_ascii_case("chrome"))
-    {
-        // The executable alone cannot recreate a non-default profile or web app.
-        return slot
-            .windows
-            .iter()
-            .find_map(|window| resolve_chrome_pin(&slot.launch_path, id, window.hwnd, window.pid));
+    if registered {
+        return Some(slot.launch_path.clone());
     }
     if let Some(aumid) = slot
         .aumid
@@ -643,45 +654,13 @@ fn is_chrome_exe(exe: &str) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("chrome.exe"))
 }
 
-/// Chromium-based browsers that share one executable across the main browser,
-/// separate profiles, and installed Progressive Web Apps (PWAs) differentiated
-/// by per-window `AppUserModelID`.
-fn is_chromium_browser_exe(exe: &str) -> bool {
-    Path::new(exe.trim())
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| {
-            name.eq_ignore_ascii_case("chrome.exe")
-                || name.eq_ignore_ascii_case("vivaldi.exe")
-                || name.eq_ignore_ascii_case("msedge.exe")
-                || name.eq_ignore_ascii_case("brave.exe")
-                || name.eq_ignore_ascii_case("opera.exe")
-                || name.eq_ignore_ascii_case("chromium.exe")
-                || name.eq_ignore_ascii_case("arc.exe")
-                || name.eq_ignore_ascii_case("thorium.exe")
-        })
-}
-
-/// Returns `true` when `aumid` identifies a Chromium-installed PWA
-/// (e.g. `Vivaldi._crx_<id>`, `Chrome._crx_<id>`, `MSEdge._crx_<id>`).
-fn is_chromium_pwa_aumid(aumid: &str) -> bool {
-    let lower = aumid.trim().to_ascii_lowercase();
-    lower.contains("._crx_") || lower.starts_with("crx_")
-}
-
 /// Whether a browser executable pin (`own_aumid`) is allowed to absorb a window
 /// group carrying `group_aumid` solely via executable path matching.
 fn browser_pin_matches_aumid(exe: &str, own_aumid: Option<&str>, group_aumid: &str) -> bool {
     if let Some(own) = own_aumid {
         return own.eq_ignore_ascii_case(group_aumid);
     }
-    if is_chromium_pwa_aumid(group_aumid) {
-        return false;
-    }
-    if is_chrome_exe(exe) {
-        return group_aumid.eq_ignore_ascii_case("chrome");
-    }
-    true
+    is_default_browser_aumid(exe, group_aumid)
 }
 
 /// Groups running windows AUMID-first whenever an AppUserModelID is present,

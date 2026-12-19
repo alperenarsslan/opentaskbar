@@ -2209,7 +2209,7 @@ impl DockState {
         let Some(slot) = self.slots.get(idx).cloned() else {
             return;
         };
-        let Some(pin_target) = slot_pin_target(&slot, pins::chrome_pin_target) else {
+        let Some(pin_target) = slot_pin_target(&slot, pins::browser_pin_target) else {
             tray::show_action_error(self.hwnd, &loc::t("ErrorPinAppUnavailable"));
             return;
         };
