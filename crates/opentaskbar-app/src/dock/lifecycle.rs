@@ -75,9 +75,9 @@ impl Lifecycle {
     }
 
     pub(crate) fn request_rebuild(&self, reason: RebuildReason) -> bool {
-        self.0
-            .compare_exchange(RUNNING, reason as u8, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+        self.update_state(Ordering::AcqRel, Ordering::Acquire, |state| {
+            (state == STARTING || state == RUNNING).then_some(reason as u8)
+        })
     }
 
     fn update_state(
@@ -143,7 +143,6 @@ mod tests {
     #[test]
     fn shutdown_supersedes_rebuild_and_preserves_first_reason() {
         let lifecycle = Lifecycle::new();
-        assert!(!lifecycle.request_rebuild(RebuildReason::Settings));
         lifecycle.running();
         assert!(lifecycle.request_rebuild(RebuildReason::Dpi));
         assert!(lifecycle.request_shutdown(ShutdownReason::UserExit));
@@ -170,5 +169,19 @@ mod tests {
         assert_eq!(lifecycle.take_rebuild(), None);
         lifecycle.running();
         assert!(lifecycle.request_rebuild(RebuildReason::Settings));
+    }
+
+    #[test]
+    fn startup_changes_are_coalesced_and_shutdown_wins_after_consumption() {
+        let lifecycle = Lifecycle::new();
+        assert!(lifecycle.request_rebuild(RebuildReason::Dpi));
+        assert!(!lifecycle.request_rebuild(RebuildReason::Settings));
+        lifecycle.running();
+        assert_eq!(lifecycle.take_rebuild(), Some(RebuildReason::Dpi));
+        assert!(lifecycle.request_shutdown(ShutdownReason::SystemShutdown));
+        lifecycle.running();
+        assert!(!lifecycle.request_rebuild(RebuildReason::DisplayTopology));
+        assert_eq!(lifecycle.take_rebuild(), None);
+        assert!(lifecycle.shutdown_requested());
     }
 }

@@ -144,8 +144,11 @@ impl DockState {
         let mut edited = self.settings.clone();
         if !self.settings.mirror_main_dock {
             let id = self.monitor.settings_id();
-            let baseline =
-                scoped_dock_settings(self.settings_baseline.clone(), id, self.is_secondary);
+            let baseline = scoped_dock_settings(
+                self.settings_baseline.clone(),
+                &self.monitor,
+                self.is_secondary,
+            );
             let pins = monitor_pin_snapshot(&edited);
             if pins != monitor_pin_snapshot(&baseline) {
                 edited.monitor_dock_pins.insert(id.to_owned(), pins);
@@ -154,11 +157,11 @@ impl DockState {
             // intact when merging the edit into the persisted settings.
             apply_monitor_pin_snapshot(&mut edited, &monitor_pin_snapshot(&self.settings_baseline));
         }
-        if self.is_secondary {
+        if self.is_secondary && self.monitor.stable_id.is_some() {
             let id = self.monitor.settings_id();
             if let Some(profile) = self.settings_baseline.monitor_dock_profile(id).cloned() {
                 let baseline = &self.settings_baseline;
-                let scoped_baseline = scoped_dock_settings(baseline.clone(), id, true);
+                let scoped_baseline = scoped_dock_settings(baseline.clone(), &self.monitor, true);
                 if matches!(
                     profile.mode,
                     settings::MonitorDockMode::FullDock | settings::MonitorDockMode::WidgetsOnly
@@ -273,11 +276,7 @@ impl DockState {
             Ok(Some(merged))
         })?
         .ok_or_else(|| std::io::Error::other("settings update did not produce a snapshot"))?;
-        self.settings = scoped_dock_settings(
-            merged.clone(),
-            self.monitor.settings_id(),
-            self.is_secondary,
-        );
+        self.settings = scoped_dock_settings(merged.clone(), &self.monitor, self.is_secondary);
         self.effective.refresh_widget_list(&self.settings);
         // Only a successful write becomes the new baseline: on failure memory and
         // disk still agree on the old baseline, so the next attempt re-merges.
@@ -309,11 +308,7 @@ impl DockState {
         // defaults it is running on.
         self.settings_unreadable = loaded.unreadable;
         self.settings_baseline = loaded.settings.clone();
-        let next = scoped_dock_settings(
-            loaded.settings,
-            self.monitor.settings_id(),
-            self.is_secondary,
-        );
+        let next = scoped_dock_settings(loaded.settings, &self.monitor, self.is_secondary);
         crate::widgets::developer::poll(&next, true);
         if self.settings != next {
             let _ = self.cancel_widget_or_stack_drag();

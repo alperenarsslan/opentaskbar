@@ -263,18 +263,19 @@ pub(super) fn apply_monitor_pin_snapshot(
 
 pub(super) fn scoped_dock_settings(
     mut settings: DockSettings,
-    monitor: &str,
+    monitor: &MonitorInfo,
     secondary: bool,
 ) -> DockSettings {
-    if secondary {
-        settings.apply_monitor_dock_profile(monitor);
+    let id = monitor.settings_id();
+    if secondary && let Some(stable_id) = monitor.stable_id.as_deref() {
+        settings.apply_monitor_dock_profile(stable_id);
     }
     if !settings.mirror_main_dock
-        && let Some(pins) = settings.monitor_dock_pins.get(monitor).cloned()
+        && let Some(pins) = settings.monitor_dock_pins.get(id).cloned()
     {
         apply_monitor_pin_snapshot(&mut settings, &pins);
     }
-    if monitor_widgets_only(&settings, monitor, secondary) {
+    if monitor_widgets_only(&settings, monitor.stable_id.as_deref(), secondary) {
         settings.stack_folders.clear();
     }
     settings
@@ -1268,24 +1269,24 @@ pub(super) fn build_dock_slots(
 
 pub(super) fn monitor_widgets_only(
     settings: &DockSettings,
-    monitor: &str,
+    monitor: Option<&str>,
     is_secondary: bool,
 ) -> bool {
     is_secondary
-        && settings
-            .monitor_dock_profile(monitor)
+        && monitor
+            .and_then(|id| settings.monitor_dock_profile(id))
             .is_some_and(|profile| profile.mode == settings::MonitorDockMode::WidgetsOnly)
 }
 
 pub(super) fn light_strip_running_only(
     settings: &DockSettings,
-    monitor: &str,
+    monitor: Option<&str>,
     light_strip: bool,
 ) -> bool {
     light_strip
         && (settings.mirror_main_dock
-            || settings
-                .monitor_dock_profile(monitor)
+            || monitor
+                .and_then(|id| settings.monitor_dock_profile(id))
                 .is_some_and(|profile| profile.mode == settings::MonitorDockMode::LightStrip))
 }
 

@@ -19,6 +19,7 @@ type HotkeySignature = (
 thread_local! {
     static UPDATE_DOCK_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static UPDATE_RECOVERY_CHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static UPDATE_RECOVERY_RETRIES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// Cached hotkey bindings last applied on the primary dock HWND so unrelated
     /// settings edits never churn `UnregisterHotKey`/`RegisterHotKey`.
     static LAST_HOTKEY_SIGNATURE: std::cell::RefCell<Option<HotkeySignature>> =
@@ -102,6 +103,12 @@ pub(crate) fn rebuild_pending() -> bool {
     LIFECYCLE.rebuilding()
 }
 
+fn stop_shutdown_monitors() {
+    #[cfg(not(feature = "store"))]
+    crate::platform::live_tray::stop();
+    crate::platform::radio::stop_state_monitor();
+}
+
 /// The updater passes an inherited event to the installed executable. Signal
 /// it only after a dock exists and native taskbar replacement is verified.
 pub(crate) fn acknowledge_update_startup() {
@@ -112,7 +119,7 @@ pub(crate) fn acknowledge_update_startup() {
 
     static EVENT: OnceLock<Option<usize>> = OnceLock::new();
     static FINISHED: AtomicBool = AtomicBool::new(false);
-    if FINISHED.load(Ordering::Acquire) || shutdown_requested() || !UPDATE_DOCK_READY.get() {
+    if shutdown_requested() || rebuild_pending() || !UPDATE_DOCK_READY.get() {
         return;
     }
     if crate::taskbar_consent::replacement_enabled()
@@ -120,8 +127,14 @@ pub(crate) fn acknowledge_update_startup() {
     {
         return;
     }
-    if !UPDATE_RECOVERY_CHECKED.replace(true) {
-        opentaskbar_platform::update::recover_update_transaction_after_startup();
+    if !UPDATE_RECOVERY_CHECKED.get() {
+        let checked = opentaskbar_platform::update::recover_update_transaction_after_startup();
+        let retries = UPDATE_RECOVERY_RETRIES.get().saturating_add(1);
+        UPDATE_RECOVERY_RETRIES.set(retries);
+        UPDATE_RECOVERY_CHECKED.set(checked || retries >= 90);
+    }
+    if FINISHED.load(Ordering::Acquire) {
+        return;
     }
     let event = EVENT.get_or_init(|| {
         std::env::args_os().skip(1).find_map(|arg| {
@@ -2430,7 +2443,10 @@ pub fn run(mut settings: DockSettings) {
         let mut main_created = false;
 
         for (mut monitor, is_main) in target_monitors {
-            let settings = scoped_dock_settings(settings.clone(), monitor.settings_id(), !is_main);
+            if shutdown_requested() {
+                break;
+            }
+            let settings = scoped_dock_settings(settings.clone(), &monitor, !is_main);
             let initial_pins = if !settings.mirror_main_dock
                 && settings
                     .monitor_dock_pins
@@ -2462,8 +2478,8 @@ pub fn run(mut settings: DockSettings) {
                     &running,
                     None,
                     &settings,
-                    light_strip_running_only(&settings, monitor.settings_id(), light_strip),
-                    monitor_widgets_only(&settings, monitor.settings_id(), !is_main),
+                    light_strip_running_only(&settings, monitor.stable_id.as_deref(), light_strip),
+                    monitor_widgets_only(&settings, monitor.stable_id.as_deref(), !is_main),
                 );
                 (running, slots)
             } else {
@@ -2760,6 +2776,12 @@ pub fn run(mut settings: DockSettings) {
             opentaskbar_core::log::error("No dock windows could be created.");
             break;
         }
+        if !main_created {
+            prepare_shutdown(ShutdownReason::DockInitializationFailed);
+            opentaskbar_core::log::error(
+                "The main dock could not be created; closing secondary docks.",
+            );
+        }
 
         win32::trim_working_set();
 
@@ -2777,7 +2799,7 @@ pub fn run(mut settings: DockSettings) {
             active.clear();
             active.extend(created.iter().map(|(hwnd, _)| *hwnd as usize));
         }
-        if let Some((main_hwnd, _)) = created.first() {
+        if main_created && let Some((main_hwnd, _)) = created.first() {
             register_global_hotkeys(*main_hwnd as HWND, &settings);
         }
         DOCK_UI_THREAD_ID.store(
@@ -2796,6 +2818,11 @@ pub fn run(mut settings: DockSettings) {
         LIFECYCLE.running();
         UPDATE_DOCK_READY.set(main_created);
         acknowledge_update_startup();
+        if rebuild_pending() || shutdown_requested() {
+            // A synchronous creation callback can request a transition before
+            // the message loop starts receiving messages.
+            unsafe { PostQuitMessage(0) };
+        }
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         let (loop_end_reason, allows_rebuild) = loop {
             let ret = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
@@ -2879,9 +2906,7 @@ pub fn run(mut settings: DockSettings) {
         }
         if !rebuilding {
             opentaskbar_core::log::info("Dock shutdown: stopping tray and radio monitors.");
-            #[cfg(not(feature = "store"))]
-            crate::platform::live_tray::stop();
-            crate::platform::radio::stop_state_monitor();
+            stop_shutdown_monitors();
         }
         DOCK_HWNDS.with(|list| list.borrow_mut().clear());
         PENDING_GENIE_ACTIONS
@@ -2907,7 +2932,7 @@ pub fn run(mut settings: DockSettings) {
         }
         for (hwnd, ptr) in created {
             unsafe {
-                if !rebuilding {
+                if !rebuilding || shutdown_requested() {
                     (*ptr).finish_show_desktop_for_shutdown();
                 }
                 if (*ptr).appbar_registered {
@@ -2933,7 +2958,8 @@ pub fn run(mut settings: DockSettings) {
                 DestroyWindow(hwnd);
             }
         }
-        if !rebuilding {
+        let restored_desktop = !rebuilding || shutdown_requested();
+        if restored_desktop {
             super::genie::restore_show_desktop_on_exit();
         }
 
@@ -2946,6 +2972,14 @@ pub fn run(mut settings: DockSettings) {
             break;
         }
         if shutdown_requested() {
+            // Shutdown can arrive after take_rebuild and during teardown.
+            // Complete the shutdown-only work that the rebuild path skipped.
+            opentaskbar_shell::taskbar::release_held_keys_for_shutdown();
+            settings_ui::close_spawned_settings_windows();
+            stop_shutdown_monitors();
+            if !restored_desktop {
+                super::genie::restore_show_desktop_on_exit();
+            }
             LIFECYCLE.terminate();
             break;
         }

@@ -378,10 +378,14 @@ impl DockState {
             &self.running_windows,
             Some(&self.slots),
             &self.settings,
-            light_strip_running_only(&self.settings, self.monitor.settings_id(), self.light_strip),
+            light_strip_running_only(
+                &self.settings,
+                self.monitor.stable_id.as_deref(),
+                self.light_strip,
+            ),
             monitor_widgets_only(
                 &self.settings,
-                self.monitor.settings_id(),
+                self.monitor.stable_id.as_deref(),
                 self.is_secondary,
             ),
         );

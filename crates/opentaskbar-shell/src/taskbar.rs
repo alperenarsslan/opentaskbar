@@ -406,9 +406,9 @@ fn unregister_appbar() {
 pub fn ensure_hidden() -> bool {
     // Once shutdown has torn the session down, no caller (dock poll timer,
     // hide-retry worker, reconcile) may hide Explorer's taskbar again.
-    if !session::replacement_active() {
+    let Some(_operation) = session::begin_shell_operation(session::replacement_generation()) else {
         return false;
-    }
+    };
     let mut hid = false;
     let tray = find_primary_tray();
     if !tray.is_null() {
@@ -444,14 +444,27 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
     // rewrite whenever the file does not hold exactly that resolved state —
     // otherwise this session's crash would restore the superseded bits.
     let journal_valid = journal_state == Some(prev & journal::SUPPORTED_STATE_MASK);
+    let configured = std::cell::Cell::new(false);
     if let Err(err) = run_after_recovery_journal(
         journal_valid,
         || journal::write_state(prev),
-        || session::configure_replacement(dock_hwnd, auto_hide, desired_total_px),
+        || {
+            configured.set(session::configure_replacement(
+                dock_hwnd,
+                auto_hide,
+                desired_total_px,
+            ));
+        },
     ) {
         opentaskbar_core::log::warn(format!(
             "Could not write taskbar-state recovery journal; refusing to replace the native taskbar: {err}"
         ));
+        return;
+    }
+    if !configured.get() {
+        opentaskbar_core::log::warn(
+            "Previous shell operations are still completing; leaving the native taskbar available.",
+        );
         return;
     }
     if session_baseline().is_none() {

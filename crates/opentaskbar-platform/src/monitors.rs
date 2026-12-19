@@ -1665,8 +1665,10 @@ pub fn resolve_dock_monitors(
         if idx == main_idx {
             continue;
         }
-        let enabled = match settings
-            .monitor_dock_profile(monitor.settings_id())
+        let enabled = match monitor
+            .stable_id
+            .as_deref()
+            .and_then(|id| settings.monitor_dock_profile(id))
             .map(|profile| profile.mode)
         {
             Some(MonitorDockMode::Disabled) => false,

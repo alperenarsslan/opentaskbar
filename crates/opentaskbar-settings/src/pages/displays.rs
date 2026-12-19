@@ -240,7 +240,19 @@ impl DisplaysSnapshot {
                     .find(|(candidate, _)| monitor_matches_target(candidate, mon.settings_id()))
                 {
                     Some((_, true)) => MonitorDockRole::Main,
-                    Some((_, false)) if settings.mirror_main_dock => MonitorDockRole::Mirrored,
+                    Some((_, false))
+                        if match mon
+                            .stable_id
+                            .as_deref()
+                            .and_then(|id| settings.monitor_dock_profile(id))
+                            .map(|profile| profile.mode)
+                        {
+                            None | Some(MonitorDockMode::Inherit) => settings.mirror_main_dock,
+                            Some(mode) => mode == MonitorDockMode::MirrorMain,
+                        } =>
+                    {
+                        MonitorDockRole::Mirrored
+                    }
                     Some((_, false)) => MonitorDockRole::Secondary,
                     None => MonitorDockRole::None,
                 }
@@ -1503,7 +1515,7 @@ impl SettingsView {
 
             // Per-display dock size on top of the display's own scaling, with Reset to native.
             let has_dock = sel_dock_role != MonitorDockRole::None;
-            if sel_dock_role != MonitorDockRole::Main {
+            if sel_dock_role != MonitorDockRole::Main && sel.stable_id.is_some() {
                 let mode = self
                     .settings
                     .monitor_dock_profile(&sel_device)
