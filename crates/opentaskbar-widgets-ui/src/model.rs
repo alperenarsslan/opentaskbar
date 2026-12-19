@@ -507,6 +507,7 @@ pub struct WidgetRuntime {
     pub night_light_on: bool,
     /// Real Wi-Fi / Bluetooth radio states (C4 `platform::radio`).
     pub wifi_on: bool,
+    pub ethernet_connected: bool,
     pub bluetooth_on: bool,
     pub radio_loading: bool,
     pub radio_unavailable: bool,
@@ -1172,6 +1173,7 @@ impl WidgetRuntime {
             hover: WidgetHoverCoordinator::new(),
             night_light_on: telemetry::read_night_light().unwrap_or(false),
             wifi_on: false,
+            ethernet_connected: false,
             bluetooth_on: false,
             radio_loading: true,
             radio_unavailable: false,

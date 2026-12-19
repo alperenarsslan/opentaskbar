@@ -1106,6 +1106,38 @@ fn quick_settings_tooltips_follow_the_six_chip_zones() {
 }
 
 #[test]
+fn quick_settings_chip_follows_the_cable_and_the_chosen_modules() {
+    use opentaskbar_core::settings::QuickSettingsModule;
+
+    let mut runtime = WidgetRuntime {
+        ethernet_connected: true,
+        ..WidgetRuntime::default()
+    };
+    let mut settings = DockSettings::default();
+    let width = |runtime: &WidgetRuntime, settings: &DockSettings| {
+        runtime.widget_width_dips_with_settings("quicksettings", settings)
+    };
+    // Ethernet has no picker, so the next zone is already Bluetooth.
+    let tip = |zone: u8| runtime.build_hover_tooltip("quicksettings", Some(zone), &settings);
+    assert_eq!(tip(0), loc::t("EthernetConnected"));
+    assert!(tip(1).starts_with(&loc::t_fmt("RadioBluetoothStatus", &[""])));
+    assert!(width(&runtime, &settings) < 216.0);
+
+    runtime.ethernet_connected = false;
+    assert_eq!(width(&runtime, &settings), 216.0);
+
+    for module in QuickSettingsModule::ALL {
+        settings.set_quick_settings_module_enabled(module, false);
+    }
+    // Only the panel chevron is left, and the whole chip opens it.
+    let chip = width(&runtime, &settings);
+    assert_eq!(
+        runtime.handle_direct_click("quicksettings", 1.0, chip, &mut settings),
+        DirectClickOutcome::OpenFlyout
+    );
+}
+
+#[test]
 fn media_and_wireless_flyout_open_paths_are_all_gated_off() {
     // Pure regression: both public open paths bail out at `widget_has_flyout`, so
     // neither Media nor Wireless Battery can open a dock flyout regardless of id casing,

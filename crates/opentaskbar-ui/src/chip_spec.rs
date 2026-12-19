@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use opentaskbar_core::i18n as loc;
-use opentaskbar_core::settings::DockSettings;
+use opentaskbar_core::settings::{DockSettings, QuickSettingsModule};
 use opentaskbar_design::Rgb;
 use opentaskbar_widgets::media_ambient::AmbientPalette;
 
@@ -465,8 +465,10 @@ pub enum WidgetChipSpec {
         /// Mirrors `BrightnessShowPercent` setting (`false` => centered sun icon only).
         show_percent: bool,
     },
-    /// `QuickSettingsWidget.xaml`: 3 compact `27x27` toggle pills (`Wi-Fi`, `Bluetooth`, `Night Light/Focus`)
-    QuickSettings { pills: [(String, bool); 3] },
+    /// The visible quick toggles in order, each with its on/connected state.
+    QuickSettings {
+        modules: Vec<(QuickSettingsModule, bool)>,
+    },
     /// Screenshot widget: left-aligned crop icon + 3 compact mode triggers (`Region`, `Window`, `Full screen`).
     Screenshot {
         region_label: String,
@@ -1094,23 +1096,17 @@ impl WidgetChipSpec {
                 }
                 out
             }
-            Self::QuickSettings { pills } => {
-                const KEYS: [&str; 3] = ["WiFi", "Bluetooth", "NightLight"];
-                pills
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (_, on))| {
-                        line(
-                            KEYS.get(i).copied().unwrap_or("WidgetQuickSettings"),
-                            if *on {
-                                loc::t("WidgetDetailOn")
-                            } else {
-                                loc::t("WidgetDetailOff")
-                            },
-                        )
-                    })
-                    .collect()
-            }
+            Self::QuickSettings { modules } => modules
+                .iter()
+                .map(|(module, on)| {
+                    let state = match (module, on) {
+                        (QuickSettingsModule::Ethernet, true) => "BluetoothConnected",
+                        (_, true) => "WidgetDetailOn",
+                        (_, false) => "WidgetDetailOff",
+                    };
+                    line(module.label_key(), loc::t(state))
+                })
+                .collect(),
             Self::Screenshot {
                 region_label,
                 window_label,
@@ -1865,58 +1861,122 @@ impl ProductivityChip {
     }
 }
 
-/// Quick Settings chip has six hover/click zones: Wi-Fi toggle, Wi-Fi picker,
-/// Bluetooth toggle, Bluetooth picker, Night light, and the full-flyout chevron.
-pub const QUICK_SETTINGS_ZONES: u8 = 6;
+/// What one hover/click zone of the Quick Settings chip does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickSettingsTarget {
+    /// The module's own icon.
+    Toggle(QuickSettingsModule),
+    /// Chevron beside a radio toggle that opens its network or device picker.
+    Picker(QuickSettingsModule),
+    /// Trailing chevron that opens the full panel.
+    Panel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QuickSettingsZone {
+    pub target: QuickSettingsTarget,
+    pub left: f32,
+    pub right: f32,
+}
 
 pub struct QuickSettingsLayout {
     pub scale: f32,
-    pub zones: [(f32, f32); QUICK_SETTINGS_ZONES as usize],
+    /// Never empty: the panel chevron is always the last zone.
+    pub zones: Vec<QuickSettingsZone>,
 }
 
-pub fn quick_settings_layout(width: f32) -> QuickSettingsLayout {
+/// Unscaled `(target, size, trailing gap)` of every zone.
+fn quick_settings_cells(
+    modules: impl IntoIterator<Item = QuickSettingsModule>,
+) -> Vec<(QuickSettingsTarget, f32, f32)> {
+    use QuickSettingsTarget::{Panel, Picker, Toggle};
+
+    let gap = 10.0;
+    let icon = 32.0;
+    let chevron = 18.0;
+    let circle = 30.0;
+    let mut cells = Vec::new();
+    for module in modules {
+        match module {
+            QuickSettingsModule::Wifi | QuickSettingsModule::Bluetooth => {
+                cells.push((Toggle(module), icon, 0.0));
+                cells.push((Picker(module), chevron, gap));
+            }
+            QuickSettingsModule::Ethernet => cells.push((Toggle(module), icon, gap)),
+            QuickSettingsModule::NightLight => cells.push((Toggle(module), circle, gap)),
+        }
+    }
+    cells.push((Panel, circle, 0.0));
+    cells
+}
+
+fn quick_settings_content_width(cells: &[(QuickSettingsTarget, f32, f32)]) -> f32 {
+    cells.iter().map(|(_, size, gap)| size + gap).sum()
+}
+
+/// Full-density chip width for `modules`.
+pub fn quick_settings_width_dips(modules: impl IntoIterator<Item = QuickSettingsModule>) -> f32 {
+    const SIDE_PADDING: f32 = 13.0;
+    quick_settings_content_width(&quick_settings_cells(modules)) + SIDE_PADDING * 2.0
+}
+
+pub fn quick_settings_layout(
+    modules: impl IntoIterator<Item = QuickSettingsModule>,
+    width: f32,
+) -> QuickSettingsLayout {
     let width = if width.is_finite() && width > 1.0 {
         width
     } else {
         1.0
     };
-    let gap = 10.0;
     let pad = 8.0;
-    let icon = 32.0;
-    let chevron = 18.0;
-    let circle = 30.0;
-    let content = (icon + chevron) * 2.0 + gap * 3.0 + circle * 2.0;
+    let cells = quick_settings_cells(modules);
+    let content = quick_settings_content_width(&cells);
     let scale = (width / (content + pad * 2.0)).min(1.0);
-    let start = (width - content * scale) * 0.5;
-    let mut x = start;
-    let zones = [
-        (icon, 0.0),
-        (chevron, gap),
-        (icon, 0.0),
-        (chevron, gap),
-        (circle, gap),
-        (circle, 0.0),
-    ]
-    .map(|(size, trailing_gap)| {
-        let left = x;
-        let right = left + size * scale;
-        x = right + trailing_gap * scale;
-        (left, right)
-    });
+    let mut x = (width - content * scale) * 0.5;
+    let zones = cells
+        .into_iter()
+        .map(|(target, size, trailing_gap)| {
+            let left = x;
+            let right = left + size * scale;
+            x = right + trailing_gap * scale;
+            QuickSettingsZone {
+                target,
+                left,
+                right,
+            }
+        })
+        .collect();
     QuickSettingsLayout { scale, zones }
 }
 
-pub fn quick_settings_zone(rel_x: f32, width: f32) -> u8 {
+/// Index into [`QuickSettingsLayout::zones`] of the zone at `rel_x`; a gap belongs to the zone
+/// after it.
+pub fn quick_settings_zone(
+    modules: impl IntoIterator<Item = QuickSettingsModule>,
+    rel_x: f32,
+    width: f32,
+) -> u8 {
     let x = if rel_x.is_finite() {
         rel_x.max(0.0)
     } else {
         0.0
     };
-    quick_settings_layout(width)
-        .zones
+    let zones = quick_settings_layout(modules, width).zones;
+    zones
         .iter()
-        .position(|&(_, right)| x < right)
-        .map_or(QUICK_SETTINGS_ZONES - 1, |i| i as u8)
+        .position(|zone| x < zone.right)
+        .unwrap_or(zones.len() - 1) as u8
+}
+
+/// What the zone at `index` does.
+pub fn quick_settings_target(
+    modules: impl IntoIterator<Item = QuickSettingsModule>,
+    index: u8,
+) -> Option<QuickSettingsTarget> {
+    quick_settings_cells(modules)
+        .get(usize::from(index))
+        .map(|(target, ..)| *target)
 }
 
 /// Resolves chip selection fill and stroke from the active semantic palette so custom theme

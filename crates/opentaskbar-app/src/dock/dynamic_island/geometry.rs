@@ -2608,7 +2608,7 @@ pub(crate) fn island_media_chip_command(
 }
 
 /// Hover/press sub-zone inside a chip, mirroring its painter (`media` transport buttons,
-/// Quick Settings toggles, timer play/pause).
+/// timer play/pause). The Quick Settings capsule has its own regions (`quick_pill_layout`).
 pub fn chip_sub_zone(widget_id: &str, rel_x: f32, width: f32, chip_h: f32) -> Option<u8> {
     match registry::canonical_widget_id(widget_id) {
         "media" => {
@@ -2624,7 +2624,6 @@ pub fn chip_sub_zone(widget_id: &str, rel_x: f32, width: f32, chip_h: f32) -> Op
                 Some(2)
             }
         }
-        "quicksettings" => Some(crate::dock::layout::quick_settings_zone(rel_x, width)),
         "screenshot" => Some(crate::widgets::widget_screenshot::screenshot_chip_zone(
             rel_x, width,
         )),

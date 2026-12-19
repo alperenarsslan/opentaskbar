@@ -154,6 +154,8 @@ struct PowerSample {
 struct NetworkSample {
     connected: bool,
     wireless: bool,
+    /// A cable is connected, whichever adapter the other fields describe.
+    ethernet: bool,
     name: String,
 }
 
@@ -518,6 +520,13 @@ mod brightness_probe {
     }
 }
 
+/// Whether an Ethernet cable is connected, per the last finished probe (`None` before the first
+/// one or when it failed). Queues the next probe; never blocks.
+pub fn poll_ethernet_connected() -> Option<bool> {
+    network_probe::request();
+    network_probe::latest_ethernet()
+}
+
 /// Off-thread, single-flight network sampler.
 ///
 /// `GetIfTable2` allocates and walks every interface, so it runs on one lazily spawned worker
@@ -595,6 +604,10 @@ mod network_probe {
 
     pub(super) fn generation() -> u32 {
         GENERATION.load(Ordering::Acquire)
+    }
+
+    pub(super) fn latest_ethernet() -> Option<bool> {
+        latest().as_ref().map(|sample| sample.ethernet)
     }
 
     /// Returns the newest finished probe (`Some(None)` = it failed) when `seen` is stale.
@@ -849,6 +862,7 @@ mod win {
 
     const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
     const IF_TYPE_IEEE80211: u32 = 71;
+    const NDIS_PHYSICAL_MEDIUM_BLUETOOTH: i32 = 10;
     const IF_OPER_STATUS_UP: i32 = 1;
     const MEDIA_CONNECT_STATE_CONNECTED: i32 = 1;
     const MAX_PHYSICAL_MONITORS: usize = 4;
@@ -980,6 +994,7 @@ mod win {
         let mut sample = NetworkSample {
             connected: false,
             wireless: false,
+            ethernet: false,
             name: String::new(),
         };
         for row in rows {
@@ -992,11 +1007,15 @@ mod win {
                 && row.MediaConnectState == MEDIA_CONNECT_STATE_CONNECTED
             {
                 let wireless = row.Type == IF_TYPE_IEEE80211;
+                // Bluetooth tethering reports itself as an Ethernet adapter.
+                sample.ethernet |=
+                    !wireless && row.PhysicalMediumType != NDIS_PHYSICAL_MEDIUM_BLUETOOTH;
                 // Prefer reporting Wi-Fi when both are connected.
                 if !sample.connected || (wireless && !sample.wireless) {
                     sample = NetworkSample {
                         connected: true,
                         wireless,
+                        ethernet: sample.ethernet,
                         name: wide_to_string(&row.Alias, MAX_LABEL_CHARS),
                     };
                 }

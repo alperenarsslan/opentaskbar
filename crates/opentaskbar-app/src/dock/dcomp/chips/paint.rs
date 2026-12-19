@@ -8,11 +8,13 @@ use crate::widgets::{
     STOPWATCH_TEXT_GAP_DIPS, STOPWATCH_TEXT_LEFT_DIPS, TIMED_CHIP_BUTTON_INSET_DIPS,
     TIMED_CHIP_BUTTON_MAX_DIPS, stats_column_layout, stats_row_layout, weather_show_range,
 };
+use opentaskbar_core::settings::QuickSettingsModule;
 pub use opentaskbar_ui::atmosphere_motif::{
     draw_atmosphere_motif, draw_atmosphere_motif_scaled, draw_atmosphere_motif_with_progress,
     fill_radial_glow,
 };
 pub use opentaskbar_ui::chip_spec::ChipPaintData;
+use opentaskbar_ui::chip_spec::QuickSettingsTarget;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
 };
@@ -4106,11 +4108,14 @@ impl DcompEngine {
                         }
                     }
                 }
-                WidgetChipSpec::QuickSettings { pills } => {
+                WidgetChipSpec::QuickSettings { modules } => {
                     draw_card(border_rgb)?;
-                    // One segmented surface groups both split radio controls with the
+                    // One segmented surface groups the connection controls with the
                     // Night light and flyout buttons, matching the Quick Toggles card.
-                    let layout = crate::dock::layout::quick_settings_layout(width_dips);
+                    let layout = crate::dock::layout::quick_settings_layout(
+                        modules.iter().map(|(module, _)| *module),
+                        width_dips,
+                    );
                     let scale = layout.scale;
                     let zones = layout.zones;
                     // Ink of an active split control: the accent pushed towards white
@@ -4131,12 +4136,27 @@ impl DcompEngine {
                     // (A tinted container + edge used to sit as a second,
                     // slightly greyer background over the card.)
 
-                    for i in 0..2usize {
-                        let (x0, split_x) = zones[i * 2];
-                        let (_, x1) = zones[i * 2 + 1];
-                        let active = pills.get(i).is_some_and(|(_, active)| *active);
-                        let icon_hover = active_sub == Some(if i == 0 { 0 } else { 2 });
-                        let chev_hover = active_sub == Some(if i == 0 { 1 } else { 3 });
+                    let is_active = |module: QuickSettingsModule| {
+                        modules.iter().any(|(entry, on)| *entry == module && *on)
+                    };
+                    for (index, zone) in zones.iter().enumerate() {
+                        let hovered_at = |zone: usize| active_sub.map(usize::from) == Some(zone);
+                        match zone.target {
+                        // Painted together with its toggle.
+                        QuickSettingsTarget::Picker(_) => {}
+                        QuickSettingsTarget::Toggle(
+                            module @ (QuickSettingsModule::Wifi
+                            | QuickSettingsModule::Ethernet
+                            | QuickSettingsModule::Bluetooth),
+                        ) => {
+                        let (x0, split_x) = (zone.left, zone.right);
+                        let picker = zones
+                            .get(index + 1)
+                            .filter(|next| next.target == QuickSettingsTarget::Picker(module));
+                        let x1 = picker.map_or(split_x, |picker| picker.right);
+                        let active = is_active(module);
+                        let icon_hover = hovered_at(index);
+                        let chev_hover = picker.is_some() && hovered_at(index + 1);
                         let accent =
                             color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 1.0);
 
@@ -4190,6 +4210,7 @@ impl DcompEngine {
                                 &hb,
                             );
                         }
+                        if picker.is_some() {
                         let sep = if is_dark {
                             color_rgba(0xff, 0xff, 0xff, if active { 0.22 } else { 0.10 })
                         } else {
@@ -4209,6 +4230,7 @@ impl DcompEngine {
                             scale,
                             None,
                         );
+                        }
 
                         let center = (x0 + split_x) * 0.5;
                         let icon_color = if active {
@@ -4224,7 +4246,15 @@ impl DcompEngine {
                             color_rgba(0x18, 0x18, 0x1b, if icon_hover { 0.82 } else { 0.50 })
                         };
                         let ib = dc.CreateSolidColorBrush(&icon_color, None)?;
-                        if i == 0 {
+                        if module == QuickSettingsModule::Ethernet {
+                            draw_glyph(
+                                module.glyph(),
+                                rect(x0, cy - side, split_x, cy + side),
+                                15.0 * scale,
+                                if active { active_ink } else { pal.text_secondary },
+                                1.0,
+                            )?;
+                        } else if module == QuickSettingsModule::Wifi {
                             let oy = cy + 4.8 * scale;
                             let (a0, a1) = (
                                 -std::f32::consts::FRAC_PI_4 * 3.0,
@@ -4285,6 +4315,7 @@ impl DcompEngine {
                             sink.Close()?;
                             dc.DrawGeometry(&path, &ib, 1.55 * scale, Some(&stroke));
                         }
+                        if picker.is_some() {
                         let chev_color = if chev_hover {
                             pal.text_primary
                         } else if active {
@@ -4299,12 +4330,13 @@ impl DcompEngine {
                             chev_color,
                             0.92,
                         )?;
-                    }
-
-                    let (night_left, night_right) = zones[4];
+                        }
+                        }
+                        QuickSettingsTarget::Toggle(QuickSettingsModule::NightLight) => {
+                    let (night_left, night_right) = (zone.left, zone.right);
                     let night_center = (night_left + night_right) * 0.5;
-                    let hov = active_sub == Some(4);
-                    let active = pills.get(2).is_some_and(|(_, active)| *active);
+                    let hov = hovered_at(index);
+                    let active = is_active(QuickSettingsModule::NightLight);
                     let r = (night_right - night_left) * 0.5;
                     let ell = D2D1_ELLIPSE {
                         point: Vector2 {
@@ -4404,10 +4436,12 @@ impl DcompEngine {
                         dc.DrawGeometry(&path, &ib, 1.55 * scale, Some(&stroke));
                     }
 
-                    let (up_left, up_right) = zones[5];
+                        }
+                        QuickSettingsTarget::Panel => {
+                    let (up_left, up_right) = (zone.left, zone.right);
                     let up_center = (up_left + up_right) * 0.5;
                     let up_radius = (up_right - up_left) * 0.5;
-                    let up_hover = active_sub == Some(5);
+                    let up_hover = hovered_at(index);
                     let up_ell = D2D1_ELLIPSE {
                         point: Vector2 {
                             X: up_center,
@@ -4449,6 +4483,9 @@ impl DcompEngine {
                         },
                         0.92,
                     )?;
+                        }
+                        }
+                    }
                 }
                 WidgetChipSpec::Prayer {
                     available,

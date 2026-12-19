@@ -959,7 +959,6 @@ fn widget_has_card_drawer_matches_registry_settings_flag() {
     const EMPTY_DRAWER_WIDGETS: &[&str] = &[
         "stopwatch",
         "battery",
-        "quicksettings",
         "keyboard",
         "stickynotes",
         "screenshot",

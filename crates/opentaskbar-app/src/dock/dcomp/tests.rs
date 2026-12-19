@@ -1,5 +1,6 @@
 #![allow(clippy::manual_midpoint)]
 use super::*;
+use opentaskbar_core::settings::QuickSettingsModule;
 
 #[test]
 fn widget_card_radius_respects_surface_and_custom_geometry() {
@@ -89,10 +90,10 @@ fn details_lines_scale_ai_dual_percentages_and_localize_quicksettings() {
     );
 
     let qs = WidgetChipSpec::QuickSettings {
-        pills: [
-            ("\u{E701}".to_owned(), true),
-            ("\u{E702}".to_owned(), false),
-            ("\u{E708}".to_owned(), true),
+        modules: vec![
+            (QuickSettingsModule::Wifi, true),
+            (QuickSettingsModule::Bluetooth, false),
+            (QuickSettingsModule::NightLight, true),
         ],
     };
     let qs_lines = qs.details_lines();

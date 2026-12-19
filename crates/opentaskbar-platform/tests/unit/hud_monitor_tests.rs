@@ -44,6 +44,7 @@ fn full_sample(bt: &[(String, u8)]) -> HudSample<'_> {
         network: Some(NetworkSample {
             connected: true,
             wireless: true,
+            ethernet: false,
             name: "Wi-Fi".to_owned(),
         }),
         bluetooth: Some(bt),
@@ -248,6 +249,7 @@ fn multiple_changes_are_queued_and_bounded() {
     changed.network = Some(NetworkSample {
         connected: false,
         wireless: false,
+        ethernet: false,
         name: String::new(),
     });
     let first = tick(&mut monitor, HudFlags::ALL, changed).expect("first HUD");
@@ -274,6 +276,7 @@ fn network_disconnect_reports_last_adapter_name() {
         network: Some(NetworkSample {
             connected,
             wireless: connected,
+            ethernet: false,
             name: if connected {
                 "Wi-Fi".to_owned()
             } else {

@@ -1439,6 +1439,9 @@ impl DockState {
                 self.settings.shrink_priority_bias(),
                 fit,
                 clock_min_width,
+                self.widget_runtime
+                    .widget_width_dips_with_settings("quicksettings", &self.settings)
+                    * layout::QUICK_SETTINGS_MIN_SCALE,
             )
         };
         self.widget_shrink = next;

@@ -416,6 +416,7 @@ fn marker_counts<'a>(value: &str, markers: &'a [(String, Vec<String>)]) -> Vec<(
 /// product names and conventional technical terms.
 const SHARED_VALUE_KEYS: &[&str] = &[
     "WiFi",
+    "Ethernet",
     "Bluetooth",
     "Windows",
     "OpenTerminal",

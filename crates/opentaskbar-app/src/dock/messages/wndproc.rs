@@ -2964,7 +2964,7 @@ impl DockState {
         if stopped_blink && widgets::telemetry::chip_click_opens_claude(id, &self.settings) {
             return;
         }
-        let outcome = if matches!(id, "screenshot" | "awake") {
+        let outcome = if matches!(id, "screenshot" | "awake" | "quicksettings") {
             // Keyboard activation selects the whole chip, never an inline control.
             widgets::DirectClickOutcome::OpenFlyout
         } else {

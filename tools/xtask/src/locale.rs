@@ -626,18 +626,19 @@ const HIGH_VISIBILITY: &[&str] = &[
 // Mirrored in `crates/opentaskbar-core/tests/i18n_parity.rs`; keep both in sync.
 const ENGLISH_IDENTICAL_BUDGET: [(&str, usize); 14] = [
     // The month/day weekday pattern matches en-US where only the abbreviation is shown.
+    // "Ethernet" is the same word in most Latin and Cyrillic catalogs.
     ("de-DE", 107),
-    ("es-ES", 84),
+    ("es-ES", 85),
     ("fr-FR", 113),
     ("it-IT", 106),
     ("ja-JP", 60),
     ("ko-KR", 60),
     ("nl-NL", 130),
-    ("pl-PL", 84),
-    ("pt-BR", 102),
-    ("ru-RU", 51),
-    ("tr-TR", 43),
-    ("uk-UA", 53),
+    ("pl-PL", 85),
+    ("pt-BR", 103),
+    ("ru-RU", 52),
+    ("tr-TR", 44),
+    ("uk-UA", 54),
     ("zh-CN", 50),
     ("zh-TW", 45),
 ];

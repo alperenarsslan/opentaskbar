@@ -23,6 +23,7 @@ mod app_groups;
 mod flags;
 mod helpers;
 mod model;
+mod quick_settings;
 mod schema;
 mod validate;
 
@@ -31,6 +32,7 @@ pub use self::app_groups::*;
 pub use self::flags::*;
 pub use self::helpers::*;
 pub use self::model::*;
+pub use self::quick_settings::*;
 pub use self::schema::*;
 pub use self::validate::*;
 

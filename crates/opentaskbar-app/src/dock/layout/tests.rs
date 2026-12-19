@@ -1,6 +1,7 @@
 #![allow(clippy::unchecked_time_subtraction)]
 #![allow(clippy::manual_string_new, clippy::uninlined_format_args)]
 use super::*;
+use opentaskbar_core::settings::QuickSettingsModule;
 use serde_json::json;
 
 fn monitor() -> MonitorInfo {
@@ -2151,43 +2152,70 @@ fn wheel_twins_from_hook_and_window_fire_once() {
     ));
 }
 
+fn default_quick_settings_modules() -> Vec<QuickSettingsModule> {
+    DockSettings::default().visible_quick_settings_modules(false)
+}
+
 #[test]
 fn quick_settings_has_six_zones_with_the_chevron_last() {
-    assert_eq!(quick_settings_zone(0.0, 216.0), 0);
-    assert_eq!(quick_settings_zone(20.0, 216.0), 0);
-    assert_eq!(quick_settings_zone(54.0, 216.0), 1);
-    assert_eq!(quick_settings_zone(85.0, 216.0), 2);
-    assert_eq!(quick_settings_zone(112.0, 216.0), 3);
-    assert_eq!(quick_settings_zone(145.0, 216.0), 4);
-    assert_eq!(quick_settings_zone(185.0, 216.0), 5);
-    assert_eq!(quick_settings_zone(500.0, 216.0), 5);
-    assert_eq!(quick_settings_zone(-5.0, 216.0), 0);
+    let zone = |x| quick_settings_zone(default_quick_settings_modules(), x, 216.0);
+    assert_eq!(zone(0.0), 0);
+    assert_eq!(zone(20.0), 0);
+    assert_eq!(zone(54.0), 1);
+    assert_eq!(zone(85.0), 2);
+    assert_eq!(zone(112.0), 3);
+    assert_eq!(zone(145.0), 4);
+    assert_eq!(zone(185.0), 5);
+    assert_eq!(zone(500.0), 5);
+    assert_eq!(zone(-5.0), 0);
 }
 
 #[test]
 fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
-    // Normal, compact, automatic overflow compaction and a narrow island chip.
-    for width in [216.0, 177.12, 181.44, 148.78, 80.0] {
-        let layout = quick_settings_layout(width);
-        let zones = layout.zones;
-        assert!(zones[0].0 > 0.0);
-        assert!(zones[5].1 < width);
-        for (index, (left, right)) in zones.into_iter().enumerate() {
-            assert!(right > left);
-            assert_eq!(
-                quick_settings_zone((left + right) * 0.5, width),
-                index as u8
-            );
-            if index > 0 {
-                assert!(left >= zones[index - 1].1);
+    use QuickSettingsModule::{Bluetooth, Ethernet, NightLight, Wifi};
+
+    let defaults = default_quick_settings_modules();
+    let module_lists: [&[QuickSettingsModule]; 5] = [
+        &defaults,
+        &[Ethernet, Bluetooth, NightLight],
+        &[NightLight, Wifi],
+        &[Ethernet],
+        &[],
+    ];
+    for modules in module_lists {
+        // Normal, compact, automatic overflow compaction and a narrow island chip.
+        for width in [216.0, 177.12, 181.44, 148.78, 80.0] {
+            let zones = quick_settings_layout(modules.iter().copied(), width).zones;
+            assert!(zones[0].left > 0.0);
+            let last = zones.last().expect("panel chevron");
+            assert_eq!(last.target, QuickSettingsTarget::Panel);
+            assert!(last.right < width);
+            for (index, zone) in zones.iter().enumerate() {
+                assert!(zone.right > zone.left);
+                let center = (zone.left + zone.right) * 0.5;
+                assert_eq!(
+                    quick_settings_zone(modules.iter().copied(), center, width),
+                    index as u8
+                );
+                if index > 0 {
+                    assert!(zone.left >= zones[index - 1].right);
+                }
             }
         }
     }
 
-    let full = quick_settings_layout(216.0);
+    // The default chip keeps its established size and geometry.
+    let full_width = opentaskbar_ui::chip_spec::quick_settings_width_dips(defaults.iter().copied());
+    assert_eq!(full_width, 216.0);
+    let full = quick_settings_layout(defaults, full_width);
     assert_eq!(full.scale, 1.0);
+    let spans: Vec<_> = full
+        .zones
+        .iter()
+        .map(|zone| (zone.left, zone.right))
+        .collect();
     assert_eq!(
-        full.zones,
+        spans,
         [
             (13.0, 45.0),
             (45.0, 63.0),
@@ -2203,7 +2231,10 @@ fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
 fn portrait_quick_settings_keeps_its_single_wifi_action() {
     for x in [1.0, 19.0, 37.0] {
         let rel_x = widget_direct_click_x("quicksettings", x, true);
-        assert_eq!(quick_settings_zone(rel_x, 38.0), 0);
+        assert_eq!(
+            quick_settings_zone(default_quick_settings_modules(), rel_x, 38.0),
+            0
+        );
         assert_eq!(widget_direct_click_x("quicksettings", x, false), x);
         assert_eq!(widget_direct_click_x("weather", x, true), x);
     }

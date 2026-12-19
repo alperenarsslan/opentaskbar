@@ -563,7 +563,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Media & Controls",
         216.0,
         true,
-        false,
+        true,
         HardwareNeed::None,
         ShrinkPriority::Normal,
     ),

@@ -7,7 +7,9 @@
     clippy::single_match_else
 )]
 use crate::*;
+use opentaskbar_core::settings::QuickSettingsModule;
 use opentaskbar_ui::atmosphere::SkyTime;
+use opentaskbar_ui::chip_spec::{QuickSettingsTarget, quick_settings_target, quick_settings_zone};
 
 pub const STOPWATCH_MIN_WIDTH_DIPS: f32 = 110.0;
 pub const STOPWATCH_TEXT_LEFT_DIPS: f32 = 28.0;
@@ -1172,18 +1174,22 @@ impl WidgetRuntime {
                 }
             }
             "quicksettings" => {
-                let (wifi, bt) = if self.radio_loading {
-                    (false, false)
-                } else {
-                    (self.wifi_on, self.bluetooth_on)
-                };
-                WidgetChipSpec::QuickSettings {
-                    pills: [
-                        ("\u{E701}".to_owned(), wifi),
-                        ("\u{E702}".to_owned(), bt),
-                        ("\u{E708}".to_owned(), self.night_light_on),
-                    ],
-                }
+                let modules = self
+                    .quick_settings_modules(settings)
+                    .into_iter()
+                    .map(|module| {
+                        let on = match module {
+                            QuickSettingsModule::Wifi => self.wifi_on && !self.radio_loading,
+                            QuickSettingsModule::Ethernet => self.ethernet_connected,
+                            QuickSettingsModule::Bluetooth => {
+                                self.bluetooth_on && !self.radio_loading
+                            }
+                            QuickSettingsModule::NightLight => self.night_light_on,
+                        };
+                        (module, on)
+                    })
+                    .collect();
+                WidgetChipSpec::QuickSettings { modules }
             }
             "quicknotes" => {
                 let show_title = setting_bool(settings, "QuickNotesShowTitle", true);
@@ -1714,20 +1720,21 @@ impl WidgetRuntime {
                     }
                 }
             }
-            // Zones follow `quick_settings_zone`: each radio toggle is followed by its
-            // picker chevron, then Night light and the full-flyout chevron.
-            "quicksettings" => match sub {
-                Some(0) => loc::t_fmt(
+            "quicksettings" => match sub
+                .and_then(|zone| quick_settings_target(self.quick_settings_modules(settings), zone))
+            {
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Wifi)) => loc::t_fmt(
                     "RadioWifiStatus",
                     &[&radio_label(self.wifi_on, self.radio_loading)],
                 ),
-                Some(1) => loc::t("QuickAvailableNetworks"),
-                Some(2) => loc::t_fmt(
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Ethernet)) => {
+                    loc::t("EthernetConnected")
+                }
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Bluetooth)) => loc::t_fmt(
                     "RadioBluetoothStatus",
                     &[&radio_label(self.bluetooth_on, self.radio_loading)],
                 ),
-                Some(3) => loc::t("BluetoothDevices"),
-                Some(4) => loc::t_fmt(
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::NightLight)) => loc::t_fmt(
                     "NightLightStatus",
                     &[&if self.night_light_on {
                         loc::t("QuickOn")
@@ -1735,8 +1742,12 @@ impl WidgetRuntime {
                         loc::t("QuickOff")
                     }],
                 ),
-                Some(5) => loc::t("QuickSettingsPanel"),
-                _ => loc::t("WidgetQuickSettings").to_owned(),
+                Some(QuickSettingsTarget::Picker(QuickSettingsModule::Bluetooth)) => {
+                    loc::t("BluetoothDevices")
+                }
+                Some(QuickSettingsTarget::Picker(_)) => loc::t("QuickAvailableNetworks"),
+                Some(QuickSettingsTarget::Panel) => loc::t("QuickSettingsPanel"),
+                None => loc::t("WidgetQuickSettings"),
             },
             "screenshot" => sub
                 .and_then(|zone| widget_screenshot::CHIP_MODES.get(usize::from(zone)))
@@ -2403,20 +2414,22 @@ impl WidgetRuntime {
                 }
             }
             "quicksettings" => {
-                // Six independent zones: Wi-Fi toggle/picker, Bluetooth toggle/picker,
-                // Night light, and the full-flyout chevron.
-                match opentaskbar_ui::chip_spec::quick_settings_zone(rel_x_dips, width_dips) {
-                    0 => {
+                let modules = self.quick_settings_modules(settings);
+                let zone = quick_settings_zone(modules.iter().copied(), rel_x_dips, width_dips);
+                match quick_settings_target(modules, zone) {
+                    Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Wifi)) => {
                         self.toggle_radio("wifi");
                         DirectClickOutcome::Handled
                     }
-                    1 => DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Wifi),
-                    2 => {
+                    Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Ethernet)) => {
+                        launch("ms-settings:network-ethernet");
+                        DirectClickOutcome::Handled
+                    }
+                    Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Bluetooth)) => {
                         self.toggle_radio("bluetooth");
                         DirectClickOutcome::Handled
                     }
-                    3 => DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Bluetooth),
-                    4 => {
+                    Some(QuickSettingsTarget::Toggle(QuickSettingsModule::NightLight)) => {
                         if telemetry::toggle_night_light() {
                             self.night_light_on =
                                 telemetry::read_night_light().unwrap_or(!self.night_light_on);
@@ -2426,7 +2439,13 @@ impl WidgetRuntime {
                         }
                         DirectClickOutcome::Handled
                     }
-                    _ => DirectClickOutcome::OpenFlyout,
+                    Some(QuickSettingsTarget::Picker(QuickSettingsModule::Bluetooth)) => {
+                        DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Bluetooth)
+                    }
+                    Some(QuickSettingsTarget::Picker(_)) => {
+                        DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Wifi)
+                    }
+                    Some(QuickSettingsTarget::Panel) | None => DirectClickOutcome::OpenFlyout,
                 }
             }
             "screenshot" => {

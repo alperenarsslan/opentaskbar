@@ -88,6 +88,11 @@ fn preview_width_for_spec(
             let w = widgets::brightness_width_dips(*show_percent) * density;
             return if *show_percent { w } else { w.max(48.0) };
         }
+        WidgetChipSpec::QuickSettings { modules } => {
+            opentaskbar_ui::chip_spec::quick_settings_width_dips(
+                modules.iter().map(|(module, _)| *module),
+            )
+        }
         WidgetChipSpec::DayProgress { mode, .. } => widgets::period_progress_width_dips(*mode),
         WidgetChipSpec::Media { .. } => return default_width,
         WidgetChipSpec::WorldClock { .. } | WidgetChipSpec::Analytics { .. } => default_width,

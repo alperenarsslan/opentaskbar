@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
 
 use crate::*;
+use opentaskbar_core::settings::QuickSettingsModule;
+use opentaskbar_ui::chip_spec::quick_settings_width_dips;
 
 /// Builds the current chip spec of a widget id (see
 /// [`WidgetRuntime::background_refresh`]).
@@ -1794,6 +1796,12 @@ impl WidgetRuntime {
             self.night_light_on = telemetry::read_night_light().unwrap_or(self.night_light_on);
             // C4: platform::radio::{state,set} — WinRT Radio control.
             self.wifi_on = opentaskbar_platform::radio::state("wifi");
+            if settings.quick_settings_module_enabled(QuickSettingsModule::Ethernet) {
+                // A failed probe keeps the last known state instead of flickering the chip.
+                self.ethernet_connected =
+                    opentaskbar_platform::hud_monitor::poll_ethernet_connected()
+                        .unwrap_or(self.ethernet_connected);
+            }
             self.bluetooth_on = opentaskbar_platform::radio::state("bluetooth");
             // Reconcile a previous toggle: access denied has no refresh at all, a failed write
             // leaves a refresh but the state does not match the requested target (reference ChangeResult).
@@ -1956,6 +1964,11 @@ impl WidgetRuntime {
         }
     }
 
+    /// Modules the Quick Settings chip shows for the current network state.
+    pub fn quick_settings_modules(&self, settings: &DockSettings) -> Vec<QuickSettingsModule> {
+        settings.visible_quick_settings_modules(self.ethernet_connected)
+    }
+
     /// Computes dynamic width directly from `settings` without waiting for the next `tick`.
     pub fn widget_width_dips_with_settings(&self, id: &str, settings: &DockSettings) -> f32 {
         let canonical = if custom_widgets::is_custom(id) {
@@ -1976,6 +1989,7 @@ impl WidgetRuntime {
             }
             "netspeed" => netspeed_width_dips(netspeed_compact(settings)),
             "brightness" => brightness_width_dips(settings.brightness_show_percent()),
+            "quicksettings" => quick_settings_width_dips(self.quick_settings_modules(settings)),
             "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress" => {
                 period_progress_width_dips(settings.period_progress_chip_mode(canonical))
             }

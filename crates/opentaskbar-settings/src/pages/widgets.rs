@@ -172,6 +172,10 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
             "BrightnessWheelEnabled",
             "BrightnessWheelStep",
         ],
+        "quicksettings" => &[
+            DockSettings::QUICK_SETTINGS_ORDER_SETTING,
+            DockSettings::QUICK_SETTINGS_HIDDEN_SETTING,
+        ],
         "quicknotes" => &["QuickNotesShowTitle"],
         "filedrop" => &["ShelfMaxItems", "ShelfConfirmClear"],
         "clipboardhistory" => &[

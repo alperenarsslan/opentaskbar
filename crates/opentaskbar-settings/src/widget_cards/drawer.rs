@@ -3,6 +3,7 @@
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 use crate::components::DisabledReasons;
 use crate::*;
+use opentaskbar_core::settings::QuickSettingsModule;
 use plainui::components::{
     Button, ButtonSize as PlainButtonSize, ButtonVariant as PlainButtonVariant,
 };
@@ -1252,6 +1253,7 @@ impl SettingsView {
                     SettingRowLayout::Inline,
                 ),
             ],
+            "quicksettings" => self.render_quick_settings_modules(t, cx),
             "focus" => vec![
                 self.setting_row(
                     Some("FocusMinutes"),
@@ -2325,6 +2327,81 @@ impl SettingsView {
                 .into_any_element()
             },
         )
+    }
+
+    /// One row per Quick Settings module, in chip order, with reorder buttons and a switch.
+    fn render_quick_settings_modules(
+        &self,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let order = self.settings.quick_settings_order();
+        let last = order.len().saturating_sub(1);
+        let mut rows = Vec::with_capacity(order.len());
+        for (index, module) in order.into_iter().enumerate() {
+            let name = loc::t(module.label_key());
+            let move_button = |earlier: bool, enabled: bool| {
+                let (glyph, label_key) = if earlier {
+                    ("\u{E70E}", "QuickSettingsMoveEarlier")
+                } else {
+                    ("\u{E70D}", "QuickSettingsMoveLater")
+                };
+                let label = loc::t_fmt(label_key, &[&name]);
+                Button::with_id(
+                    SharedString::from(format!("btn-{label_key}-{}", module.id())),
+                    label.clone(),
+                )
+                .variant(PlainButtonVariant::Secondary)
+                .size(PlainButtonSize::Md)
+                .disabled(!enabled)
+                .style_override(crate::plainui_theme::secondary_button_override(t))
+                .accessible_label(label)
+                .disabled_style(|style| {
+                    style
+                        .opacity(crate::components::DISABLED_OPACITY)
+                        .cursor(gpui::CursorStyle::Arrow)
+                })
+                .content(icon_glyph(glyph, 11.0, t.text_primary))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings.move_quick_settings_module(module, earlier);
+                    this.auto_save(cx);
+                }))
+            };
+            let buttons = div()
+                .flex()
+                .items_center()
+                .gap(px(spacing::SM))
+                .child(move_button(true, index > 0))
+                .child(move_button(false, index < last));
+            let control = buttons.child(self.bool_switch(
+                SharedString::from(format!("sw-quick-settings-{}", module.id())),
+                t,
+                BoolSwitchBinding::Custom {
+                    checked: self.settings.quick_settings_module_enabled(module),
+                    on_toggle: std::rc::Rc::new(move |this, _win, cx| {
+                        let next = !this.settings.quick_settings_module_enabled(module);
+                        this.settings
+                            .set_quick_settings_module_enabled(module, next);
+                        this.auto_save(cx);
+                    }),
+                },
+                cx,
+            ));
+            rows.push(
+                self.setting_row(
+                    // Settings search lands on the top of the list.
+                    (index == 0).then_some("QuickSettingsModules"),
+                    t,
+                    Some(module.glyph()),
+                    name.clone(),
+                    (module == QuickSettingsModule::Ethernet)
+                        .then(|| loc::t("QuickSettingsEthernetDescription").into()),
+                    control,
+                    SettingRowLayout::Inline,
+                ),
+            );
+        }
+        rows
     }
 
     fn render_worldclock_watchlist(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
