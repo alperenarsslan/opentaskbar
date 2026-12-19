@@ -432,6 +432,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("dynamic_island/tooltip.rs"),
         include_str!("clipboard_history.rs"),
         include_str!("layout.rs"),
+        include_str!("lifecycle.rs"),
         include_str!("layout/geometry.rs"),
         include_str!("layout/helpers.rs"),
         include_str!("layout/policy.rs"),

@@ -150,6 +150,7 @@ mod external_drop;
 mod flyouts;
 mod genie;
 mod input_trace;
+mod lifecycle;
 mod messages;
 mod metrics;
 mod monitors;
@@ -331,9 +332,6 @@ const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 static RELOAD_MSG: AtomicU32 = AtomicU32::new(0);
 /// Registered `OpenTaskBarHotkeyCapture` broadcast message (Settings hotkey recorder).
 static HOTKEY_CAPTURE_MSG: AtomicU32 = AtomicU32::new(0);
-/// Set when monitor topology settings or native display/DPI notifications require
-/// `dock::run()` to recreate dock windows without restarting.
-static REBUILD_DOCKS: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// HWND currently owning the global hotkeys (only the primary dock registers).
     static HOTKEY_OWNER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

@@ -216,7 +216,6 @@ unsafe extern "system" fn dock_wnd_proc(
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
         crate::dock::run::prepare_shutdown(ShutdownReason::SystemShutdown);
-        REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
         unsafe { PostQuitMessage(0) };
         return 0;
@@ -227,7 +226,6 @@ unsafe extern "system" fn dock_wnd_proc(
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
         crate::dock::run::prepare_shutdown(ShutdownReason::WindowClose);
-        REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
         unsafe { PostQuitMessage(0) };
         return 0;
@@ -246,7 +244,6 @@ unsafe extern "system" fn dock_wnd_proc(
             crate::ui::flyout::dismiss_active_flyout();
             crate::ui::menu::dismiss_active_menu();
             crate::dock::run::prepare_shutdown(ShutdownReason::ExternalQuit);
-            REBUILD_DOCKS.store(false, Ordering::SeqCst);
             opentaskbar_shell::taskbar::end_replacement();
             unsafe { PostQuitMessage(0) };
             return 1;
@@ -1594,6 +1591,7 @@ unsafe extern "system" fn dock_wnd_proc(
             if !state.is_secondary {
                 state.retry_display_change();
                 opentaskbar_shell::session::rearm_degraded_if_pending();
+                crate::dock::run::acknowledge_update_startup();
                 crate::recover_pending_shell_identity();
                 let _ = opentaskbar_shell::taskbar::ensure_hidden();
             }
@@ -2481,7 +2479,6 @@ impl DockState {
             ContextAction::RestoreTaskbar => {
                 crate::ui::flyout::dismiss_active_flyout();
                 crate::dock::run::prepare_shutdown(ShutdownReason::RestoreTaskbar);
-                REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
                 opentaskbar_shell::taskbar::restore_from_journal();
                 unsafe { PostQuitMessage(0) };
@@ -2490,7 +2487,6 @@ impl DockState {
                 crate::ui::flyout::dismiss_active_flyout();
                 crate::ui::menu::dismiss_active_menu();
                 crate::dock::run::prepare_shutdown(ShutdownReason::UserExit);
-                REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
                 unsafe { PostQuitMessage(0) };
             }

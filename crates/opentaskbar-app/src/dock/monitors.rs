@@ -108,7 +108,7 @@ impl DockState {
     }
 
     fn compare_displays(&mut self, dpi_changed: bool) {
-        if run::shutdown_requested() || REBUILD_DOCKS.load(Ordering::SeqCst) {
+        if run::shutdown_requested() || run::rebuild_pending() {
             return;
         }
         let Some(current) = read_monitors() else {
@@ -134,7 +134,11 @@ impl DockState {
             }
             return;
         }
-        if !REBUILD_DOCKS.swap(true, Ordering::SeqCst) {
+        if run::request_rebuild(if dpi_changed {
+            run::RebuildReason::Dpi
+        } else {
+            run::RebuildReason::DisplayTopology
+        }) {
             self.cancel_genie(true);
             opentaskbar_core::log::info(format!(
                 "Dock rebuild requested: display topology or DPI changed ({}).",
