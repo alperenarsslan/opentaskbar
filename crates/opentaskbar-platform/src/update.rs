@@ -53,31 +53,43 @@ pub fn inspect_update_transaction() {
 
 /// Called after the main dock and its taskbar safety checks have succeeded.
 /// An active native updater keeps ownership of its record through the lock.
-pub fn recover_update_transaction_after_startup() {
+pub fn recover_update_transaction_after_startup() -> bool {
     use transaction::Phase;
     if cfg!(feature = "store") {
-        return;
+        return true;
     }
     let Some(target) = get_executable_path() else {
-        return;
+        return true;
     };
     let Ok(Some(record)) = transaction::read(&target) else {
-        return;
+        return true;
     };
-    if record.phase.terminal() {
-        return;
+    if record.phase.terminal()
+        && ![
+            transaction::backup_path(&target, record.backup_pid),
+            transaction::recovery_path(&target, "update-restore", &record.id),
+            transaction::recovery_path(&target, "update-displaced", &record.id),
+            transaction::recovery_path(&target, "update-helper-staging", &record.id),
+            transaction::recovery_path(&target, "update-recovery", &record.id),
+        ]
+        .iter()
+        .any(|path| std::fs::symlink_metadata(path).is_ok())
+    {
+        return true;
     }
-    let Ok(_lock) = transaction::lock(&target) else {
-        return;
+    let _lock = match transaction::lock(&target) {
+        Ok(lock) => lock,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return false,
+        Err(error) => {
+            opentaskbar_core::log::warn(format!("Cannot lock update recovery: {error}"));
+            return true;
+        }
     };
     let Ok(Some(record)) = transaction::read(&target) else {
-        return;
+        return true;
     };
-    if record.phase.terminal() {
-        return;
-    }
     let Ok(digest) = transaction::executable_digest(&target) else {
-        return;
+        return true;
     };
     let current = Version::parse(CURRENT_VERSION);
     let original = current.is_some()
@@ -86,23 +98,46 @@ pub fn recover_update_transaction_after_startup() {
     let installed = current.is_some()
         && current == Version::parse(&record.target)
         && digest.eq_ignore_ascii_case(&record.sha256);
-    let resolution = match record.phase {
-        Phase::Verifying | Phase::AwaitingShutdown if original => {
-            Some((Phase::Failed, "failure", "installation_failed"))
+    let resolution = transaction::resolve_started_image(record.phase, original, installed);
+    let final_phase = if let Some((phase, result, error)) = resolution {
+        if let Err(error) = transaction::finish(&target, &record, phase, result, error) {
+            opentaskbar_core::log::warn(format!("Could not resolve interrupted update: {error}"));
+            return true;
         }
-        Phase::Installing | Phase::VerifyingStartup if installed => {
-            Some((Phase::Completed, "success", "none"))
-        }
-        Phase::Installing | Phase::VerifyingStartup | Phase::RollingBack if original => {
-            Some((Phase::RolledBack, "failure", "installation_failed"))
-        }
-        _ => None,
+        phase
+    } else {
+        record.phase
     };
-    if let Some((phase, result, error)) = resolution
-        && let Err(error) = transaction::finish(&target, &record, phase, result, error)
-    {
-        opentaskbar_core::log::warn(format!("Could not resolve interrupted update: {error}"));
+    let verified_outcome = match final_phase {
+        Phase::Completed => installed,
+        Phase::RolledBack | Phase::Failed => original,
+        _ => false,
+    };
+    if verified_outcome {
+        if final_phase != Phase::Failed {
+            let _ = transaction::remove_verified(
+                &transaction::backup_path(&target, record.backup_pid),
+                &record.previous_sha256,
+            );
+            let _ = transaction::remove_verified(
+                &transaction::recovery_path(&target, "update-displaced", &record.id),
+                &record.sha256,
+            );
+            let _ = transaction::remove_verified(
+                &transaction::recovery_path(&target, "update-restore", &record.id),
+                &record.previous_sha256,
+            );
+        }
+        let _ = transaction::remove_verified(
+            &transaction::recovery_path(&target, "update-recovery", &record.id),
+            &record.helper_sha256,
+        );
+        let _ = transaction::remove_verified(
+            &transaction::recovery_path(&target, "update-helper-staging", &record.id),
+            &record.helper_sha256,
+        );
     }
+    true
 }
 
 #[cfg(all(windows, not(feature = "store")))]
@@ -948,27 +983,31 @@ fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
 
 /// Removes staging directories left behind by an aborted updater hand-off.
 ///
-/// A live updater keeps its directory for the duration of the swap only, so a
-/// directory older than an hour is stale (a hung helper is protected by the
-/// open files it still holds). Only this app's own `OpenTaskbar-update-*`
-/// namespace is touched, and every failure is ignored.
+/// The staging lease is held by the downloader and then the native updater.
+/// Retain abandoned records for diagnostics before reclaiming known files.
 pub fn cleanup_stale_update_dirs() {
+    use std::os::windows::fs::OpenOptionsExt;
     use std::time::{Duration, SystemTime};
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
-    const STALE_AFTER: Duration = Duration::from_secs(60 * 60);
+    const STALE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
     };
     let now = SystemTime::now();
     for entry in entries.flatten() {
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("OpenTaskbar-update-")
-        {
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("OpenTaskbar-update-"))
+        else {
+            continue;
+        };
+        if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             continue;
         }
-        let Ok(metadata) = entry.metadata() else {
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };
         // A junction or symlink in the temp folder must never be followed:
@@ -984,7 +1023,25 @@ pub fn cleanup_stale_update_dirs() {
                 .duration_since(modified)
                 .is_ok_and(|age| age >= STALE_AFTER)
         {
-            let path = entry.path();
+            let lease_path = path.join(".active");
+            let Ok(lease) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&lease_path)
+            else {
+                continue;
+            };
+            if lease
+                .metadata()
+                .is_ok_and(|metadata| is_reparse_point(&metadata))
+                || !transaction::read(&path.join("payload.exe")).is_ok_and(|record| {
+                    record.is_some_and(|record| record.id.eq_ignore_ascii_case(id))
+                })
+            {
+                continue;
+            }
             // Only the files this app creates are removed, and the
             // directory is removed only when that leaves it empty. Anything
             // else (a locked helper, an unexpected file, a reparse point) is
@@ -996,6 +1053,8 @@ pub fn cleanup_stale_update_dirs() {
             ] {
                 let _ = std::fs::remove_file(path.join(file));
             }
+            drop(lease);
+            let _ = std::fs::remove_file(lease_path);
             let _ = std::fs::remove_dir(&path);
         }
     }
@@ -1335,6 +1394,7 @@ fn apply_update(
         directory: PathBuf,
         record: transaction::Transaction,
         handed_off: bool,
+        _lease: std::fs::File,
     }
     impl Drop for Staging {
         fn drop(&mut self) {
@@ -1361,8 +1421,14 @@ fn apply_update(
     let Ok(previous_sha256) = transaction::executable_digest(&target) else {
         return UpdateOutcome::failure("ErrorUpdatePath", None);
     };
+    let Some(helper_sha256) = embedded_updater_digest() else {
+        return UpdateOutcome::failure("ErrorUpdateFailed", None);
+    };
     cleanup_stale_update_dirs();
     let Ok(directory) = create_update_dir() else {
+        return UpdateOutcome::failure("ErrorUpdateFailed", None);
+    };
+    let Ok(lease) = staging_lease(&directory) else {
         return UpdateOutcome::failure("ErrorUpdateFailed", None);
     };
     let Some(id) = directory
@@ -1388,9 +1454,11 @@ fn apply_update(
                 .unwrap_or_default()
                 .into(),
             previous_sha256,
+            helper_sha256,
         },
         directory,
         handed_off: false,
+        _lease: lease,
     };
     let staging_target = staging.directory.join("payload.exe");
     if transaction::persist(&staging_target, &staging.record).is_err() {
@@ -1575,6 +1643,37 @@ fn is_directory_writable(dir: &Path, nonce: &str) -> bool {
 
 #[cfg(all(windows, not(feature = "store")))]
 const UPDATER_BYTES: &[u8] = include_bytes!(env!("OT_UPDATER_EXE"));
+
+#[cfg(all(windows, not(feature = "store")))]
+fn staging_lease(directory: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(directory.join(".active"))
+}
+
+#[cfg(all(not(windows), not(feature = "store")))]
+fn staging_lease(_: &Path) -> std::io::Result<std::fs::File> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Windows update staging required",
+    ))
+}
+
+#[cfg(all(windows, not(feature = "store")))]
+fn embedded_updater_digest() -> Option<String> {
+    Some(transaction::hex_digest(&Sha256::digest(UPDATER_BYTES)))
+}
+
+#[cfg(all(not(windows), not(feature = "store")))]
+fn embedded_updater_digest() -> Option<String> {
+    None
+}
 
 #[cfg(all(windows, not(feature = "store")))]
 fn create_update_dir() -> std::io::Result<PathBuf> {

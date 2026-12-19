@@ -57,6 +57,27 @@ impl Phase {
     }
 }
 
+/// Resolve only after the caller has verified a running dock and the image's
+/// version and digest. Unknown images remain pending for manual recovery.
+pub(super) fn resolve_started_image(
+    phase: Phase,
+    original: bool,
+    installed: bool,
+) -> Option<(Phase, &'static str, &'static str)> {
+    match phase {
+        Phase::Verifying | Phase::AwaitingShutdown if original => {
+            Some((Phase::Failed, "failure", "installation_failed"))
+        }
+        Phase::Installing | Phase::VerifyingStartup | Phase::RollingBack if installed => {
+            Some((Phase::Completed, "success", "none"))
+        }
+        Phase::Installing | Phase::VerifyingStartup | Phase::RollingBack if original => {
+            Some((Phase::RolledBack, "failure", "installation_failed"))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Transaction {
     pub phase: Phase,
@@ -68,6 +89,7 @@ pub(super) struct Transaction {
     pub backup_pid: u32,
     pub sha256: String,
     pub previous_sha256: String,
+    pub helper_sha256: String,
 }
 
 fn field<'a>(line: Option<&'a str>, name: &str) -> Option<&'a str> {
@@ -86,33 +108,36 @@ fn version(value: &str) -> bool {
 }
 
 fn parse(data: &str) -> Option<Transaction> {
+    if !data.ends_with('\n') || data.contains(['\r', '\0']) {
+        return None;
+    }
     let mut lines = data.lines();
+    if lines.next()? != "protocol=1" {
+        return None;
+    }
     let phase = Phase::parse(field(lines.next(), "phase=")?)?;
     let id = field(lines.next(), "id=")?;
     let current = field(lines.next(), "current=")?;
     let target = field(lines.next(), "target=")?;
     let result = field(lines.next(), "result=")?;
     let error = field(lines.next(), "error=")?;
-    let backup_pid = field(lines.next(), "backup_pid=")?.parse::<u32>().ok()?;
+    let pid_text = field(lines.next(), "backup_pid=")?;
+    if !pid_text.bytes().all(|byte| byte.is_ascii_digit()) || pid_text.starts_with('0') {
+        return None;
+    }
+    let backup_pid = pid_text.parse::<u32>().ok()?;
     let sha256 = field(lines.next(), "sha256=")?;
     let previous_sha256 = field(lines.next(), "previous_sha256=")?;
+    let helper_sha256 = field(lines.next(), "helper_sha256=")?;
     if lines.next().is_some()
         || !hex(id, 32)
         || !hex(sha256, 64)
         || !hex(previous_sha256, 64)
+        || !hex(helper_sha256, 64)
         || !version(current)
         || !version(target)
         || backup_pid == 0
-        || !matches!(result, "pending" | "success" | "failure")
-        || !matches!(
-            error,
-            "none"
-                | "startup_failed"
-                | "shutdown_failed"
-                | "installation_failed"
-                | "download_failed"
-                | "verification_failed"
-        )
+        || !valid_outcome(phase, result, error)
     {
         return None;
     }
@@ -126,7 +151,35 @@ fn parse(data: &str) -> Option<Transaction> {
         backup_pid,
         sha256: sha256.into(),
         previous_sha256: previous_sha256.into(),
+        helper_sha256: helper_sha256.into(),
     })
+}
+
+fn valid_outcome(phase: Phase, result: &str, error: &str) -> bool {
+    match phase {
+        Phase::Idle
+        | Phase::Downloading
+        | Phase::Verifying
+        | Phase::AwaitingShutdown
+        | Phase::Installing
+        | Phase::VerifyingStartup => result == "pending" && error == "none",
+        Phase::RollingBack => result == "pending" && error == "startup_failed",
+        Phase::Completed => result == "success" && error == "none",
+        Phase::Failed => {
+            result == "failure"
+                && matches!(
+                    error,
+                    "startup_failed"
+                        | "shutdown_failed"
+                        | "installation_failed"
+                        | "download_failed"
+                        | "verification_failed"
+                )
+        }
+        Phase::RolledBack => {
+            result == "failure" && matches!(error, "startup_failed" | "installation_failed")
+        }
+    }
 }
 
 pub(super) fn path(target: &Path) -> PathBuf {
@@ -136,11 +189,25 @@ pub(super) fn path(target: &Path) -> PathBuf {
 }
 
 pub(super) fn read(target: &Path) -> io::Result<Option<Transaction>> {
-    let file = match std::fs::File::open(path(target)) {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path(target))
+    {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reparse update record",
+        ));
+    }
     let mut data = String::new();
     file.take(1025).read_to_string(&mut data)?;
     if data.len() > 1024 {
@@ -169,7 +236,24 @@ pub(super) fn lock(target: &Path) -> io::Result<std::fs::File> {
 }
 
 pub(super) fn executable_digest(target: &Path) -> io::Result<String> {
-    let file = std::fs::File::open(target)?;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(target)?;
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reparse executable",
+        ));
+    }
+    digest_file(file)
+}
+
+fn digest_file(file: std::fs::File) -> io::Result<String> {
     let mut input = file.take(128 * 1024 * 1024 + 1);
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
@@ -189,6 +273,59 @@ pub(super) fn executable_digest(target: &Path) -> io::Result<String> {
         hash.update(&buffer[..count]);
     }
     Ok(hex_digest(&hash.finalize()))
+}
+
+/// Delete only the verified file opened without write or delete sharing.
+pub(super) fn remove_verified(target: &Path, expected: &str) -> io::Result<()> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::GENERIC_READ;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ, FileDispositionInfo, SetFileInformationByHandle,
+    };
+    let file = std::fs::OpenOptions::new()
+        .access_mode(GENERIC_READ | DELETE)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(target)?;
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || !digest_file(file.try_clone()?)?.eq_ignore_ascii_case(expected)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "update file does not match",
+        ));
+    }
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the file remains open and the disposition points to a valid structure.
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle().cast(),
+            FileDispositionInfo,
+            (&raw const disposition).cast(),
+            std::mem::size_of_val(&disposition) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(super) fn recovery_path(target: &Path, suffix: &str, id: &str) -> PathBuf {
+    let mut path = target.as_os_str().to_os_string();
+    path.push(format!(".{suffix}.{id}"));
+    if suffix == "update-recovery" {
+        path.push(".exe");
+    }
+    path.into()
+}
+
+pub(super) fn backup_path(target: &Path, pid: u32) -> PathBuf {
+    let mut path = target.as_os_str().to_os_string();
+    path.push(format!(".bak.{pid}"));
+    path.into()
 }
 
 pub(super) fn hex_digest(bytes: &[u8]) -> String {
@@ -231,7 +368,7 @@ pub(super) fn persist(target: &Path, record: &Transaction) -> io::Result<()> {
     };
     let path = path(target);
     let data = format!(
-        "phase={}\nid={}\ncurrent={}\ntarget={}\nresult={}\nerror={}\nbackup_pid={}\nsha256={}\nprevious_sha256={}\n",
+        "protocol=1\nphase={}\nid={}\ncurrent={}\ntarget={}\nresult={}\nerror={}\nbackup_pid={}\nsha256={}\nprevious_sha256={}\nhelper_sha256={}\n",
         record.phase.name(),
         record.id,
         record.current,
@@ -240,8 +377,15 @@ pub(super) fn persist(target: &Path, record: &Transaction) -> io::Result<()> {
         record.error,
         record.backup_pid,
         record.sha256,
-        record.previous_sha256
+        record.previous_sha256,
+        record.helper_sha256
     );
+    if parse(&data).is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid update record",
+        ));
+    }
     let mut opened = None;
     for attempt in 0..8 {
         let mut temporary = path.as_os_str().to_os_string();
@@ -304,9 +448,10 @@ mod tests {
 
     fn record(phase: &str) -> String {
         format!(
-            "phase={phase}\nid=0123456789abcdef0123456789abcdef\ncurrent=1.0.0\ntarget=1.1.0\nresult=pending\nerror=none\nbackup_pid=42\nsha256={}\nprevious_sha256={}\n",
+            "protocol=1\nphase={phase}\nid=0123456789abcdef0123456789abcdef\ncurrent=1.0.0\ntarget=1.1.0\nresult=pending\nerror=none\nbackup_pid=42\nsha256={}\nprevious_sha256={}\nhelper_sha256={}\n",
             "a".repeat(64),
-            "b".repeat(64)
+            "b".repeat(64),
+            "c".repeat(64)
         )
     }
 
@@ -319,16 +464,96 @@ mod tests {
                 .terminal()
         );
         assert!(
-            parse(&record("RolledBack"))
-                .expect("valid record")
-                .phase
-                .terminal()
+            parse(
+                &record("RolledBack")
+                    .replace("result=pending", "result=failure")
+                    .replace("error=none", "error=startup_failed")
+            )
+            .expect("valid record")
+            .phase
+            .terminal()
         );
         assert!(parse(&record("Unknown")).is_none());
+        assert!(parse(&record("Completed")).is_none());
+        assert!(parse(&record("RollingBack")).is_none());
+        assert!(parse(&record("Installing").replace("protocol=1", "protocol=2")).is_none());
+        assert!(parse(&record("Installing").replace("id=", "id=Z")).is_none());
         assert!(parse(&record("Installing").replace("backup_pid=42", "backup_pid=0")).is_none());
         assert!(parse(&record("Installing").replace("current=1.0.0", "current=../file")).is_none());
         assert!(parse(&record("Installing").replace("sha256=", "invalid=")).is_none());
         assert!(parse(&record("Installing").replace("previous_sha256=", "invalid=")).is_none());
+    }
+
+    #[test]
+    fn interrupted_rollback_requires_a_verified_running_image() {
+        assert_eq!(
+            resolve_started_image(Phase::RollingBack, false, false),
+            None
+        );
+        assert_eq!(
+            resolve_started_image(Phase::RollingBack, true, false).map(|result| result.0),
+            Some(Phase::RolledBack)
+        );
+        assert_eq!(
+            resolve_started_image(Phase::RollingBack, false, true).map(|result| result.0),
+            Some(Phase::Completed)
+        );
+        assert_eq!(
+            resolve_started_image(Phase::AwaitingShutdown, false, true),
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_and_rust_accept_the_same_records() -> io::Result<()> {
+        let updater = match (option_env!("OT_UPDATER_EXE"), cfg!(feature = "store")) {
+            (Some(updater), _) => updater,
+            (None, true) => return Ok(()),
+            (None, false) => return Err(io::Error::other("native updater was not built")),
+        };
+        let directory = std::env::temp_dir().join(format!(
+            "opentaskbar-protocol-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory)?;
+        let path = directory.join("record");
+        let cases = [
+            record("Idle"),
+            record("Downloading"),
+            record("Verifying"),
+            record("AwaitingShutdown"),
+            record("Installing"),
+            record("VerifyingStartup"),
+            record("RollingBack").replace("error=none", "error=startup_failed"),
+            record("Completed").replace("result=pending", "result=success"),
+            record("Failed")
+                .replace("result=pending", "result=failure")
+                .replace("error=none", "error=verification_failed"),
+            record("RolledBack")
+                .replace("result=pending", "result=failure")
+                .replace("error=none", "error=startup_failed"),
+            record("Completed"),
+            record("Installing").replace("backup_pid=42", "backup_pid=042"),
+            record("Installing").replace("protocol=1", "protocol=2"),
+            record("Installing").replace("current=1.0.0", "current=../bad"),
+            record("Installing").replace("helper_sha256=", "unknown="),
+            record("Installing").trim_end().to_owned(),
+            format!("{}extra=field\n", record("Installing")),
+        ];
+        for data in cases {
+            std::fs::write(&path, &data)?;
+            let mut argument = std::ffi::OsString::from("--validate-record=");
+            argument.push(&path);
+            let status = std::process::Command::new(updater).arg(argument).status()?;
+            assert_eq!(status.success(), parse(&data).is_some(), "{data}");
+        }
+        std::fs::remove_file(path)?;
+        std::fs::remove_dir(directory)
     }
 
     #[test]
@@ -346,7 +571,7 @@ mod tests {
         let record =
             parse(&record("Installing")).ok_or_else(|| io::Error::other("invalid fixture"))?;
         persist(&target, &record)?;
-        assert!(std::fs::read(path(&target))?.starts_with(b"phase=Installing\n"));
+        assert!(std::fs::read(path(&target))?.starts_with(b"protocol=1\nphase=Installing\n"));
         assert_eq!(read(&target)?, Some(record.clone()));
         let held = lock(&target)?;
         assert!(lock(&target).is_err());
