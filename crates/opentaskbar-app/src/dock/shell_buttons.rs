@@ -4,9 +4,13 @@
 #![allow(clippy::cast_lossless)]
 use crate::dock::*;
 
-pub fn set_win_key_reveal_gate(settings: &DockSettings) {
+pub fn publish_win_key_settings(settings: &DockSettings) {
     WIN_KEY_REVEAL_GATE.store(
         win_key_reveal_enabled(settings.reveal_dock_on_win_key, settings.auto_hide),
+        Ordering::Relaxed,
+    );
+    DOCK_START_MENU.store(
+        settings.start_action == StartButtonAction::DockMenu,
         Ordering::Relaxed,
     );
 }

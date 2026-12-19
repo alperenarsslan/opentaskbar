@@ -77,6 +77,24 @@ impl SettingsView {
             },
             cx,
         );
+        let start_action_dd = self.enum_dropdown(
+            "start-action",
+            t,
+            vec![
+                (
+                    loc::t("StartActionWindows"),
+                    StartButtonAction::WindowsStart,
+                ),
+                (loc::t("StartActionDock"), StartButtonAction::DockMenu),
+                (loc::t("StartActionSearch"), StartButtonAction::Launcher),
+            ],
+            self.settings.start_action,
+            |this, action, cx| {
+                this.settings.start_action = action;
+                this.auto_save(cx);
+            },
+            cx,
+        );
         let start_placement_dd = self.enum_dropdown(
             "start-placement",
             t,
@@ -639,6 +657,15 @@ impl SettingsView {
                         loc::t("StartButtonPlacement"),
                         None,
                         start_placement_dd,
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("StartAction"),
+                        t,
+                        Some("\u{E71D}"),
+                        loc::t("StartAction"),
+                        None,
+                        start_action_dd,
                         SettingRowLayout::Inline,
                     ),
                     self.setting_row(

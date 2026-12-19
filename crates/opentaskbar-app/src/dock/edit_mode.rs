@@ -455,7 +455,7 @@ pub(super) fn app_slot_removable(slot: &DockSlot, slot_index: usize) -> Option<R
             name: slot.label.clone(),
         });
     }
-    let pin_target = slot_pin_target(slot, pins::chrome_pin_target)?;
+    let pin_target = slot_pin_target(slot, pins::browser_pin_target)?;
     Some(RemovableItem::PinnedApp {
         slot_index,
         key: slot.key.clone(),

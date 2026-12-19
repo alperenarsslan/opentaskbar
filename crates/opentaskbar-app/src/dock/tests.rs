@@ -379,6 +379,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("metrics.rs"),
         include_str!("clipboard_history.rs"),
         include_str!("stacks.rs"),
+        include_str!("start_panel.rs"),
         include_str!("monitors.rs"),
         include_str!("shell_buttons.rs"),
         include_str!("state.rs"),
@@ -1182,6 +1183,7 @@ fn wm_close_path_restores_taskbar_and_quits() {
     let src = concat!(
         include_str!("metrics.rs"),
         include_str!("stacks.rs"),
+        include_str!("start_panel.rs"),
         include_str!("monitors.rs"),
         include_str!("shell_buttons.rs"),
         include_str!("state.rs"),
@@ -1302,6 +1304,7 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
     let src = concat!(
         include_str!("metrics.rs"),
         include_str!("stacks.rs"),
+        include_str!("start_panel.rs"),
         include_str!("monitors.rs"),
         include_str!("shell_buttons.rs"),
         include_str!("state.rs"),
@@ -1414,6 +1417,7 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
     let src = concat!(
         include_str!("metrics.rs"),
         include_str!("stacks.rs"),
+        include_str!("start_panel.rs"),
         include_str!("monitors.rs"),
         include_str!("shell_buttons.rs"),
         include_str!("state.rs"),
@@ -1505,6 +1509,7 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
     let src = concat!(
         include_str!("metrics.rs"),
         include_str!("stacks.rs"),
+        include_str!("start_panel.rs"),
         include_str!("monitors.rs"),
         include_str!("shell_buttons.rs"),
         include_str!("state.rs"),
@@ -1602,6 +1607,7 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
     let src = concat!(
         include_str!("metrics.rs"),
         include_str!("stacks.rs"),
+        include_str!("start_panel.rs"),
         include_str!("monitors.rs"),
         include_str!("shell_buttons.rs"),
         include_str!("state.rs"),
@@ -1690,6 +1696,7 @@ fn multi_window_click_activates_windows_without_picker() {
     let src = concat!(
         include_str!("metrics.rs"),
         include_str!("stacks.rs"),
+        include_str!("start_panel.rs"),
         include_str!("monitors.rs"),
         include_str!("shell_buttons.rs"),
         include_str!("state.rs"),
@@ -1791,6 +1798,7 @@ fn session_unlock_releases_physical_modifiers() {
     let src = concat!(
         include_str!("metrics.rs"),
         include_str!("stacks.rs"),
+        include_str!("start_panel.rs"),
         include_str!("monitors.rs"),
         include_str!("shell_buttons.rs"),
         include_str!("state.rs"),
@@ -2109,6 +2117,7 @@ fn dock_production_sources() -> String {
         include_str!("alt_tab_3d/scene.rs"),
         include_str!("metrics.rs"),
         include_str!("stacks.rs"),
+        include_str!("start_panel.rs"),
         include_str!("monitors.rs"),
         include_str!("shell_buttons.rs"),
         include_str!("state.rs"),

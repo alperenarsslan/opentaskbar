@@ -620,8 +620,7 @@ impl FlyoutState<'_> {
         self.strip_scroll_x = self.strip_scroll_x.clamp(0, self.max_strip_scroll_x());
         if accessible::mirrors_targets(&self.tag, &self.spec) {
             // Elements must match the new targets before focus is announced.
-            self.accessible
-                .sync(self.hwnd, &self.spec, &self.targets, self.scroll_y);
+            self.sync_accessible();
             if view_switched {
                 self.focus_target(self.keyboard_index);
             }
@@ -740,6 +739,25 @@ impl FlyoutState<'_> {
         });
         if let Some(value) = initial {
             self.editing = Some((id, value));
+            self.editing_all_selected = false;
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+        }
+    }
+
+    /// Ctrl+A: marks the text of a single-line field, so the next key replaces or clears it.
+    pub(crate) fn editing_select_all(&mut self) {
+        let Some((id, text)) = self.editing.as_ref() else {
+            return;
+        };
+        self.editing_all_selected = !text.is_empty()
+            && self.spec.blocks.iter().any(
+                |block| matches!(block, FlyoutBlock::TextInput { id: field, .. } if field == id),
+            );
+        unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+    }
+
+    fn clear_selection(&mut self) {
+        if std::mem::take(&mut self.editing_all_selected) {
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
         }
     }
@@ -797,8 +815,16 @@ impl FlyoutState<'_> {
                 })
                 .unwrap_or(MAX_TEXT_CHARS)
         };
+        let replace = self.editing_all_selected && !ch.is_control();
         let changed = self.editing.as_mut().is_some_and(|(_, buf)| {
-            if is_number {
+            if replace {
+                let mut typed = String::new();
+                let accepted = push_char(&mut typed, ch, numeric, max_chars);
+                if accepted {
+                    *buf = typed;
+                }
+                accepted
+            } else if is_number {
                 if ch.is_ascii_digit() && buf.chars().count() < 6 {
                     buf.push(ch);
                     true
@@ -810,6 +836,7 @@ impl FlyoutState<'_> {
             }
         });
         if changed {
+            self.editing_all_selected = false;
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
             self.notify_editable_change();
         }
@@ -853,6 +880,12 @@ impl FlyoutState<'_> {
             } => input_id == id,
             _ => false,
         });
+        let filters = filter_input(&self.spec) == Some(*id);
+        if filters {
+            // Another set of rows starts at its first one.
+            self.scroll_y = 0;
+        }
+        let emits_change = emits_change || filters;
         if !emits_change {
             return;
         }
@@ -877,6 +910,10 @@ impl FlyoutState<'_> {
 
     /// Backspace in the active C2 `TextInput` editor.
     pub(crate) fn editing_backspace(&mut self) {
+        if self.editing_all_selected {
+            self.editing_delete();
+            return;
+        }
         if let Some((_, buf)) = self.editing.as_mut()
             && buf.pop().is_some()
         {
@@ -891,6 +928,7 @@ impl FlyoutState<'_> {
             && !buf.is_empty()
         {
             buf.clear();
+            self.editing_all_selected = false;
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
             self.notify_editable_change();
         }
@@ -901,6 +939,11 @@ impl FlyoutState<'_> {
         let Some((id, mut buf)) = self.editing.take() else {
             return;
         };
+        if filter_input(&self.spec) == Some(id) {
+            // The list already follows the text; only Enter picks a row.
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            return;
+        }
         let bounds = self.spec.blocks.iter().find_map(|block| match block {
             FlyoutBlock::TextInput {
                 id: bid,
@@ -1126,19 +1169,50 @@ impl FlyoutState<'_> {
         }
     }
 
-    pub(crate) fn fixed_clipboard_height(&self) -> i32 {
-        let rows = clipboard_text_height(&self.spec, self.dpi);
-        let fixed = self.content_h_px - rows;
-        if rows > 0 && self.viewport_h_px - fixed >= (42.0 * self.dpi).round() as i32 {
-            fixed
+    /// Content around the scrolling list, or nothing when the list has no room between it.
+    pub(crate) fn pinned_heights(&self) -> PinnedHeights {
+        let content_w = self.width_px - 2 * (flyout_pad_dips(&self.spec) * self.dpi).round() as i32;
+        let pinned = pinned_heights(&self.spec, content_w, self.content_h_px, self.dpi);
+        if self.viewport_h_px - pinned.above - pinned.below >= (42.0 * self.dpi).round() as i32 {
+            pinned
         } else {
-            0
+            PinnedHeights::default()
         }
     }
 
+    /// Content below the list sits on the bottom edge of the viewport.
+    pub(crate) fn pinned_bottom_scroll(&self) -> i32 {
+        self.content_h_px - self.viewport_h_px
+    }
+
+    fn sync_accessible(&mut self) {
+        let mut accessible = std::mem::take(&mut self.accessible);
+        accessible.sync(self.hwnd, &self.spec, &self.targets, |target| {
+            self.target_scroll(target)
+        });
+        self.accessible = accessible;
+    }
+
     fn scroll_at(&self, y: i32) -> i32 {
-        if y < self.content_top_px + self.fixed_clipboard_height() {
+        let pinned = self.pinned_heights();
+        let y = y - self.content_top_px;
+        if y < pinned.above {
             0
+        } else if pinned.below > 0 && y >= self.viewport_h_px - pinned.below {
+            self.pinned_bottom_scroll()
+        } else {
+            self.scroll_y
+        }
+    }
+
+    /// Scroll offset a laid-out target is painted with.
+    pub(crate) fn target_scroll(&self, target: &HitTarget) -> i32 {
+        let pinned = self.pinned_heights();
+        let y = target.rect.top - self.content_top_px;
+        if target.in_header() || y < pinned.above {
+            0
+        } else if pinned.below > 0 && y >= self.content_h_px - pinned.below {
+            self.pinned_bottom_scroll()
         } else {
             self.scroll_y
         }
@@ -1603,6 +1677,61 @@ impl FlyoutState<'_> {
         true
     }
 
+    /// Keys of a filter panel: arrows walk from the search field through the list, and typing
+    /// anywhere returns to the field. Returns `false` for keys the panel leaves to other flyouts.
+    fn handle_filter_key(&mut self, msg: u32, wparam: WPARAM) -> bool {
+        let Some(input) = filter_input(&self.spec) else {
+            return false;
+        };
+        let editing = self.editing.is_some();
+        if msg == WM_CHAR {
+            let typed = char::from_u32(wparam as u32)
+                .filter(|ch| !editing && !ch.is_control() && !ch.is_whitespace());
+            if let Some(ch) = typed {
+                self.keyboard_index = None;
+                self.begin_editing(input);
+                self.editing_char(ch);
+            }
+            return typed.is_some();
+        }
+        match wparam as u16 {
+            VK_ESCAPE => self.begin_close(),
+            VK_RETURN if editing => {
+                let text = self.editing.as_ref().map(|(_, text)| text.clone());
+                self.dispatch_live(LiveEvent::TextCommit {
+                    id: input,
+                    text: text.unwrap_or_default(),
+                });
+            }
+            VK_TAB if editing => {
+                self.commit_editing();
+                self.keyboard_index = self.targets.iter().position(|target| target.id == input);
+                self.focus_next_target(unsafe { GetKeyState(VK_SHIFT as i32) } < 0);
+            }
+            VK_LEFT | VK_RIGHT if editing => self.clear_selection(),
+            key @ (VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) => {
+                let from = if editing {
+                    self.targets.iter().position(|target| target.id == input)
+                } else {
+                    self.keyboard_index
+                };
+                let Some(next) = directional_target(&self.targets, from, key) else {
+                    return true;
+                };
+                self.commit_editing();
+                if self.targets[next].is_text {
+                    self.keyboard_index = None;
+                    self.scroll_y = 0;
+                    self.begin_editing(input);
+                } else {
+                    self.focus_target(Some(next));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Opens the context menu of the keyboard-focused tray icon at that icon.
     fn open_keyboard_context_menu(&mut self) {
         let Some(target) = self
@@ -1646,8 +1775,13 @@ impl FlyoutState<'_> {
             return;
         }
         let rect = self.targets[index].rect;
-        let start = rect.bottom - self.content_top_px - self.viewport_h_px;
-        let end = rect.top - self.content_top_px - self.fixed_clipboard_height();
+        let pinned = self.pinned_heights();
+        if pinned.below > 0 && rect.top - self.content_top_px >= self.content_h_px - pinned.below {
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            return;
+        }
+        let start = rect.bottom - self.content_top_px - self.viewport_h_px + pinned.below;
+        let end = rect.top - self.content_top_px - pinned.above;
         self.scroll_y = self
             .scroll_y
             .max(start)
@@ -1703,9 +1837,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         WM_PAINT => {
             state.paint();
             if accessible::mirrors_targets(&state.tag, &state.spec) {
-                state
-                    .accessible
-                    .sync(hwnd, &state.spec, &state.targets, state.scroll_y);
+                state.sync_accessible();
             }
             0
         }
@@ -2073,6 +2205,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             state.handle_rbutton_up(x, y);
             0
         }
+        WM_KEYDOWN | WM_CHAR if !state.closing && state.handle_filter_key(msg, wparam) => 0,
         WM_KEYDOWN if state.editing.is_some() && !state.closing => {
             match wparam as u16 {
                 VK_RETURN
@@ -2084,6 +2217,12 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 VK_RETURN => state.commit_editing(),
                 VK_ESCAPE => state.cancel_editing(),
                 VK_BACK => state.editing_backspace(),
+                VK_A if unsafe { GetKeyState(VK_CONTROL as i32) } < 0
+                    && unsafe { GetKeyState(VK_MENU as i32) } >= 0 =>
+                {
+                    state.editing_select_all();
+                }
+                VK_LEFT | VK_RIGHT => state.clear_selection(),
                 VK_DELETE => state.editing_delete(),
                 VK_TAB => {
                     state.commit_editing();

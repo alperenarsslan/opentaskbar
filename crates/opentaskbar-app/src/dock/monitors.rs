@@ -238,6 +238,8 @@ pub type AnchorEntry = (usize, FlyoutKind, (i32, i32, i32, i32));
 pub static SHELL_BUTTON_ANCHORS: Mutex<Vec<AnchorEntry>> = Mutex::new(Vec::new());
 /// Gate shared with the global low-level keyboard hook, which has no `DockState`.
 pub static WIN_KEY_REVEAL_GATE: AtomicBool = AtomicBool::new(true);
+/// The Windows key opens the dock's own Start menu; read by the same hook.
+pub static DOCK_START_MENU: AtomicBool = AtomicBool::new(false);
 /// A Start-button toggle is ignored within this window to stop a double click
 /// (or a cloak + pointer-up race) from opening and immediately closing Start.
 pub const START_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(300);

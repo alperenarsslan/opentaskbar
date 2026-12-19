@@ -185,6 +185,8 @@ pub enum StartButtonAction {
     #[default]
     WindowsStart,
     Launcher,
+    /// The dock's own Start menu, for the Start button and the Windows key.
+    DockMenu,
     /// Unrecognised value written by another build; behaves as the default.
     #[serde(other)]
     Unknown,

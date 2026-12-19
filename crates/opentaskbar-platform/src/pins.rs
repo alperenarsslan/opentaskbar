@@ -40,6 +40,12 @@ use opentaskbar_core::i18n as loc;
 
 use super::taskbar_pin_monitor::extract_aumids;
 
+mod chromium;
+pub use chromium::{is_chromium_browser_exe, is_chromium_pwa_aumid, is_default_browser_aumid};
+use chromium::{
+    is_chromium_launcher, is_separate_browser_aumid, profile_aumid_from_arguments,
+    split_icon_resource,
+};
 mod launch;
 pub use launch::{
     DiskCleanupTarget, STORAGE_SENSE_URI, launch_disk_cleanup, resolve_disk_cleanup_target,
@@ -317,7 +323,8 @@ fn resolve_shortcut(lnk_path: &str) -> ShortcutMeta {
                     return None;
                 }
                 explorer_arguments_aumid(&arguments).map(str::to_owned)
-            });
+            })
+            .or_else(|| profile_aumid_from_arguments(target_exe.as_deref()?, &arguments));
 
         ShortcutMeta {
             target_exe,
@@ -1193,6 +1200,12 @@ pub fn eq_ignore_unicode_case(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// Whether a pin opens a Chromium profile or web app rather than the browser itself.
+fn is_separate_browser_pin(pin: &PinnedApp) -> bool {
+    pin.target_exe.as_deref().is_some_and(is_chromium_launcher)
+        && pin_normalized_aumid(pin).is_some_and(|id| is_separate_browser_aumid(&id))
+}
+
 /// True when two pins represent the same app by either normalized `launch_path`
 /// or normalized `aumid` (including `shell:AppsFolder\<aumid>`).
 pub fn pins_share_identity(a: &PinnedApp, b: &PinnedApp) -> bool {
@@ -1209,7 +1222,8 @@ pub fn pins_share_identity(a: &PinnedApp, b: &PinnedApp) -> bool {
     // Two shortcuts resolving to the same classic exe are the same app even
     // when neither carries an AUMID (copies of one .lnk dedupe by target).
     // Frame-host and Chrome launcher exes are shared by many distinct apps
-    // / profiles, so they never establish identity on their own.
+    // / profiles, so they never establish identity on their own. Neither does
+    // another Chromium browser's exe once a pin names a profile or web app.
     if let (Some(a_exe), Some(b_exe)) = (a.target_exe.as_deref(), b.target_exe.as_deref()) {
         let a_exe = a_exe.trim();
         let b_exe = b_exe.trim();
@@ -1217,6 +1231,8 @@ pub fn pins_share_identity(a: &PinnedApp, b: &PinnedApp) -> bool {
             && eq_ignore_unicode_case(a_exe, b_exe)
             && !is_frame_host_spec(a_exe)
             && !is_chrome_launcher(a_exe)
+            && !is_separate_browser_pin(a)
+            && !is_separate_browser_pin(b)
         {
             return true;
         }
@@ -1250,14 +1266,15 @@ pub fn spec_matches_pin(spec: &str, pin: &PinnedApp) -> bool {
     }
     // Classic exe pins often carry no AUMID at all; their spec is the exe
     // path itself, matched against the resolved target. A known non-chrome
-    // AUMID on a Chrome launcher means a profile shortcut, which a bare
-    // chrome.exe spec must not claim.
+    // AUMID on a Chrome launcher, or a profile/web app AUMID on any Chromium
+    // launcher, must not be claimed by the bare browser executable.
     if let Some(target_exe) = pin.target_exe.as_deref().map(str::trim)
         && !target_exe.is_empty()
         && !is_frame_host_spec(target_exe)
         && eq_ignore_unicode_case(target_exe, spec)
         && !(is_chrome_launcher(target_exe)
             && pin_aumid.as_deref().is_some_and(|aumid| aumid != "chrome"))
+        && !is_separate_browser_pin(pin)
     {
         return true;
     }
@@ -1273,8 +1290,8 @@ fn is_chrome_launcher(exe: &str) -> bool {
         })
 }
 
-fn chrome_target_matches(exe: &str, target: &str) -> bool {
-    if !is_chrome_launcher(target) || !Path::new(target).is_file() {
+fn browser_target_matches(exe: &str, target: &str) -> bool {
+    if !is_chromium_launcher(target) || !Path::new(target).is_file() {
         return false;
     }
     Path::new(exe)
@@ -1290,14 +1307,14 @@ fn chrome_target_matches(exe: &str, target: &str) -> bool {
         })
 }
 
-fn find_chrome_shortcut(directory: &Path, exe: &str, id: &str, depth: usize) -> Option<String> {
+fn find_browser_shortcut(directory: &Path, exe: &str, id: &str, depth: usize) -> Option<String> {
     for entry in fs::read_dir(directory).ok()?.flatten() {
         let path = entry.path();
         let Ok(kind) = entry.file_type() else {
             continue;
         };
         if kind.is_dir() && depth > 0 {
-            if let Some(found) = find_chrome_shortcut(&path, exe, id, depth - 1) {
+            if let Some(found) = find_browser_shortcut(&path, exe, id, depth - 1) {
                 return Some(found);
             }
         } else if kind.is_file()
@@ -1315,7 +1332,7 @@ fn find_chrome_shortcut(directory: &Path, exe: &str, id: &str, depth: usize) -> 
                 && meta
                     .target_exe
                     .as_deref()
-                    .is_some_and(|target| chrome_target_matches(exe, target))
+                    .is_some_and(|target| browser_target_matches(exe, target))
             {
                 return Some(path.to_owned());
             }
@@ -1324,21 +1341,32 @@ fn find_chrome_shortcut(directory: &Path, exe: &str, id: &str, depth: usize) -> 
     None
 }
 
-/// Resolves a split Chrome slot to a shortcut carrying its exact app identity
+/// Resolves a split Chromium browser slot to a shortcut carrying its exact app identity
 /// and relaunch arguments. Never substitutes the generic browser executable.
-pub fn chrome_pin_target(exe: &str, id: &str, hwnd: usize, pid: u32) -> Option<String> {
+pub fn browser_pin_target(exe: &str, id: &str, hwnd: usize, pid: u32) -> Option<String> {
     let _com = super::com::ComApartment::sta()?;
+    // Any shortcut with extra arguments can carry the default profile's shared identity, so
+    // only the window itself says how to reopen that profile.
+    if !is_default_browser_aumid(exe, id)
+        && let Some(path) = find_existing_browser_shortcut(exe, id)
+    {
+        return Some(path);
+    }
+    create_shortcut_from_window(exe, id, hwnd, pid)
+}
+
+fn find_existing_browser_shortcut(exe: &str, id: &str) -> Option<String> {
     let taskbar = pins_dir();
-    if let Some(path) = find_chrome_shortcut(&taskbar, exe, id, 0) {
+    if let Some(path) = find_browser_shortcut(&taskbar, exe, id, 0) {
         return Some(path);
     }
     if let Some(quick_launch) = taskbar.parent().and_then(Path::parent)
         && let Some(path) =
-            find_chrome_shortcut(&quick_launch.join("ImplicitAppShortcuts"), exe, id, 2)
+            find_browser_shortcut(&quick_launch.join("ImplicitAppShortcuts"), exe, id, 2)
     {
         return Some(path);
     }
-    // Chrome may already have created an identity-bearing desktop or Start-menu shortcut.
+    // The browser may already have created an identity-bearing desktop or Start-menu shortcut.
     for (folder, depth) in [
         (FOLDERID_Desktop, 0),
         (FOLDERID_PublicDesktop, 0),
@@ -1354,13 +1382,19 @@ pub fn chrome_pin_target(exe: &str, id: &str, hwnd: usize, pid: u32) -> Option<S
             CoTaskMemFree(Some(path.0.cast()));
             directory
         };
-        if let Some(path) = directory.and_then(|dir| find_chrome_shortcut(&dir, exe, id, depth)) {
+        if let Some(path) = directory.and_then(|dir| find_browser_shortcut(&dir, exe, id, depth)) {
             return Some(path);
         }
     }
+    None
+}
+
+/// Builds a shortcut from the relaunch properties a browser window publishes. The caller
+/// holds a COM apartment.
+fn create_shortcut_from_window(exe: &str, id: &str, hwnd: usize, pid: u32) -> Option<String> {
     // SAFETY: verify the window's owner and property identity before using its
-    // relaunch command. The COM guard outlives the window property store.
-    let command = unsafe {
+    // relaunch properties. The COM guard outlives the window property store.
+    let (command, icon) = unsafe {
         let mut owner = 0;
         GetWindowThreadProcessId(hwnd as _, &mut owner);
         if owner == 0 || owner != pid {
@@ -1371,28 +1405,32 @@ pub fn chrome_pin_target(exe: &str, id: &str, hwnd: usize, pid: u32) -> Option<S
         if !window_id.eq_ignore_ascii_case(id) {
             return None;
         }
-        let key = PROPERTYKEY {
+        let relaunch_key = |pid| PROPERTYKEY {
             fmtid: PKEY_APPUSERMODEL_ID.fmtid,
-            pid: 2,
+            pid,
         };
-        read_prop_string(&store, &key)?
+        (
+            read_prop_string(&store, &relaunch_key(2))?, // RelaunchCommand
+            read_prop_string(&store, &relaunch_key(3)),  // RelaunchIconResource
+        )
     };
     let (target, arguments) = super::startup_registration::parse_run_command(&command);
     let target = target?;
-    if arguments.is_empty() || !chrome_target_matches(exe, &target) {
+    if arguments.is_empty() || !browser_target_matches(exe, &target) {
         return None;
     }
     let directory = opentaskbar_core::paths::shared_app_data_dir().join("PinnedShortcuts");
-    create_chrome_shortcut(&directory, id, &target, &arguments)
+    create_browser_shortcut(&directory, id, &target, &arguments, icon.as_deref())
 }
 
-fn create_chrome_shortcut(
+fn create_browser_shortcut(
     directory: &Path,
     id: &str,
     target: &str,
     arguments: &str,
+    icon_resource: Option<&str>,
 ) -> Option<String> {
-    // Chrome's AUMIDs are filename-safe. Refuse unexpected IDs rather than
+    // Chromium's AUMIDs are filename-safe. Refuse unexpected IDs rather than
     // deriving a path outside our own shortcut directory.
     if id.is_empty()
         || id.len() > 128
@@ -1403,7 +1441,8 @@ fn create_chrome_shortcut(
         return None;
     }
     fs::create_dir_all(directory).ok()?;
-    let path = directory.join(format!("Chrome-{id}.lnk"));
+    let browser = Path::new(target).file_stem()?.to_str()?;
+    let path = directory.join(format!("{browser}-{id}.lnk"));
     let path = path.to_str()?;
     // SAFETY: the caller holds a COM apartment; all COM interfaces and the
     // owned property value are released before leaving this function.
@@ -1414,6 +1453,12 @@ fn create_chrome_shortcut(
         if let Some(parent) = Path::new(target).parent() {
             link.SetWorkingDirectory(&HSTRING::from(parent.as_os_str()))
                 .ok()?;
+        }
+        // Without its own icon a closed profile would fall back to the plain browser icon.
+        if let Some((icon, index)) = icon_resource.map(split_icon_resource)
+            && Path::new(icon).is_file()
+        {
+            link.SetIconLocation(&HSTRING::from(icon), index).ok()?;
         }
         let store = link.cast::<IPropertyStore>().ok()?;
         let value = PROPVARIANT::from(id);

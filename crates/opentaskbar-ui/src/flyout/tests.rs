@@ -1995,6 +1995,144 @@ fn clipboard_list_caps_only_the_text_rows_at_each_scale() {
     }
 }
 
+mod filter_panel {
+    use super::super::render::offscreen_state;
+    use super::super::{AppTile, VK_DOWN, VK_RIGHT, VK_UP, directional_target, filter_input};
+    use super::*;
+
+    const SEARCH_ID: u32 = 1;
+    const FOOTER_ID: u32 = 2;
+
+    fn panel(rows: u32) -> FlyoutSpec {
+        let mut blocks = vec![
+            FlyoutBlock::TextInput {
+                id: SEARCH_ID,
+                label: "\u{E721}Search".to_owned(),
+                value: String::new(),
+                numeric: false,
+                password: false,
+                min: 0.0,
+                max: 0.0,
+            },
+            FlyoutBlock::ListStart,
+            FlyoutBlock::AppTileGrid(
+                (0..6)
+                    .map(|index| AppTile {
+                        id: 50 + index,
+                        title: format!("Pin {index}"),
+                        icon: None,
+                        running: false,
+                    })
+                    .collect(),
+            ),
+        ];
+        blocks.extend((0..rows).map(|index| FlyoutBlock::ActionRow {
+            id: 100 + index,
+            title: format!("App {index}"),
+            subtitle: None,
+            badge: None,
+            icon: None,
+            destructive: false,
+        }));
+        blocks.push(FlyoutBlock::ListEnd);
+        blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
+            FOOTER_ID, "Power", false,
+        )]));
+        FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 420.0,
+            blocks,
+        }
+    }
+
+    #[test]
+    fn search_and_footer_stay_put_while_the_list_scrolls() {
+        assert_eq!(filter_input(&panel(0)), Some(SEARCH_ID));
+        for dpi in [1.0_f32, 1.5, 2.0] {
+            let mut heights = Vec::new();
+            for rows in [0, 80] {
+                let mut state = offscreen_state(&panel(rows), true, dpi, None, None);
+                heights.push(state.height_px);
+                let on_screen = |state: &super::super::render::FlyoutState<'_>, id: u32| {
+                    let target = state
+                        .targets
+                        .iter()
+                        .find(|target| target.id == id)
+                        .copied()
+                        .expect("target");
+                    let scroll = state.target_scroll(&target);
+                    let x = (target.rect.left + target.rect.right) / 2;
+                    let y = (target.rect.top + target.rect.bottom) / 2 - scroll;
+                    (y, state.hit_at(x, y).map(|hit| hit.id))
+                };
+                let search = on_screen(&state, SEARCH_ID);
+                let footer = on_screen(&state, FOOTER_ID);
+                assert_eq!(search.1, Some(SEARCH_ID));
+                assert_eq!(footer.1, Some(FOOTER_ID));
+                assert!(footer.0 > state.height_px - (60.0 * dpi) as i32);
+                state.scroll_y = state.max_scroll();
+                assert_eq!(on_screen(&state, SEARCH_ID), search);
+                assert_eq!(on_screen(&state, FOOTER_ID), footer);
+                if rows > 0 {
+                    let last = on_screen(&state, 100 + rows - 1);
+                    assert_eq!(last.1, Some(100 + rows - 1));
+                    assert!(last.0 < footer.0);
+                }
+            }
+            assert_eq!(heights[0], heights[1], "filtering must not move the field");
+        }
+    }
+
+    #[test]
+    fn select_all_replaces_or_clears_the_whole_search() {
+        let mut state = offscreen_state(&panel(1), true, 1.0, None, None);
+        let text = |state: &super::super::render::FlyoutState<'_>| {
+            state.editing.as_ref().map(|(_, text)| text.clone())
+        };
+        state.begin_editing(SEARCH_ID);
+        // Nothing to mark in an empty field.
+        state.editing_select_all();
+        assert!(!state.editing_all_selected);
+        for ch in "excel".chars() {
+            state.editing_char(ch);
+        }
+        state.editing_select_all();
+        assert!(state.editing_all_selected);
+        // The control character that Ctrl+A itself produces leaves the text alone.
+        state.editing_char('\u{1}');
+        assert_eq!(text(&state).as_deref(), Some("excel"));
+        state.editing_char('w');
+        state.editing_char('o');
+        assert_eq!(text(&state).as_deref(), Some("wo"));
+        state.editing_select_all();
+        state.editing_backspace();
+        assert_eq!(text(&state).as_deref(), Some(""));
+        assert!(!state.editing_all_selected);
+    }
+
+    #[test]
+    fn arrows_walk_from_the_search_field_through_tiles_and_rows() {
+        let (_, _, targets) = layout_flyout(&panel(2), 420, 1.0);
+        let step = |id: u32, key: u16| {
+            let from = targets.iter().position(|target| target.id == id);
+            directional_target(&targets, from, key).map(|index| targets[index].id)
+        };
+        let first = step(SEARCH_ID, VK_DOWN).expect("a tile below the field");
+        assert!((50..54).contains(&first));
+        assert_eq!(step(50, VK_RIGHT), Some(51));
+        // Two rows of four tiles: straight down, then into the list.
+        assert_eq!(step(50, VK_DOWN), Some(54));
+        assert_eq!(step(54, VK_DOWN), Some(100));
+        assert_eq!(step(100, VK_DOWN), Some(101));
+        assert_eq!(step(101, VK_DOWN), Some(FOOTER_ID));
+        assert_eq!(step(FOOTER_ID, VK_DOWN), None);
+        assert_eq!(step(50, VK_UP), Some(SEARCH_ID));
+        assert_eq!(directional_target(&targets, None, VK_DOWN), None);
+    }
+}
+
 mod tray_grid {
     use super::super::accessible::accessible_name;
     use super::super::input::{resolve_hit_target, tray_grid_cells};
@@ -2581,7 +2719,7 @@ mod tray_grid {
             let state = unsafe { &mut *ptr };
             state
                 .accessible
-                .sync(parent, &state.spec, &state.targets, 0);
+                .sync(parent, &state.spec, &state.targets, |_| 0);
             run(state, &clicks);
         }
         unsafe {

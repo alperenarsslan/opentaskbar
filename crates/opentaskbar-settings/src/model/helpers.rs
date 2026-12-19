@@ -467,6 +467,7 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "DockTopGapValue" => "SettingDescDockTopGapValue",
         "DockSize" => "DockSizeDescription",
         "StartPlacement" => "StartPlacementDescription",
+        "StartAction" => "StartActionDescription",
         "StartWidgetIndex" => "SettingDescStartWidgetIndex",
         "DockScale" => "SettingDescDockScale",
         "DockBottomGap" => "DockBottomGapDescription",
