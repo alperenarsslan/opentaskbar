@@ -83,29 +83,31 @@ impl NotificationPanel {
             content: Arc::new(Mutex::new(Content::Loading)),
         };
         let loader = panel.clone();
-        if !spawn(move || {
-            *loader.lock() = match notification_center::list() {
-                Ok(list) => Content::Ready {
-                    rows: list
-                        .newest
-                        .into_iter()
-                        .map(|notification| Row {
-                            notification,
-                            icon: None,
-                        })
-                        .collect(),
-                    has_more: list.has_more,
-                },
-                Err(_) => Content::Unavailable,
-            };
-            update.notify();
-            if loader.load_icons() {
-                update.notify();
-            }
-        }) {
+        if !spawn(move || loader.read(&update)) {
             *panel.lock() = Content::Unavailable;
         }
         panel
+    }
+
+    fn read(&self, update: &LiveUpdateHandle) {
+        *self.lock() = match notification_center::list() {
+            Ok(list) => Content::Ready {
+                rows: list
+                    .newest
+                    .into_iter()
+                    .map(|notification| Row {
+                        notification,
+                        icon: None,
+                    })
+                    .collect(),
+                has_more: list.has_more,
+            },
+            Err(_) => Content::Unavailable,
+        };
+        update.notify();
+        if self.load_icons() {
+            update.notify();
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Content> {
@@ -153,7 +155,7 @@ impl NotificationPanel {
         app_target(&notification)
     }
 
-    /// Empties the notification center; the list stays on screen if Windows refuses.
+    /// Empties the notification center; whatever Windows refuses to remove is listed again.
     pub(crate) fn clear(&self, update: LiveUpdateHandle) {
         let panel = self.clone();
         spawn(move || {
@@ -163,6 +165,8 @@ impl NotificationPanel {
                     has_more: false,
                 };
                 update.notify();
+            } else {
+                panel.read(&update);
             }
         });
     }

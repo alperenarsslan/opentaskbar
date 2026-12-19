@@ -177,9 +177,25 @@ pub fn remove(id: u32) -> Result<(), NotificationsUnavailable> {
     with_listener(|listener| listener.RemoveNotification(id))
 }
 
-/// Empties the notification center. Blocks; call it off the UI thread.
+/// Removes every toast from the notification center. Blocks; call it off the UI thread.
+///
+/// `ClearNotifications` fails with `ERROR_NOT_FOUND` for callers without package identity, so
+/// the toasts go one by one.
 pub fn clear() -> Result<(), NotificationsUnavailable> {
-    with_listener(UserNotificationListener::ClearNotifications)
+    with_listener(|listener| {
+        let toasts = listener
+            .GetNotificationsAsync(NotificationKinds::Toast)?
+            .join()?;
+        remove_each(toasts, |toast| listener.RemoveNotification(toast.Id()?))
+    })
+}
+
+/// Tries every item, so one stuck toast does not keep the others; returns the first failure.
+fn remove_each<T, E>(
+    items: impl IntoIterator<Item = T>,
+    mut remove: impl FnMut(T) -> Result<(), E>,
+) -> Result<(), E> {
+    items.into_iter().map(&mut remove).fold(Ok(()), Result::and)
 }
 
 /// Local wall-clock time of a Unix timestamp, or `None` outside the range Windows converts.
@@ -241,6 +257,18 @@ mod tests {
         assert_eq!(bounded.newest.len(), MAX_LISTED);
         assert_eq!(bounded.newest[0].id, 99);
         assert!(bounded.has_more);
+    }
+
+    #[test]
+    fn one_stuck_toast_does_not_keep_the_others() {
+        let mut tried = Vec::new();
+        let result = remove_each([1, 2, 3, 4], |id| {
+            tried.push(id);
+            if id % 2 == 0 { Err(id) } else { Ok(()) }
+        });
+        assert_eq!(tried, [1, 2, 3, 4]);
+        assert_eq!(result, Err(2));
+        assert_eq!(remove_each([1, 3], |_| Ok::<(), u32>(())), Ok(()));
     }
 
     #[test]
