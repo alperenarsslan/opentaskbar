@@ -589,6 +589,11 @@ pub fn catalog(
                 "",
                 "start button placement end hidden in widgets trailing",
             ),
+            (
+                "StartAction",
+                "",
+                "start button windows key menu launcher search baslat tusu",
+            ),
             ("ShowSearchButton", "", "search button show hide ara gizle"),
             (
                 "ShowTaskViewButton",

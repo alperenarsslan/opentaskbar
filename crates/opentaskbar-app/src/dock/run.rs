@@ -546,7 +546,7 @@ const LLKHF_ALTDOWN_FLAG: u32 = 0x20;
 const KEYEVENTF_KEYUP_FLAG: u32 = 0x0002;
 /// Unassigned virtual-key code injected as a harmless mask key when swallowing a
 /// `Win+1..9` chord so Windows does not pop open the Start menu on `Win` release.
-const VK_WIN_COMBO_MASK: u8 = 0xE8;
+pub(crate) const VK_WIN_COMBO_MASK: u8 = 0xE8;
 const WIN_KEY_REVEAL_DEBOUNCE_MS: u64 = 120;
 /// Auto-repeat gap between repeated key-downs of one held key.
 const ESCAPE_REPEAT_GAP_MS: u32 = 100;
@@ -1487,10 +1487,12 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
             // Same conditions under which the alone-tap keyup used to be
             // swallowed for the dock toggle (replacement + flyout + a dock
             // owning the snapshotted monitor), plus the reveal gate and
-            // no-held-modifier requirements the toggle always had.
+            // no-held-modifier requirements the toggle always had. The dock's
+            // own Start menu needs neither the reveal nor the repositioning.
             let swallow_eligible = replacement_enabled
-                && opentaskbar_shell::flyout_reposition::is_enabled()
-                && WIN_KEY_REVEAL_GATE.load(Ordering::Relaxed)
+                && (DOCK_START_MENU.load(Ordering::Relaxed)
+                    || (opentaskbar_shell::flyout_reposition::is_enabled()
+                        && WIN_KEY_REVEAL_GATE.load(Ordering::Relaxed)))
                 && !win_key_modifier_pressed(info.flags, ctrl_down, shift_down)
                 && dock_owns_monitor(monitor);
             let action = win_tap_decide(
@@ -2359,7 +2361,7 @@ pub fn run(mut settings: DockSettings) {
         let startup_t0 = Instant::now();
         super::autohide::reset_hidden_dock_count();
         crate::platform::launcher_compat::set_enabled(settings.command_palette_compat_enabled);
-        set_win_key_reveal_gate(&settings);
+        publish_win_key_settings(&settings);
         sync_replace_volume_osd(&settings);
         if tray::import_promoted_tray_icons(&mut settings) {
             // Merge the import onto the current file instead of writing the whole

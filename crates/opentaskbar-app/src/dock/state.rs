@@ -1241,6 +1241,8 @@ pub struct DockState {
     pub(crate) hover_flyout_pending: Option<String>,
     /// A flyout owns the UI thread; hover must not arm/open a second one.
     pub(crate) hover_flyout_open: bool,
+    /// The flyout that is open is the dock's Start menu.
+    pub(crate) start_panel_open: bool,
     /// Widget whose pointer capture must be released on `WM_LBUTTONUP`.
     pub(crate) hover_capture_id: Option<String>,
     pub(crate) hovered_scroll: Option<bool>,
@@ -1465,7 +1467,7 @@ impl DockState {
         // first surface is drawn so startup matches a later live reload.
         crate::design::theme::sync_from_settings(&settings);
         let is_dark = resolve_is_dark(settings.theme);
-        set_win_key_reveal_gate(&settings);
+        publish_win_key_settings(&settings);
         sync_replace_volume_osd(&settings);
         let dcomp = DcompEngine::new(hwnd)?;
         super::genie::update_renderer(&settings);
@@ -1927,6 +1929,7 @@ impl DockState {
             hover_intent_armed_for: None,
             hover_flyout_pending: None,
             hover_flyout_open: false,
+            start_panel_open: false,
             hover_capture_id: None,
             hovered_scroll: None,
             hovered_resize: None,

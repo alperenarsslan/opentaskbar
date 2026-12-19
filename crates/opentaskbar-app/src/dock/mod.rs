@@ -158,6 +158,7 @@ mod run;
 mod shell_buttons;
 mod slots;
 mod stacks;
+mod start_panel;
 mod state;
 mod sync;
 pub(crate) mod widget_drag_ghost;

@@ -1861,6 +1861,10 @@ pub enum FlyoutBlock {
     /// Bold section/status heading rendered in primary ink (wraps cleanly across lines).
     SectionHeading(String),
     Separator,
+    /// Opens the list of a filter panel: only the blocks up to [`FlyoutBlock::ListEnd`] scroll,
+    /// and a [`FlyoutBlock::TextInput`] above it filters them on every keystroke.
+    ListStart,
+    ListEnd,
     /// Pure vertical breathing room, in DIP.
     Spacer(f32),
     Note(String),

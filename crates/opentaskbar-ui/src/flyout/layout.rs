@@ -1087,6 +1087,90 @@ pub(crate) fn is_gallery_panel(spec: &FlyoutSpec) -> bool {
     )
 }
 
+/// Blocks of a filter panel's list, or `None` for any other flyout.
+pub(crate) fn filter_list(spec: &FlyoutSpec) -> Option<std::ops::Range<usize>> {
+    let position = |marker| spec.blocks.iter().position(|block| *block == marker);
+    let start = position(FlyoutBlock::ListStart)? + 1;
+    let end = position(FlyoutBlock::ListEnd)?;
+    (start <= end).then_some(start..end)
+}
+
+/// The search field above a filter panel's list.
+pub(crate) fn filter_input(spec: &FlyoutSpec) -> Option<u32> {
+    spec.blocks[..filter_list(spec)?.start]
+        .iter()
+        .find_map(|block| match block {
+            FlyoutBlock::TextInput { id, .. } => Some(*id),
+            _ => None,
+        })
+}
+
+/// Heights in physical pixels of the content that stays put above and below the scrolling list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PinnedHeights {
+    pub(crate) above: i32,
+    pub(crate) below: i32,
+}
+
+pub(crate) fn pinned_heights(
+    spec: &FlyoutSpec,
+    content_w: i32,
+    content_h: i32,
+    dpi: f32,
+) -> PinnedHeights {
+    let Some(list) = filter_list(spec) else {
+        return match clipboard_text_height(spec, dpi) {
+            0 => PinnedHeights::default(),
+            rows => PinnedHeights {
+                above: content_h - rows,
+                below: 0,
+            },
+        };
+    };
+    let height = |blocks: &[FlyoutBlock]| -> i32 {
+        blocks
+            .iter()
+            .map(|block| block_height_px_for_width(block, dpi, content_w))
+            .sum()
+    };
+    let above = height(&spec.blocks[..list.start]);
+    PinnedHeights {
+        above,
+        below: content_h - above - height(&spec.blocks[list]),
+    }
+}
+
+/// Next target in an arrow key's direction: rows by geometry, neighbors by order.
+pub(crate) fn directional_target(
+    targets: &[HitTarget],
+    current: Option<usize>,
+    key: u16,
+) -> Option<usize> {
+    let index = current.filter(|&index| index < targets.len())?;
+    let from = targets[index].rect;
+    let center = |rect: RECT| (rect.left + rect.right) / 2;
+    let nearest = |distance: &dyn Fn(RECT) -> i32| {
+        targets
+            .iter()
+            .enumerate()
+            .filter(|(_, target)| distance(target.rect) >= 0)
+            .min_by_key(|(_, target)| {
+                (
+                    distance(target.rect),
+                    (center(target.rect) - center(from)).abs(),
+                )
+            })
+            .map(|(index, _)| index)
+    };
+    match key {
+        VK_DOWN => nearest(&|rect| rect.top - from.bottom),
+        VK_UP => nearest(&|rect| from.top - rect.bottom),
+        VK_LEFT => index.checked_sub(1),
+        VK_RIGHT => (index + 1 < targets.len()).then_some(index + 1),
+        _ => None,
+    }
+}
+
 /// Only the trailing clipboard text list scrolls when the fixed controls fit.
 pub(crate) fn clipboard_text_height(spec: &FlyoutSpec, dpi: f32) -> i32 {
     let count = spec
@@ -1099,6 +1183,10 @@ pub(crate) fn clipboard_text_height(spec: &FlyoutSpec, dpi: f32) -> i32 {
 }
 
 pub(crate) fn panel_height_px(spec: &FlyoutSpec, full: i32, dpi: f32) -> i32 {
+    if filter_list(spec).is_some() {
+        // Filtering must not resize the panel: the search field would move while typing.
+        return (max_panel_height(spec) * dpi).round() as i32;
+    }
     let rows = clipboard_text_height(spec, dpi);
     if rows > 0 {
         let list = rows.min((266.0 * dpi).round() as i32);
@@ -1108,6 +1196,9 @@ pub(crate) fn panel_height_px(spec: &FlyoutSpec, full: i32, dpi: f32) -> i32 {
 }
 
 fn max_panel_height(spec: &FlyoutSpec) -> f32 {
+    if filter_list(spec).is_some() {
+        return 620.0;
+    }
     if !is_gallery_panel(spec) {
         return MAX_FLYOUT_H_DIPS;
     }
@@ -1647,6 +1738,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
             }
         }
         FlyoutBlock::Separator => s(14.0),
+        FlyoutBlock::ListStart | FlyoutBlock::ListEnd => 0,
         FlyoutBlock::Spacer(height) => s(*height),
         FlyoutBlock::Note(text) => note_height_px(text, dpi, content_w),
         FlyoutBlock::Paragraph(text) => paragraph_height_px(text, dpi, content_w),
@@ -2534,6 +2626,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 };
             }
             FlyoutBlock::Separator => y += s(14.0),
+            FlyoutBlock::ListStart | FlyoutBlock::ListEnd => {}
             FlyoutBlock::Spacer(height) => y += s(*height),
             FlyoutBlock::Note(text) => y += note_height_px(text, dpi, content_w),
             FlyoutBlock::Paragraph(text) => y += paragraph_height_px(text, dpi, content_w),

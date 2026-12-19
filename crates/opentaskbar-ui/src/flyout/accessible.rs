@@ -157,14 +157,14 @@ impl AccessibleItems {
         hwnd: HWND,
         spec: &FlyoutSpec,
         targets: &[HitTarget],
-        scroll: i32,
+        scroll_of: impl Fn(&HitTarget) -> i32,
     ) {
         let wanted = || {
             targets.iter().filter_map(|target| {
                 let name = element_name(spec, target.id)
                     .or_else(|| tray_row_accessible_name(spec, target.id))?;
                 let key = flyout_target_key(spec, target.id)?;
-                let scroll = if target.in_header() { 0 } else { scroll };
+                let scroll = scroll_of(target);
                 let rc = target.rect;
                 Some((
                     target.id,

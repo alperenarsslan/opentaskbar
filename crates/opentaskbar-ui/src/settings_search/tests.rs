@@ -146,6 +146,7 @@ fn moved_rows_route_to_their_new_page_and_section() {
         ("DockSize", SettingsPage::Dock, "SectionDockSizeScale"),
         ("DockBottomGap", SettingsPage::Dock, "SectionDockSpacing"),
         ("StartPlacement", SettingsPage::Dock, "SectionInteractions"),
+        ("StartAction", SettingsPage::Dock, "SectionInteractions"),
         (
             "StartWidgetIndex",
             SettingsPage::Dock,

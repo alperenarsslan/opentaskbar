@@ -71,6 +71,7 @@ impl FlyoutState<'_> {
         let hover_pt = self.hover_pt;
         let row_drag = self.row_drag;
         let editing_state = &self.editing;
+        let all_selected = self.editing_all_selected;
         let keyboard_index = self.keyboard_index;
         let targets = &self.targets;
         let spec = &self.spec;
@@ -79,7 +80,11 @@ impl FlyoutState<'_> {
         let content_h_px = self.content_h_px;
         let scroll_y = self.scroll_y;
         let max_s = self.max_scroll();
-        let fixed = self.fixed_clipboard_height();
+        let pinned = self.pinned_heights();
+        let pinned_bottom_scroll = self.pinned_bottom_scroll();
+        let target_scroll = keyboard_index
+            .and_then(|index| targets.get(index))
+            .map_or(0, |target| self.target_scroll(target));
         let strip_scroll_x = self.strip_scroll_x;
         let max_strip_sx = self.max_strip_scroll_x();
         let strip_content_w_px = self.strip_content_w_px;
@@ -514,23 +519,43 @@ impl FlyoutState<'_> {
             };
             let hero_fg = d2d_rgba(header_ink.unwrap_or(pal.text_primary), 1.0);
             let hero_sub = d2d_rgba(header_ink.unwrap_or(pal.text_secondary), 1.0);
-            let mut y = content_top_px - if fixed > 0 { 0 } else { scroll_y };
-            let mut in_text_list = false;
+            let has_pinned = pinned != PinnedHeights::default();
+            let list = has_pinned.then(|| {
+                filter_list(spec).unwrap_or_else(|| {
+                    let rows = spec
+                        .blocks
+                        .iter()
+                        .rev()
+                        .take_while(|block| matches!(block, FlyoutBlock::ClipboardItemRow { .. }))
+                        .count();
+                    spec.blocks.len() - rows..spec.blocks.len()
+                })
+            });
+            let mut y = content_top_px - if has_pinned { 0 } else { scroll_y };
+            let mut in_list = false;
             for (block_index, block) in spec.blocks.iter().enumerate() {
-                if fixed > 0
-                    && !in_text_list
-                    && matches!(block, FlyoutBlock::ClipboardItemRow { .. })
+                if in_list && list.as_ref().is_some_and(|list| list.end == block_index) {
+                    in_list = false;
+                    y += scroll_y - pinned_bottom_scroll;
+                    // SAFETY: balances the list clip below.
+                    unsafe {
+                        d2d.target().PopAxisAlignedClip();
+                    }
+                }
+                if list
+                    .as_ref()
+                    .is_some_and(|list| list.start == block_index && !list.is_empty())
                 {
-                    in_text_list = true;
+                    in_list = true;
                     y -= scroll_y;
-                    // SAFETY: the list is the final group and the clip is popped after the loop.
+                    // SAFETY: the clip is popped at the end of the list or after the loop.
                     unsafe {
                         d2d.target().PushAxisAlignedClip(
                             &d2d_rect(
                                 pad_f,
-                                (content_top_px + fixed) as f32,
+                                (content_top_px + pinned.above) as f32,
                                 pad_f + content_wf,
-                                clip_bottom as f32,
+                                (clip_bottom - pinned.below) as f32,
                             ),
                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                         );
@@ -4654,10 +4679,11 @@ impl FlyoutState<'_> {
                                 .as_ref()
                                 .map(|(_, b)| b.as_str())
                                 .unwrap_or("");
+                            let caret = if all_selected { "" } else { "|" };
                             if *password {
-                                format!("{}|", "•".repeat(buf.chars().count()))
+                                format!("{}{caret}", "•".repeat(buf.chars().count()))
                             } else {
-                                format!("{buf}|")
+                                format!("{buf}{caret}")
                             }
                         } else if *password {
                             "•".repeat(value.chars().count())
@@ -4682,7 +4708,7 @@ impl FlyoutState<'_> {
                         let input_fg = if editing { text_fg } else { muted_fg };
                         // While typing, a value wider than the box scrolls so its end
                         // (where the caret is) stays visible instead of being cut off.
-                        let overflow = if editing {
+                        let text_w = if editing {
                             d2d.measure_text_width(
                                 &shown,
                                 sf(if inline_placeholder.is_some() {
@@ -4692,10 +4718,21 @@ impl FlyoutState<'_> {
                                 }),
                                 DWRITE_FONT_WEIGHT_MEDIUM,
                                 *numeric,
-                            ) - (text_rect.right - text_rect.left)
+                            )
                         } else {
                             0.0
                         };
+                        let overflow = text_w - (text_rect.right - text_rect.left);
+                        if editing && all_selected {
+                            d2d.fill_rrect(
+                                text_rect.left - sf(2.0),
+                                box_top + sf(7.0),
+                                (text_rect.left + text_w).min(text_rect.right) + sf(2.0),
+                                box_top + box_h - sf(7.0),
+                                sf(3.0),
+                                d2d_rgba(pal.accent, 0.35),
+                            );
+                        }
                         if overflow > 0.0 {
                             unsafe {
                                 d2d.target().PushAxisAlignedClip(
@@ -6416,6 +6453,7 @@ impl FlyoutState<'_> {
                         );
                         y += s(14.0);
                     }
+                    FlyoutBlock::ListStart | FlyoutBlock::ListEnd => {}
                     FlyoutBlock::Spacer(height) => y += s(*height),
                     FlyoutBlock::Note(text) => {
                         let h = note_height_px(text, dpi, content_w);
@@ -7405,8 +7443,8 @@ impl FlyoutState<'_> {
                     }
                 }
             }
-            if in_text_list {
-                // SAFETY: balances the text-list clip above.
+            if in_list {
+                // SAFETY: balances the list clip above.
                 unsafe {
                     d2d.target().PopAxisAlignedClip();
                 }
@@ -7433,11 +7471,7 @@ impl FlyoutState<'_> {
                 && let Some(t) = targets.get(index)
                 && !t.in_header()
             {
-                let scroll_y = if t.rect.top < content_top_px + fixed {
-                    0
-                } else {
-                    scroll_y
-                };
+                let scroll_y = target_scroll;
                 let hx = if t.in_image_strip() {
                     strip_scroll_x
                 } else {
@@ -7509,15 +7543,17 @@ impl FlyoutState<'_> {
 
             // Thin anti-aliased scrollbar thumb when content overflows.
             if max_s > 0 && content_h_px > 0 {
-                let track_h = (viewport_h_px - fixed) as f32;
+                let track_h = (viewport_h_px - pinned.above - pinned.below) as f32;
                 // A work-area-capped viewport can be shorter than the 24 DIP minimum
                 // thumb; `clamp` panics when min > max.
-                let thumb_h = (track_h * track_h / (content_h_px - fixed) as f32)
+                let thumb_h = (track_h * track_h
+                    / (content_h_px - pinned.above - pinned.below) as f32)
                     .clamp(sf(24.0).min(track_h), track_h);
                 let ratio = scroll_y as f32 / max_s as f32;
-                let thumb_top = (content_top_px + fixed) as f32 + (track_h - thumb_h) * ratio;
+                let thumb_top =
+                    (content_top_px + pinned.above) as f32 + (track_h - thumb_h) * ratio;
                 let sb_w = sf(4.0).max(3.0);
-                let sb_left = if fixed > 0 {
+                let sb_left = if has_pinned {
                     pad_f + content_wf - sf(6.0)
                 } else {
                     wf - sf(7.5)
@@ -7658,6 +7694,7 @@ pub fn render_flyout_spec_offscreen(
         row_drag: None,
         dragging_slider: None,
         editing: None,
+        editing_all_selected: false,
         keyboard_index: None,
         keyboard_navigation: false,
         tracking: false,
@@ -7893,7 +7930,7 @@ pub(crate) fn offscreen_state(
     });
     let (content_top_px, content_h_px, targets) = layout_flyout(spec, width_px, safe_dpi);
     let full = content_top_px + content_h_px + pad;
-    let height_px = if clipboard_text_height(spec, safe_dpi) > 0 {
+    let height_px = if clipboard_text_height(spec, safe_dpi) > 0 || filter_list(spec).is_some() {
         panel_height_px(spec, full, safe_dpi)
     } else {
         full
@@ -7986,6 +8023,7 @@ pub(crate) fn offscreen_state(
         row_drag: None,
         dragging_slider: None,
         editing: None,
+        editing_all_selected: false,
         keyboard_index: None,
         keyboard_navigation: false,
         tracking: false,

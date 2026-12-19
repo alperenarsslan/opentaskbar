@@ -95,6 +95,8 @@ pub struct FlyoutState<'a> {
     pub(crate) dragging_slider: Option<(u32, RECT, bool)>,
     /// In-place C2 `TextInput` editor: `(id, buffer)`.
     pub(crate) editing: Option<(u32, String)>,
+    /// Ctrl+A marked the whole text of the edited [`FlyoutBlock::TextInput`].
+    pub(crate) editing_all_selected: bool,
     pub(crate) keyboard_index: Option<usize>,
     pub(crate) keyboard_navigation: bool,
     pub(crate) tracking: bool,

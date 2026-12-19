@@ -258,7 +258,7 @@ impl DockState {
         self.manual_hidden_override = None;
         self.widget_runtime.sync_countdown_default(&self.settings);
         crate::platform::launcher_compat::set_enabled(self.settings.command_palette_compat_enabled);
-        set_win_key_reveal_gate(&self.settings);
+        publish_win_key_settings(&self.settings);
         sync_replace_volume_osd(&self.settings);
         crate::dock::run::set_tray_keyboard_gate(&self.settings);
         sync_keyboard_hook(keyboard_hook_required_for(&self.settings));

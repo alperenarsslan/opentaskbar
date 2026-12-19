@@ -1037,6 +1037,10 @@ impl DockState {
     /// opened through the shell (`SC_TASKLIST`) and anchored by `on_opened`.
     pub(crate) fn toggle_start_menu(&mut self, from_winkey: bool) {
         use crate::platform::start_menu_state;
+        if self.settings.start_action == StartButtonAction::DockMenu {
+            self.toggle_start_panel(from_winkey);
+            return;
+        }
         // The Windows key always means Start itself; the Launcher remap is a
         // Start-*button* preference and must not hijack the keyboard path.
         if !from_winkey && self.settings.start_action == StartButtonAction::Launcher {
