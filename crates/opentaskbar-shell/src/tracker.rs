@@ -957,7 +957,12 @@ fn request_activation(hwnd: HWND) -> Activation {
         if hwnd.is_null() || IsWindow(hwnd) == 0 {
             return Activation::Stale;
         }
-        let restoring = IsIconic(hwnd) != 0 && ShowWindowAsync(hwnd, SW_RESTORE) != 0;
+        let restoring = IsIconic(hwnd) != 0;
+        if restoring && ShowWindowAsync(hwnd, SW_RESTORE) == 0 {
+            // UIPI refuses SW_RESTORE for windows of elevated processes such as
+            // Task Manager. The Alt+Tab switch path may still restore them.
+            SwitchToThisWindow(hwnd, 1);
+        }
         let accepted = SetForegroundWindow(hwnd) != 0;
         let foreground = GetForegroundWindow();
         if foreground == hwnd
