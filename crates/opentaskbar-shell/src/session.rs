@@ -470,7 +470,7 @@ fn reconcile_once_with_generation(
     }
     if may_register_appbar(auto_hide, state_verified, dock_hwnd, desired_total_px) {
         if !taskbar::register_bottom_appbar(dock_hwnd, desired_total_px) {
-            taskbar::clear_appbar_registration();
+            taskbar::clear_appbar_registration_for(dock_hwnd);
             retry_reconcile_later(reason, start, token);
             return false;
         }
@@ -478,13 +478,13 @@ fn reconcile_once_with_generation(
             // The registration landed while teardown/restore completed around
             // it. Undo the stale reservation best-effort: after a clean-exit
             // restore no journal/watchdog recovery remains to remove it.
-            taskbar::clear_appbar_registration();
+            taskbar::clear_appbar_registration_for(dock_hwnd);
             return false;
         }
     } else if auto_hide || desired_total_px <= 0 {
         // Heal a bottom reservation left behind by an earlier non-auto-hide pass
         // (or a stale ABM_SETPOS that survived an Explorer restart).
-        taskbar::clear_appbar_registration();
+        taskbar::clear_appbar_registration_for(dock_hwnd);
     }
     if !session_token_still_current(token) {
         return false;
@@ -615,13 +615,16 @@ static DEGRADED_PENDING: AtomicBool = AtomicBool::new(false);
 /// that Explorer failed to recreate.
 static SECONDARY_TRAYS_AT_BEGIN: AtomicUsize = AtomicUsize::new(0);
 
-/// Clears a worker-active flag on drop so a panic (or early return) inside a
-/// worker closure can never leave retries disabled for the rest of the process.
-struct WorkerActiveGuard(&'static AtomicBool);
+/// A worker from an earlier session must hand off to the current session
+/// after releasing its slot. Otherwise a start during teardown can be lost.
+struct HideWorkerGuard(u64);
 
-impl Drop for WorkerActiveGuard {
+impl Drop for HideWorkerGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        HIDE_RETRY_ACTIVE.store(false, Ordering::Release);
+        if replacement_active() && replacement_generation() != self.0 {
+            start_hide_retry(true);
+        }
     }
 }
 
@@ -660,17 +663,17 @@ fn session_token_still_current(token: u64) -> bool {
 }
 
 /// Sleeps up to `ms`, returning `false` as soon as the session is torn down.
-fn sleep_while_active(ms: u64) -> bool {
+fn sleep_while_active(ms: u64, token: u64) -> bool {
     let mut remaining = ms;
     while remaining > 0 {
-        if !replacement_active() {
+        if !session_token_still_current(token) {
             return false;
         }
         let slice = remaining.min(WORKER_SLEEP_SLICE_MS);
         std::thread::sleep(Duration::from_millis(slice));
         remaining -= slice;
     }
-    replacement_active()
+    session_token_still_current(token)
 }
 
 /// Tears the replacement session down before Explorer's taskbar is restored:
@@ -866,7 +869,11 @@ pub fn reconcile_after_taskbar_created() -> bool {
 /// 20/40-attempt budgets. Returns the decision so a timer can schedule the next
 /// delay; `stop_timer` means the streak settled or the budget ended.
 pub fn run_hide_retry_step() -> HideRetryStep {
-    if !replacement_active() {
+    run_hide_retry_step_for(replacement_generation())
+}
+
+fn run_hide_retry_step_for(token: u64) -> HideRetryStep {
+    if !session_token_still_current(token) {
         return HideRetryStep {
             stop_timer: true,
             settled: false,
@@ -887,6 +894,16 @@ pub fn run_hide_retry_step() -> HideRetryStep {
     let step = evaluate_hide_retry_step(taskbar::hide_observation(), attempt, clean, stable);
     {
         let mut state = runtime();
+        if !session_token_is_current(token, state.generation, replacement_active()) {
+            return HideRetryStep {
+                stop_timer: true,
+                settled: false,
+                needs_degraded_reconcile: false,
+                exhausted: false,
+                next_delay_ms: 0,
+                next_consecutive_clean: 0,
+            };
+        }
         state.hide_clean = step.next_consecutive_clean;
         if step.stop_timer || step.needs_degraded_reconcile {
             state.hide_attempts = 0;
@@ -920,7 +937,8 @@ fn start_hide_retry_now(require_stable_settle: bool) {
 
 fn start_hide_retry_with_delay(require_stable_settle: bool, initial_override: Option<u32>) {
     // Only the worker that acquires ownership may reset the attempt budget.
-    if !replacement_active() || HIDE_RETRY_ACTIVE.swap(true, Ordering::SeqCst) {
+    let token = replacement_generation();
+    if !session_token_still_current(token) || HIDE_RETRY_ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
     {
@@ -929,24 +947,24 @@ fn start_hide_retry_with_delay(require_stable_settle: bool, initial_override: Op
         state.hide_clean = 0;
         state.hide_stable_settle = require_stable_settle;
     }
-    if thread::Builder::new()
+    if let Err(error) = thread::Builder::new()
         .name("opentaskbar-hide-retry".into())
         .spawn(move || {
-            let _active = WorkerActiveGuard(&HIDE_RETRY_ACTIVE);
+            let _active = HideWorkerGuard(token);
             let initial = initial_override
                 .unwrap_or_else(|| hide_retry_initial_delay_ms(runtime().hide_stable_settle));
-            let mut active = sleep_while_active(u64::from(initial));
+            let mut active = sleep_while_active(u64::from(initial), token);
             while active {
-                let step = run_hide_retry_step();
+                let step = run_hide_retry_step_for(token);
                 if step.stop_timer {
                     break;
                 }
-                active = sleep_while_active(u64::from(step.next_delay_ms));
+                active = sleep_while_active(u64::from(step.next_delay_ms), token);
             }
         })
-        .is_err()
     {
         HIDE_RETRY_ACTIVE.store(false, Ordering::Release);
+        log::warn(format!("Could not start taskbar hide retry: {error}"));
     }
 }
 
@@ -955,10 +973,21 @@ fn start_hide_retry_with_delay(require_stable_settle: bool, initial_override: Op
 /// `TaskbarCreated` resets the budget, and an exhausted episode is re-armed
 /// from the existing poll timer once Explorer answers again.
 pub fn run_degraded_reconcile_step() -> RetryDecision {
-    let (attempt, config, token) = {
+    run_degraded_reconcile_step_for(replacement_generation())
+}
+
+fn run_degraded_reconcile_step_for(token: u64) -> RetryDecision {
+    let (attempt, config) = {
         let mut state = runtime();
+        if !session_token_is_current(token, state.generation, replacement_active()) {
+            return RetryDecision {
+                should_retry: false,
+                exhausted: false,
+                delay_ms: 0,
+            };
+        }
         state.degraded_attempts += 1;
-        (state.degraded_attempts, state.config, state.generation)
+        (state.degraded_attempts, state.config)
     };
     let decision = evaluate_degraded_reconcile_retry(attempt);
     if !decision.should_retry {
@@ -978,12 +1007,14 @@ pub fn run_degraded_reconcile_step() -> RetryDecision {
 /// check, starts the replacement episode from the exiting worker itself. This
 /// closes the window where a request could see the worker still active and be
 /// lost when that worker then exited.
-struct DegradedActiveGuard;
+struct DegradedActiveGuard(u64);
 
 impl Drop for DegradedActiveGuard {
     fn drop(&mut self) {
         DEGRADED_ACTIVE.store(false, Ordering::Release);
-        if DEGRADED_RESTART.swap(false, Ordering::SeqCst) {
+        if replacement_active() && replacement_generation() != self.0 {
+            start_degraded_reconcile("SessionChanged");
+        } else if DEGRADED_RESTART.swap(false, Ordering::SeqCst) {
             start_degraded_reconcile("restart");
         }
     }
@@ -1040,24 +1071,21 @@ fn start_degraded_reconcile(reason: &str) {
         return;
     }
     // A failed pass calls this too. It must never reset its own retry budget.
+    let token = replacement_generation();
     if DEGRADED_ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
     // One start record per degraded episode: which failure path armed the
     // bounded retry loop is the first question after a lost reservation.
     log::event("DegradedStart", &[("reason", reason.to_owned())]);
-    if thread::Builder::new()
+    if let Err(error) = thread::Builder::new()
         .name("opentaskbar-degraded-reconcile".into())
-        .spawn(|| {
-            let _active = DegradedActiveGuard;
-            let mut observed_generation = replacement_generation();
+        .spawn(move || {
+            let _active = DegradedActiveGuard(token);
+            let observed_generation = token;
             let mut explorer_unavailable = false;
-            while replacement_active() {
-                let generation = replacement_generation();
-                if generation != observed_generation {
-                    observed_generation = generation;
-                    explorer_unavailable = false;
-                }
+            while session_token_still_current(observed_generation) {
+                let generation = observed_generation;
                 if DEGRADED_RESTART.swap(false, Ordering::SeqCst) {
                     DEGRADED_PENDING.store(false, Ordering::SeqCst);
                     runtime().degraded_attempts = 0;
@@ -1065,7 +1093,7 @@ fn start_degraded_reconcile(reason: &str) {
                     continue;
                 }
                 explorer_unavailable |= !explorer_trays_responding();
-                let decision = run_degraded_reconcile_step();
+                let decision = run_degraded_reconcile_step_for(token);
                 if !decision.should_retry {
                     if decision.exhausted && replacement_active() {
                         // Only wait for a recovery edge when Explorer was actually unavailable.
@@ -1086,15 +1114,15 @@ fn start_degraded_reconcile(reason: &str) {
                     }
                     break;
                 }
-                if !sleep_while_active(u64::from(decision.delay_ms)) {
+                if !sleep_while_active(u64::from(decision.delay_ms), token) {
                     break;
                 }
             }
         })
-        .is_err()
     {
         DEGRADED_ACTIVE.store(false, Ordering::Release);
         DEGRADED_RESTART.store(false, Ordering::SeqCst);
+        log::warn(format!("Could not start taskbar reconciliation: {error}"));
     }
 }
 
