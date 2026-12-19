@@ -5,6 +5,52 @@ use super::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_THICKFRAME};
 
 #[test]
+fn migrate_display_profiles_preserves_stable_and_disconnected_bindings() {
+    use opentaskbar_core::settings::{MonitorDockMode, MonitorDockProfile};
+
+    let mut connected = monitor_from_raw(1, r"\\.\DISPLAY1".into(), (0, 0, 1920, 1080), 96, true);
+    connected.stable_id = Some("monitor-connected".into());
+    let profile = |mode| MonitorDockProfile {
+        mode,
+        ..MonitorDockProfile::default()
+    };
+    let mut settings = DockSettings::default();
+    settings
+        .monitor_dock_profiles
+        .insert("DISPLAY1".into(), profile(MonitorDockMode::FullDock));
+    let mut without_stable = settings.clone();
+    assert!(migrate_monitor_bindings(
+        &mut without_stable,
+        std::slice::from_ref(&connected)
+    ));
+    assert_eq!(
+        without_stable.monitor_dock_profiles["monitor-connected"].mode,
+        MonitorDockMode::FullDock
+    );
+    settings.monitor_dock_profiles.insert(
+        "MONITOR-CONNECTED".into(),
+        profile(MonitorDockMode::WidgetsOnly),
+    );
+    settings
+        .monitor_dock_profiles
+        .insert("DISPLAY2".into(), profile(MonitorDockMode::Disabled));
+    assert!(migrate_monitor_bindings(
+        &mut settings,
+        std::slice::from_ref(&connected)
+    ));
+    assert!(!settings.monitor_dock_profiles.contains_key("DISPLAY1"));
+    assert_eq!(
+        settings.monitor_dock_profiles["MONITOR-CONNECTED"].mode,
+        MonitorDockMode::WidgetsOnly
+    );
+    assert_eq!(
+        settings.monitor_dock_profiles["DISPLAY2"].mode,
+        MonitorDockMode::Disabled
+    );
+    assert!(!migrate_monitor_bindings(&mut settings, &[connected]));
+}
+
+#[test]
 fn explicit_display_modes_override_global_policy_without_reordering_main() {
     use opentaskbar_core::settings::{MonitorDockMode, MonitorDockProfile};
 
