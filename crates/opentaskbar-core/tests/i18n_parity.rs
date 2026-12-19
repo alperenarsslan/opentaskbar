@@ -611,7 +611,7 @@ const ENGLISH_IDENTICAL_BUDGET: &[(&str, usize)] = &[
     // "Ethernet" is the same word in most Latin and Cyrillic catalogs.
     ("de-DE", 107),
     ("es-ES", 85),
-    ("fr-FR", 113),
+    ("fr-FR", 114),
     ("it-IT", 106),
     ("ja-JP", 60),
     ("ko-KR", 60),

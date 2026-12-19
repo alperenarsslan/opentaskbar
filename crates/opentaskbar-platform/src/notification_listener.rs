@@ -98,11 +98,11 @@ enum AccessState {
 
 /// Raw notification text before filtering and truncation.
 #[derive(Debug, Clone, Default)]
-struct Candidate {
-    app_name: String,
-    title: String,
-    body: String,
-    timestamp_unix: u64,
+pub(crate) struct Candidate {
+    pub(crate) app_name: String,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) timestamp_unix: u64,
     target_hwnd: isize,
 }
 
@@ -640,7 +640,7 @@ fn filetime_ticks_to_unix(ticks: i64) -> u64 {
 }
 
 /// Reads app name and `ToastGeneric` text lines; never touches images or logos.
-fn read_toast(item: &UserNotification) -> Option<Candidate> {
+pub(crate) fn read_toast(item: &UserNotification) -> Option<Candidate> {
     let app_name = item
         .AppInfo()
         .and_then(|info| info.DisplayInfo())

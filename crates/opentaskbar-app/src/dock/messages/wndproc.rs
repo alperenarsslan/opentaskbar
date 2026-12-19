@@ -2027,7 +2027,8 @@ impl DockState {
                             widgets::DirectClickOutcome::Handled
                             | widgets::DirectClickOutcome::Failed
                             | widgets::DirectClickOutcome::OpenFlyout
-                            | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
+                            | widgets::DirectClickOutcome::OpenNetworkFlyout(_)
+                            | widgets::DirectClickOutcome::OpenNotificationsFlyout => {
                                 self.refresh_widgets_throttled();
                                 self.update_visuals();
                             }
@@ -2420,7 +2421,12 @@ impl DockState {
                 self.launch_app_on_dock("wt.exe".to_owned(), None, true);
             }
             ContextAction::RunDialog => opentaskbar_shell::taskbar::open_run_dialog(),
-            ContextAction::Notifications => opentaskbar_shell::taskbar::open_notifications(),
+            ContextAction::Notifications => opentaskbar_shell::taskbar::open_notifications(
+                crate::platform::win32_helpers::is_windows_11(),
+            ),
+            ContextAction::DoNotDisturbSettings => {
+                crate::platform::pins::launch("ms-settings:quiethours".to_owned());
+            }
             ContextAction::TrayOverflow => opentaskbar_shell::taskbar::open_tray_overflow(),
             ContextAction::ControlCenter => {
                 self.request_flyout_anchor(FlyoutKind::ControlCenter);
@@ -2991,7 +2997,8 @@ impl DockState {
             }
             widgets::DirectClickOutcome::Failed => self.update_visuals(),
             widgets::DirectClickOutcome::OpenFlyout
-            | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
+            | widgets::DirectClickOutcome::OpenNetworkFlyout(_)
+            | widgets::DirectClickOutcome::OpenNotificationsFlyout => {
                 crate::ui::flyout::set_next_hover_anchor(None);
                 let flyout_id = match outcome {
                     widgets::DirectClickOutcome::OpenNetworkFlyout(
@@ -3000,6 +3007,9 @@ impl DockState {
                     widgets::DirectClickOutcome::OpenNetworkFlyout(
                         widgets::NetworkPickerFocus::Bluetooth,
                     ) => "quicknetworkbt",
+                    widgets::DirectClickOutcome::OpenNotificationsFlyout => {
+                        widgets::NOTIFICATIONS_FLYOUT_ID
+                    }
                     _ => id,
                 };
                 if self.open_widget_flyout_at(flyout_id, rect) {

@@ -4108,7 +4108,7 @@ impl DcompEngine {
                         }
                     }
                 }
-                WidgetChipSpec::QuickSettings { modules } => {
+                WidgetChipSpec::QuickSettings { modules, unread } => {
                     draw_card(border_rgb)?;
                     // One segmented surface groups the connection controls with the
                     // Night light and flyout buttons, matching the Quick Toggles card.
@@ -4436,6 +4436,72 @@ impl DcompEngine {
                         dc.DrawGeometry(&path, &ib, 1.55 * scale, Some(&stroke));
                     }
 
+                        }
+                        QuickSettingsTarget::Toggle(QuickSettingsModule::Notifications) => {
+                            let center = (zone.left + zone.right) * 0.5;
+                            let radius = (zone.right - zone.left) * 0.5;
+                            let hovered = hovered_at(index);
+                            let ellipse = D2D1_ELLIPSE {
+                                point: Vector2 { X: center, Y: cy },
+                                radiusX: radius,
+                                radiusY: radius,
+                            };
+                            let fill = match (is_dark, hovered) {
+                                (true, true) => color_rgba(0xff, 0xff, 0xff, 0.13),
+                                (true, false) => color_rgba(0xff, 0xff, 0xff, 0.05),
+                                (false, true) => color_rgba(0x00, 0x00, 0x00, 0.10),
+                                (false, false) => color_rgba(0x00, 0x00, 0x00, 0.04),
+                            };
+                            dc.FillEllipse(&ellipse, &dc.CreateSolidColorBrush(&fill, None)?);
+                            let module = QuickSettingsModule::Notifications;
+                            draw_glyph(
+                                // RingerSilent while do not disturb holds toasts back.
+                                if is_active(module) { module.glyph() } else { "\u{E7ED}" },
+                                rect(zone.left, cy - side, zone.right, cy + side),
+                                15.0 * scale,
+                                if hovered || *unread > 0 {
+                                    pal.text_primary
+                                } else {
+                                    pal.text_secondary
+                                },
+                                1.0,
+                            )?;
+                            if let Some(label) =
+                                opentaskbar_ui::chip_spec::unread_badge_label(*unread)
+                            {
+                                let badge_h = 13.0 * scale;
+                                let badge_w = if label.len() > 1 { 18.0 * scale } else { badge_h };
+                                // Stays on the bell's circle, clear of the next control.
+                                let right = zone.right + 2.0 * scale;
+                                let top = cy - radius - scale;
+                                let badge = rect(right - badge_w, top, right, top + badge_h);
+                                dc.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: badge,
+                                        radiusX: badge_h * 0.5,
+                                        radiusY: badge_h * 0.5,
+                                    },
+                                    &dc.CreateSolidColorBrush(
+                                        &color_rgba(pal.danger.0, pal.danger.1, pal.danger.2, 1.0),
+                                        None,
+                                    )?,
+                                );
+                                let ink = crate::design::tokens::Rgba::from_rgb(
+                                    pal.danger.0,
+                                    pal.danger.1,
+                                    pal.danger.2,
+                                )
+                                .best_foreground(None, 4.5);
+                                draw_centered_text(
+                                    &label,
+                                    &self.cached_text_format(9.0 * scale, true, 0)?,
+                                    badge,
+                                    &dc.CreateSolidColorBrush(
+                                        &color_rgba(ink.r, ink.g, ink.b, 1.0),
+                                        None,
+                                    )?,
+                                );
+                            }
                         }
                         QuickSettingsTarget::Panel => {
                     let (up_left, up_right) = (zone.left, zone.right);

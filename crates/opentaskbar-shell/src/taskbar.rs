@@ -1236,8 +1236,21 @@ pub fn open_control_center() {
     schedule_chord([VK_LWIN, u16::from(b'A')]);
 }
 
-pub fn open_notifications() {
-    schedule_chord([VK_LWIN, u16::from(b'N')]);
+/// Letter that opens the notification center together with the Windows key: Windows 10 has no
+/// Win+N, its Action Center answers to Win+A.
+pub const fn notification_center_key(windows_11: bool) -> char {
+    if windows_11 { 'N' } else { 'A' }
+}
+
+pub fn open_notifications(windows_11: bool) {
+    schedule_chord([VK_LWIN, notification_center_key(windows_11) as u16]);
+}
+
+#[cfg(test)]
+#[test]
+fn notification_center_shortcut_follows_the_windows_version() {
+    assert_eq!(notification_center_key(true), 'N');
+    assert_eq!(notification_center_key(false), 'A');
 }
 
 /// Opens Windows' hidden background-apps tray overflow popup.

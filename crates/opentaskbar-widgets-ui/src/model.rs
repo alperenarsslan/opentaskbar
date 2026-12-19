@@ -23,6 +23,7 @@ pub enum DirectClickOutcome {
     SettingsChanged,
     OpenFlyout,
     OpenNetworkFlyout(NetworkPickerFocus),
+    OpenNotificationsFlyout,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -508,6 +509,7 @@ pub struct WidgetRuntime {
     /// Real Wi-Fi / Bluetooth radio states (C4 `platform::radio`).
     pub wifi_on: bool,
     pub ethernet_connected: bool,
+    pub notification_bell: super::notifications::NotificationBell,
     pub bluetooth_on: bool,
     pub radio_loading: bool,
     pub radio_unavailable: bool,
@@ -1174,6 +1176,7 @@ impl WidgetRuntime {
             night_light_on: telemetry::read_night_light().unwrap_or(false),
             wifi_on: false,
             ethernet_connected: false,
+            notification_bell: super::notifications::NotificationBell::default(),
             bluetooth_on: false,
             radio_loading: true,
             radio_unavailable: false,

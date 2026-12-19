@@ -1802,6 +1802,10 @@ impl WidgetRuntime {
                     opentaskbar_platform::hud_monitor::poll_ethernet_connected()
                         .unwrap_or(self.ethernet_connected);
             }
+            if settings.quick_settings_module_enabled(QuickSettingsModule::Notifications) {
+                self.notification_bell
+                    .observe(opentaskbar_platform::notification_center::state());
+            }
             self.bluetooth_on = opentaskbar_platform::radio::state("bluetooth");
             // Reconcile a previous toggle: access denied has no refresh at all, a failed write
             // leaves a refresh but the state does not match the requested target (reference ChangeResult).

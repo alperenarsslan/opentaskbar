@@ -2157,8 +2157,8 @@ fn default_quick_settings_modules() -> Vec<QuickSettingsModule> {
 }
 
 #[test]
-fn quick_settings_has_six_zones_with_the_chevron_last() {
-    let zone = |x| quick_settings_zone(default_quick_settings_modules(), x, 216.0);
+fn quick_settings_zones_end_with_the_bell_and_the_chevron() {
+    let zone = |x| quick_settings_zone(default_quick_settings_modules(), x, 256.0);
     assert_eq!(zone(0.0), 0);
     assert_eq!(zone(20.0), 0);
     assert_eq!(zone(54.0), 1);
@@ -2166,7 +2166,8 @@ fn quick_settings_has_six_zones_with_the_chevron_last() {
     assert_eq!(zone(112.0), 3);
     assert_eq!(zone(145.0), 4);
     assert_eq!(zone(185.0), 5);
-    assert_eq!(zone(500.0), 5);
+    assert_eq!(zone(225.0), 6);
+    assert_eq!(zone(500.0), 6);
     assert_eq!(zone(-5.0), 0);
 }
 
@@ -2184,7 +2185,7 @@ fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
     ];
     for modules in module_lists {
         // Normal, compact, automatic overflow compaction and a narrow island chip.
-        for width in [216.0, 177.12, 181.44, 148.78, 80.0] {
+        for width in [256.0, 216.0, 177.12, 181.44, 148.78, 80.0] {
             let zones = quick_settings_layout(modules.iter().copied(), width).zones;
             assert!(zones[0].left > 0.0);
             let last = zones.last().expect("panel chevron");
@@ -2204,9 +2205,9 @@ fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
         }
     }
 
-    // The default chip keeps its established size and geometry.
+    // The bell follows the established controls without moving them.
     let full_width = opentaskbar_ui::chip_spec::quick_settings_width_dips(defaults.iter().copied());
-    assert_eq!(full_width, 216.0);
+    assert_eq!(full_width, 256.0);
     let full = quick_settings_layout(defaults, full_width);
     assert_eq!(full.scale, 1.0);
     let spans: Vec<_> = full
@@ -2222,9 +2223,21 @@ fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
             (73.0, 105.0),
             (105.0, 123.0),
             (133.0, 163.0),
-            (173.0, 203.0)
+            (173.0, 203.0),
+            (213.0, 243.0)
         ]
     );
+}
+
+#[test]
+fn the_bell_badge_hides_at_zero_and_caps_at_nine() {
+    use opentaskbar_ui::chip_spec::unread_badge_label;
+
+    assert_eq!(unread_badge_label(0), None);
+    assert_eq!(unread_badge_label(1).as_deref(), Some("1"));
+    assert_eq!(unread_badge_label(9).as_deref(), Some("9"));
+    assert_eq!(unread_badge_label(10).as_deref(), Some("9+"));
+    assert_eq!(unread_badge_label(u32::MAX).as_deref(), Some("9+"));
 }
 
 #[test]

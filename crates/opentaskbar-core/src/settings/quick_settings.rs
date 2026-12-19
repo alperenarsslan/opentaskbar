@@ -9,15 +9,18 @@ pub enum QuickSettingsModule {
     Ethernet,
     Bluetooth,
     NightLight,
+    /// Bell with the unread count; opens the notification panel.
+    Notifications,
 }
 
 impl QuickSettingsModule {
     /// Every module in default order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Wifi,
         Self::Ethernet,
         Self::Bluetooth,
         Self::NightLight,
+        Self::Notifications,
     ];
 
     /// Stable identifier stored in the settings file.
@@ -28,6 +31,7 @@ impl QuickSettingsModule {
             Self::Ethernet => "Ethernet",
             Self::Bluetooth => "Bluetooth",
             Self::NightLight => "NightLight",
+            Self::Notifications => "Notifications",
         }
     }
 
@@ -39,6 +43,7 @@ impl QuickSettingsModule {
             Self::Ethernet => "Ethernet",
             Self::Bluetooth => "Bluetooth",
             Self::NightLight => "NightLight",
+            Self::Notifications => "NotificationsTitle",
         }
     }
 
@@ -50,6 +55,7 @@ impl QuickSettingsModule {
             Self::Ethernet => "\u{E839}",
             Self::Bluetooth => "\u{E702}",
             Self::NightLight => "\u{E708}",
+            Self::Notifications => "\u{EA8F}",
         }
     }
 
@@ -139,7 +145,9 @@ impl DockSettings {
                 && match module {
                     QuickSettingsModule::Wifi => !ethernet,
                     QuickSettingsModule::Ethernet => ethernet,
-                    QuickSettingsModule::Bluetooth | QuickSettingsModule::NightLight => true,
+                    QuickSettingsModule::Bluetooth
+                    | QuickSettingsModule::NightLight
+                    | QuickSettingsModule::Notifications => true,
                 }
         });
         modules
@@ -148,7 +156,7 @@ impl DockSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::QuickSettingsModule::{Bluetooth, Ethernet, NightLight, Wifi};
+    use super::QuickSettingsModule::{Bluetooth, Ethernet, NightLight, Notifications, Wifi};
     use super::*;
 
     #[test]
@@ -156,17 +164,17 @@ mod tests {
         let mut settings = DockSettings::default();
         assert_eq!(
             settings.visible_quick_settings_modules(false),
-            [Wifi, Bluetooth, NightLight]
+            [Wifi, Bluetooth, NightLight, Notifications]
         );
         assert_eq!(
             settings.visible_quick_settings_modules(true),
-            [Ethernet, Bluetooth, NightLight]
+            [Ethernet, Bluetooth, NightLight, Notifications]
         );
         // Without the Ethernet module the cable changes nothing.
         settings.set_quick_settings_module_enabled(Ethernet, false);
         assert_eq!(
             settings.visible_quick_settings_modules(true),
-            [Wifi, Bluetooth, NightLight]
+            [Wifi, Bluetooth, NightLight, Notifications]
         );
     }
 
@@ -180,11 +188,11 @@ mod tests {
         let mut loaded: DockSettings = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(
             loaded.quick_settings_order(),
-            [Wifi, Ethernet, NightLight, Bluetooth]
+            [Wifi, Ethernet, NightLight, Bluetooth, Notifications]
         );
         assert_eq!(
             loaded.visible_quick_settings_modules(false),
-            [Wifi, NightLight]
+            [Wifi, NightLight, Notifications]
         );
         for module in QuickSettingsModule::ALL {
             loaded.set_quick_settings_module_enabled(module, false);
@@ -201,7 +209,7 @@ mod tests {
         );
         assert_eq!(
             settings.quick_settings_order(),
-            [NightLight, Wifi, Ethernet, Bluetooth]
+            [NightLight, Wifi, Ethernet, Bluetooth, Notifications]
         );
     }
 }

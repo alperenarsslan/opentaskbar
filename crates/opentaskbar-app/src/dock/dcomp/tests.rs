@@ -95,6 +95,7 @@ fn details_lines_scale_ai_dual_percentages_and_localize_quicksettings() {
             (QuickSettingsModule::Bluetooth, false),
             (QuickSettingsModule::NightLight, true),
         ],
+        unread: 0,
     };
     let qs_lines = qs.details_lines();
     assert_eq!(qs_lines.len(), 3);

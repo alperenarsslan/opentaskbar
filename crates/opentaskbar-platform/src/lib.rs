@@ -40,6 +40,7 @@ pub mod live_tray;
 pub mod logon_task;
 pub mod monitors;
 pub mod net_monitor;
+pub mod notification_center;
 pub mod notification_listener;
 pub mod outlook_auth;
 pub mod pins;

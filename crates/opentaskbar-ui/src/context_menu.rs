@@ -61,6 +61,7 @@ const MENU_SCHEDULE_SHUTDOWN_PC: u32 = 1021;
 const MENU_TRAY_OVERFLOW: u32 = 1022;
 const MENU_EDIT_DOCK: u32 = 1023;
 const MENU_NEW_GROUP: u32 = 1024;
+const MENU_DO_NOT_DISTURB: u32 = 1025;
 const MENU_GROUP_EDIT_BASE: u32 = 1040;
 const MENU_GROUP_EDIT_MAX: u32 = 5999;
 
@@ -437,6 +438,7 @@ pub enum ContextAction {
     TerminalAdmin,
     RunDialog,
     Notifications,
+    DoNotDisturbSettings,
     ControlCenter,
     /// Opens (or closes) the Windows notification-area overflow of hidden icons.
     TrayOverflow,
@@ -525,6 +527,7 @@ fn map_context_action(id: u32) -> ContextAction {
         MENU_TERMINAL_ADMIN => ContextAction::TerminalAdmin,
         MENU_RUN => ContextAction::RunDialog,
         MENU_NOTIFICATION_CENTER => ContextAction::Notifications,
+        MENU_DO_NOT_DISTURB => ContextAction::DoNotDisturbSettings,
         MENU_CONTROL_CENTER => ContextAction::ControlCenter,
         MENU_TRAY_OVERFLOW => ContextAction::TrayOverflow,
         MENU_DEV_MGMT => ContextAction::DeviceManager,
@@ -543,6 +546,14 @@ fn map_context_action(id: u32) -> ContextAction {
         MENU_EXIT => ContextAction::Exit,
         _ => ContextAction::None,
     }
+}
+
+/// Shortcut shown beside the notification center entry on this Windows version.
+fn notification_center_shortcut() -> String {
+    let key = opentaskbar_shell::taskbar::notification_center_key(
+        opentaskbar_platform::win32_helpers::is_windows_11(),
+    );
+    format!("Win+{key}")
 }
 
 fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Vec<MenuEntry> {
@@ -711,7 +722,12 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
             MENU_NOTIFICATION_CENTER,
             MenuIcon::Bell,
             loc::t("NotificationCenter"),
-            "Win+N",
+            notification_center_shortcut(),
+        ),
+        MenuEntry::item(
+            MENU_DO_NOT_DISTURB,
+            MenuIcon::Focus,
+            loc::t("NotificationsDoNotDisturb"),
         ),
         MenuEntry::item(MENU_TRAY_OVERFLOW, MenuIcon::Layers, loc::t("WindowsTray")),
     ]);
@@ -781,7 +797,7 @@ pub fn show_start_context_menu(
             MENU_NOTIFICATION_CENTER,
             MenuIcon::Bell,
             loc::t("NotificationCenter"),
-            "Win+N",
+            notification_center_shortcut(),
         ),
         MenuEntry::item(MENU_TERMINAL, MenuIcon::Terminal, loc::t("OpenTerminal")),
         MenuEntry::item(

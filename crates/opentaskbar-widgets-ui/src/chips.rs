@@ -1185,11 +1185,17 @@ impl WidgetRuntime {
                                 self.bluetooth_on && !self.radio_loading
                             }
                             QuickSettingsModule::NightLight => self.night_light_on,
+                            QuickSettingsModule::Notifications => {
+                                !self.notification_bell.do_not_disturb()
+                            }
                         };
                         (module, on)
                     })
                     .collect();
-                WidgetChipSpec::QuickSettings { modules }
+                WidgetChipSpec::QuickSettings {
+                    modules,
+                    unread: self.notification_bell.unread(),
+                }
             }
             "quicknotes" => {
                 let show_title = setting_bool(settings, "QuickNotesShowTitle", true);
@@ -1742,6 +1748,9 @@ impl WidgetRuntime {
                         loc::t("QuickOff")
                     }],
                 ),
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Notifications)) => {
+                    self.notification_bell.tooltip()
+                }
                 Some(QuickSettingsTarget::Picker(QuickSettingsModule::Bluetooth)) => {
                     loc::t("BluetoothDevices")
                 }
@@ -2438,6 +2447,9 @@ impl WidgetRuntime {
                             launch("ms-settings:nightlight");
                         }
                         DirectClickOutcome::Handled
+                    }
+                    Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Notifications)) => {
+                        DirectClickOutcome::OpenNotificationsFlyout
                     }
                     Some(QuickSettingsTarget::Picker(QuickSettingsModule::Bluetooth)) => {
                         DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Bluetooth)

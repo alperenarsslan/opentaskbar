@@ -1066,9 +1066,10 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
     // and Night light zones reach real OS radio/registry state, and unit tests
     // must never mutate the machine they run on. Their hit-testing is covered by
     // `quick_settings_zone` in the layout tests.
-    for (width, wifi, bluetooth, flyout) in
-        [(216.0, 54.0, 112.0, 185.0), (177.12, 42.0, 94.0, 157.0)]
-    {
+    for (width, wifi, bluetooth, bell, flyout) in [
+        (256.0, 54.0, 112.0, 185.0, 225.0),
+        (209.92, 43.0, 92.0, 152.0, 186.0),
+    ] {
         assert_eq!(
             runtime.handle_direct_click("quicksettings", wifi, width, &mut settings),
             DirectClickOutcome::OpenNetworkFlyout(crate::NetworkPickerFocus::Wifi)
@@ -1078,6 +1079,10 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
             DirectClickOutcome::OpenNetworkFlyout(crate::NetworkPickerFocus::Bluetooth)
         );
         assert_eq!(
+            runtime.handle_direct_click("quicksettings", bell, width, &mut settings),
+            DirectClickOutcome::OpenNotificationsFlyout
+        );
+        assert_eq!(
             runtime.handle_direct_click("quicksettings", flyout, width, &mut settings),
             DirectClickOutcome::OpenFlyout
         );
@@ -1085,7 +1090,7 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
 }
 
 #[test]
-fn quick_settings_tooltips_follow_the_six_chip_zones() {
+fn quick_settings_tooltips_follow_the_chip_zones() {
     // Regression: the tooltip used the old four-zone order, so the Wi-Fi chevron
     // named Bluetooth, the Bluetooth toggle named Night light and Night light
     // fell through to the widget name.
@@ -1102,7 +1107,8 @@ fn quick_settings_tooltips_follow_the_six_chip_zones() {
     assert!(tip(2).starts_with(&loc::t_fmt("RadioBluetoothStatus", &[""])));
     assert_eq!(tip(3), loc::t("BluetoothDevices"));
     assert!(tip(4).starts_with(&loc::t_fmt("NightLightStatus", &[""])));
-    assert_eq!(tip(5), loc::t("QuickSettingsPanel"));
+    assert_eq!(tip(5), loc::t("NotificationsTitle"));
+    assert_eq!(tip(6), loc::t("QuickSettingsPanel"));
 }
 
 #[test]
@@ -1121,10 +1127,10 @@ fn quick_settings_chip_follows_the_cable_and_the_chosen_modules() {
     let tip = |zone: u8| runtime.build_hover_tooltip("quicksettings", Some(zone), &settings);
     assert_eq!(tip(0), loc::t("EthernetConnected"));
     assert!(tip(1).starts_with(&loc::t_fmt("RadioBluetoothStatus", &[""])));
-    assert!(width(&runtime, &settings) < 216.0);
+    assert!(width(&runtime, &settings) < 256.0);
 
     runtime.ethernet_connected = false;
-    assert_eq!(width(&runtime, &settings), 216.0);
+    assert_eq!(width(&runtime, &settings), 256.0);
 
     for module in QuickSettingsModule::ALL {
         settings.set_quick_settings_module_enabled(module, false);

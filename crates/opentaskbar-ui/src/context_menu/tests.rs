@@ -1,11 +1,12 @@
 use super::*;
 use super::{
-    ContextAction, MENU_CONTROL_CENTER, MENU_EDIT_DOCK, MENU_EXIT, MENU_FOCUS_MODE, MENU_NEW_GROUP,
-    MENU_NOTIFICATION_CENTER, MENU_RESTORE, MENU_SEARCH, MENU_SETTINGS, MENU_SHOW_DESKTOP,
-    MENU_STACK_ADD_CUSTOM, MENU_TASKMGR, MENU_TRAY_OVERFLOW, MENU_WIDGET_REMOVE,
-    MENU_WIDGET_SETTINGS, MenuEntry, MenuIcon, STACK_MENU_ADD, STACK_MENU_MANAGE, STACK_MENU_OPEN,
-    STACK_MENU_REMOVE, WidgetContextAction, build_dock_menu_entries, folder_stack_menu_entries,
-    map_context_action, map_widget_context_action, widget_menu_entries,
+    ContextAction, MENU_CONTROL_CENTER, MENU_DO_NOT_DISTURB, MENU_EDIT_DOCK, MENU_EXIT,
+    MENU_FOCUS_MODE, MENU_NEW_GROUP, MENU_NOTIFICATION_CENTER, MENU_RESTORE, MENU_SEARCH,
+    MENU_SETTINGS, MENU_SHOW_DESKTOP, MENU_STACK_ADD_CUSTOM, MENU_TASKMGR, MENU_TRAY_OVERFLOW,
+    MENU_WIDGET_REMOVE, MENU_WIDGET_SETTINGS, MenuEntry, MenuIcon, STACK_MENU_ADD,
+    STACK_MENU_MANAGE, STACK_MENU_OPEN, STACK_MENU_REMOVE, WidgetContextAction,
+    build_dock_menu_entries, folder_stack_menu_entries, map_context_action,
+    map_widget_context_action, widget_menu_entries,
 };
 use opentaskbar_core::settings::DockSettings;
 
@@ -177,6 +178,10 @@ fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles(
         map_context_action(MENU_NOTIFICATION_CENTER),
         ContextAction::Notifications
     );
+    assert_eq!(
+        map_context_action(MENU_DO_NOT_DISTURB),
+        ContextAction::DoNotDisturbSettings
+    );
     assert_eq!(map_context_action(MENU_EDIT_DOCK), ContextAction::EditDock);
     assert_eq!(map_context_action(MENU_NEW_GROUP), ContextAction::NewGroup);
 
@@ -221,6 +226,7 @@ fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles(
             MENU_SEARCH,
             MENU_CONTROL_CENTER,
             MENU_NOTIFICATION_CENTER,
+            MENU_DO_NOT_DISTURB,
             MENU_TRAY_OVERFLOW,
             MENU_TASKMGR,
             MENU_SHOW_DESKTOP,
@@ -464,6 +470,7 @@ fn widget_context_menu_exposes_open_settings_above_remove() {
         MENU_SEARCH,
         MENU_CONTROL_CENTER,
         MENU_NOTIFICATION_CENTER,
+        MENU_DO_NOT_DISTURB,
         MENU_TRAY_OVERFLOW,
         MENU_TASKMGR,
         MENU_SHOW_DESKTOP,
