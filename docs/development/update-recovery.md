@@ -56,6 +56,8 @@ replacement even when a saved secondary profile requests Disabled. Secondary
 profiles are applied only to a confirmed stable display identity. When CCD
 identity is temporarily unavailable, legacy global display settings apply
 and saved profiles remain untouched. Existing widget placement rules select
-the dock or Dynamic Island. Within a dock, overflow first compacts eligible
-widgets and then exposes scroll controls. It does not automatically move
-widgets between displays or into the island.
+the dock or Dynamic Island. An optional secondary dock can receive the main
+dock's trailing widgets that exceed its available resting width. Routing is
+temporary and preserves the saved placements. If the target is unavailable,
+or if the destination also overflows, the existing compaction and scrolling
+behavior remains available. Widgets are not moved automatically into the island.
