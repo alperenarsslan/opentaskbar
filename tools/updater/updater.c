@@ -13,6 +13,7 @@
 #define SWAP_SLEEP_MS    200
 #define SHA256_SIZE      32
 #define MAX_PAYLOAD_SIZE (128LL * 1024 * 1024)
+#define STARTUP_WAIT_MS 45000
 
 typedef struct {
     DWORD pid;
@@ -153,6 +154,84 @@ static BOOL LaunchExecutable(LPCWSTR exePath) {
     return ok;
 }
 
+// Only the launched process receives this event. Its process handle binds the
+// acknowledgement to the executable we just installed.
+static BOOL LaunchForVerification(LPCWSTR exePath, HANDLE *ack, HANDLE *process, DWORD *pid) {
+    SECURITY_ATTRIBUTES security = {sizeof(security), NULL, TRUE};
+    HANDLE event = CreateEventW(&security, TRUE, FALSE, NULL);
+    if (!event) return FALSE;
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    LPPROC_THREAD_ATTRIBUTE_LIST attributes = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(size);
+    if (!attributes) { CloseHandle(event); return FALSE; }
+    BOOL initialized = InitializeProcThreadAttributeList(attributes, 1, 0, &size);
+    BOOL configured = initialized && UpdateProcThreadAttribute(attributes, 0,
+        PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &event, sizeof(event), NULL, NULL);
+    WCHAR command[UPDATER_PATH_CAP + 80];
+    WCHAR directory[UPDATER_PATH_CAP];
+    BOOL haveDirectory = wcsncpy_s(directory, _countof(directory), exePath, _TRUNCATE) == 0;
+    WCHAR *slash = haveDirectory ? wcsrchr(directory, L'\\') : NULL;
+    if (slash) slash[1] = L'\0';
+    BOOL formatted = _snwprintf_s(command, _countof(command), _TRUNCATE,
+        L"\"%ls\" --update-ack=%llu", exePath, (unsigned long long)(ULONG_PTR)event) >= 0;
+    STARTUPINFOEXW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    ZeroMemory(&pi, sizeof(pi));
+    si.StartupInfo.cb = sizeof(si);
+    si.lpAttributeList = attributes;
+    BOOL ok = configured && formatted && CreateProcessW(exePath, command, NULL, NULL, TRUE,
+        EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_DEFAULT_ERROR_MODE,
+        NULL, slash ? directory : NULL, &si.StartupInfo, &pi);
+    if (initialized) DeleteProcThreadAttributeList(attributes);
+    free(attributes);
+    if (!ok) { CloseHandle(event); return FALSE; }
+    CloseHandle(pi.hThread);
+    *ack = event;
+    *process = pi.hProcess;
+    *pid = pi.dwProcessId;
+    return TRUE;
+}
+
+static BOOL AwaitVerifiedStartup(LPCWSTR exePath, BOOL *safeToRestore) {
+    HANDLE ack = NULL, process = NULL;
+    DWORD pid = 0;
+    *safeToRestore = TRUE;
+    if (!LaunchForVerification(exePath, &ack, &process, &pid)) return FALSE;
+    HANDLE waits[2] = {process, ack};
+    DWORD result = WaitForMultipleObjects(2, waits, FALSE, STARTUP_WAIT_MS);
+    BOOL verified = result == WAIT_OBJECT_0 + 1 && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    if (!verified && WaitForSingleObject(process, 0) != WAIT_OBJECT_0) {
+        CloseEnumCtx ctx = {pid};
+        EnumWindows(ClosePidWindowsProc, (LPARAM)&ctx);
+        *safeToRestore = WaitForSingleObject(process, GRACEFUL_WAIT_MS) == WAIT_OBJECT_0;
+    }
+    CloseHandle(process);
+    CloseHandle(ack);
+    return verified;
+}
+
+// A failed startup must not trigger the same automatic update on every launch.
+// Publish the digest only after the temporary record has been flushed.
+static BOOL RecordStartupFailure(LPCWSTR destination, LPCWSTR digest) {
+    WCHAR path[UPDATER_PATH_CAP], temporary[UPDATER_PATH_CAP];
+    if (_snwprintf_s(path, _countof(path), _TRUNCATE, L"%ls.update-failed", destination) < 0 ||
+        _snwprintf_s(temporary, _countof(temporary), _TRUNCATE, L"%ls.update-failed.%lu",
+            destination, GetCurrentProcessId()) < 0) return FALSE;
+    char bytes[2 * SHA256_SIZE];
+    for (size_t i = 0; i < sizeof(bytes); ++i) bytes[i] = (char)digest[i];
+    HANDLE file = CreateFileW(temporary, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    DWORD written = 0;
+    BOOL ok = WriteFile(file, bytes, sizeof(bytes), &written, NULL) &&
+        written == sizeof(bytes) && FlushFileBuffers(file);
+    CloseHandle(file);
+    if (ok) ok = MoveFileExW(temporary, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!ok) DeleteFileW(temporary);
+    return ok;
+}
+
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCmdShow) {
     (void)hInstance;
     (void)hPrevInstance;
@@ -251,9 +330,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     for (int attempt = 0; attempt < SWAP_RETRIES; attempt++) {
         if (ReplaceFileW(dstPath, newPath, bakPath, 0, NULL, NULL)) {
             staged = FALSE;
-            if (LaunchExecutable(dstPath)) {
+            BOOL safeToRestore = FALSE;
+            if (AwaitVerifiedStartup(dstPath, &safeToRestore)) {
                 DeleteFileW(bakPath);
+                WCHAR failedPath[UPDATER_PATH_CAP];
+                if (_snwprintf_s(failedPath, _countof(failedPath), _TRUNCATE,
+                    L"%ls.update-failed", dstPath) >= 0) DeleteFileW(failedPath);
                 result = 0;
+                goto cleanup;
+            }
+            // The digest identifies the failed payload without storing paths or credentials.
+            RecordStartupFailure(dstPath, sha256);
+            if (!safeToRestore) {
+                // The new process may still own the image. Preserve the backup
+                // for recovery rather than overwriting a running executable.
+                result = 8;
                 goto cleanup;
             }
             result = 6;

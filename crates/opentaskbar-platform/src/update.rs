@@ -926,7 +926,8 @@ mod stray_artifact_tests {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateOutcome {
-    pub success: bool,
+    /// The native updater was launched. Installation is verified separately.
+    pub handoff_started: bool,
     pub error_key: Option<&'static str>,
     pub http_status: Option<i32>,
 }
@@ -934,7 +935,7 @@ pub struct UpdateOutcome {
 impl UpdateOutcome {
     fn failure(error_key: &'static str, http_status: Option<i32>) -> Self {
         Self {
-            success: false,
+            handoff_started: false,
             error_key: Some(error_key),
             http_status,
         }
@@ -993,7 +994,7 @@ pub fn start_background_watcher() {
                             release.version
                         ));
                         let outcome = apply_update(&DetailedRelease::from(&release), false, true);
-                        if outcome.success {
+                        if outcome.handoff_started {
                             opentaskbar_core::log::info(format!(
                                 "Native updater launched for {}; waiting for clean shutdown.",
                                 release.version
@@ -1019,6 +1020,50 @@ pub fn start_background_watcher() {
                 std::thread::sleep(Duration::from_secs(4 * 60 * 60));
             }
         });
+}
+
+#[cfg(not(feature = "store"))]
+fn startup_failed_for_digest(target: &Path, digest: &str) -> bool {
+    use std::io::Read;
+
+    let mut marker = target.as_os_str().to_os_string();
+    marker.push(".update-failed");
+    let file = match fs::File::open(PathBuf::from(marker)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    let mut recorded = Vec::new();
+    if file.take(65).read_to_end(&mut recorded).is_err() {
+        return true;
+    }
+    recorded.eq_ignore_ascii_case(digest.as_bytes())
+}
+
+#[cfg(all(test, not(feature = "store")))]
+mod startup_failure_tests {
+    use super::startup_failed_for_digest;
+
+    #[test]
+    fn only_the_recorded_payload_is_paused() -> std::io::Result<()> {
+        let directory = std::env::temp_dir().join(format!(
+            "opentaskbar-startup-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(std::io::Error::other)?
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory)?;
+        let target = directory.join("OpenTaskbar.exe");
+        let marker = directory.join("OpenTaskbar.exe.update-failed");
+        assert!(!startup_failed_for_digest(&target, "abc"));
+        std::fs::write(&marker, b"ABC")?;
+        assert!(startup_failed_for_digest(&target, "abc"));
+        assert!(!startup_failed_for_digest(&target, "def"));
+        std::fs::remove_file(marker)?;
+        std::fs::remove_dir(directory)
+    }
 }
 
 #[cfg(feature = "store")]
@@ -1062,6 +1107,13 @@ fn apply_update(
     };
     if !is_valid_sha256_digest(release.sha256.as_deref()) {
         return UpdateOutcome::failure("ErrorUpdateExecutableInvalid", None);
+    }
+    if automatic
+        && let Some(digest) = release.sha256.as_deref()
+        && startup_failed_for_digest(&target, digest)
+    {
+        opentaskbar_core::log::warn("Automatic update paused after a failed startup verification.");
+        return UpdateOutcome::failure("UpdateFailed", None);
     }
 
     let (status, bytes) = match http_get_detailed(url, release.size) {
@@ -1108,7 +1160,7 @@ fn apply_update(
         return UpdateOutcome::failure("ErrorUpdateFailed", None);
     }
     UpdateOutcome {
-        success: true,
+        handoff_started: true,
         error_key: None,
         http_status: None,
     }
