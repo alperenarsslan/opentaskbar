@@ -276,6 +276,26 @@ impl DockSettings {
             .map(|(_, profile)| profile)
     }
 
+    /// Whether a connected secondary display can host routed dock widgets.
+    pub fn monitor_accepts_widget_overflow(&self, id: &str) -> bool {
+        match self.monitor_dock_profile(id).map(|profile| profile.mode) {
+            Some(MonitorDockMode::Disabled | MonitorDockMode::LightStrip) => false,
+            Some(
+                MonitorDockMode::FullDock
+                | MonitorDockMode::WidgetsOnly
+                | MonitorDockMode::MirrorMain,
+            ) => true,
+            None | Some(MonitorDockMode::Inherit) => {
+                let light_strip = match self.extra.get("secondary_light_strip") {
+                    Some(serde_json::Value::Bool(value)) => *value,
+                    None => self.show_on_all_monitors,
+                    _ => false,
+                };
+                self.show_on_all_monitors && (self.mirror_main_dock || !light_strip)
+            }
+        }
+    }
+
     pub fn monitor_dock_profile_mut(&mut self, id: &str) -> &mut MonitorDockProfile {
         let key = self
             .monitor_dock_profiles
@@ -333,6 +353,42 @@ impl DockSettings {
         }
         if let Some(value) = profile.edge {
             self.edge = value;
+        }
+        if let Some(value) = profile.shell_style {
+            self.dock_shell_style = value;
+        }
+        if let Some(value) = profile.auto_hide {
+            self.auto_hide = value;
+        }
+        if let Some(value) = profile.width_mode {
+            self.dock_width_mode = value;
+        }
+        if let Some(value) = profile
+            .width_pixels
+            .filter(|value| (72..=5000).contains(value))
+        {
+            self.dock_width_pixels = value;
+        }
+        if let Some(value) = profile
+            .width_percent
+            .filter(|value| (10..=100).contains(value))
+        {
+            self.dock_width_percent = value;
+        }
+        if let Some(value) = profile.height_mode {
+            self.dock_height_mode = value;
+        }
+        if let Some(value) = profile
+            .height_pixels
+            .filter(|value| (20..=400).contains(value))
+        {
+            self.dock_height_pixels = value;
+        }
+        if let Some(value) = profile
+            .height_percent
+            .filter(|value| (2..=25).contains(value))
+        {
+            self.dock_height_percent = value;
         }
         if let Some(value) = profile.apps {
             self.secondary_apps = value;

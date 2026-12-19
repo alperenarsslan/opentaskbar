@@ -91,6 +91,8 @@ impl DockState {
         let had_widgets = !self.renders_no_widgets();
         self.icon_animations = next.icon_animations.sanitized();
         self.settings = next;
+        self.overflow_runtime_settings = None;
+        self.overflow_last_check = None;
         self.effective.window.set(None);
         alt_tab_3d::apply_settings(&self.settings);
         super::super::genie::update_renderer(&self.settings);
@@ -227,6 +229,30 @@ impl DockState {
                 }
                 if profile.edge.is_some() {
                     edited.edge = baseline.edge;
+                }
+                if profile.shell_style.is_some() {
+                    edited.dock_shell_style = baseline.dock_shell_style;
+                }
+                if profile.auto_hide.is_some() {
+                    edited.auto_hide = baseline.auto_hide;
+                }
+                if profile.width_mode.is_some() {
+                    edited.dock_width_mode = baseline.dock_width_mode;
+                }
+                if profile.width_pixels.is_some() {
+                    edited.dock_width_pixels = baseline.dock_width_pixels;
+                }
+                if profile.width_percent.is_some() {
+                    edited.dock_width_percent = baseline.dock_width_percent;
+                }
+                if profile.height_mode.is_some() {
+                    edited.dock_height_mode = baseline.dock_height_mode;
+                }
+                if profile.height_pixels.is_some() {
+                    edited.dock_height_pixels = baseline.dock_height_pixels;
+                }
+                if profile.height_percent.is_some() {
+                    edited.dock_height_percent = baseline.dock_height_percent;
                 }
                 if profile.apps.is_some() {
                     edited.secondary_apps = baseline.secondary_apps;

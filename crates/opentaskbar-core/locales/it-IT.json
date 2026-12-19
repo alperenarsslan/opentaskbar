@@ -739,6 +739,8 @@
     "PeriodWeekdaysLeft": "Giorni feriali rimanenti",
     "PeriodWeekendsLeft": "Fine settimana rimanenti",
     "TimedWidgetResume": "Riprendi",
+    "DisplayDockOverflow": "Mostra i widget in eccesso su",
+    "DisplayDockOverflowDescription": "Mostra i widget che non entrano nel dock principale nel dock dello schermo selezionato.",
     "DisplayDockMode": "Modalità dock su questo schermo",
     "DisplayDockInherit": "Usa impostazioni globali",
     "DisplayDockLightStrip": "Barra leggera",

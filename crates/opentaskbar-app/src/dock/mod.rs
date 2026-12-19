@@ -162,6 +162,7 @@ mod stacks;
 mod state;
 mod sync;
 pub(crate) mod widget_drag_ghost;
+mod widget_overflow;
 pub(crate) mod widget_transfer;
 pub(crate) use self::sync::slot_identity_changed;
 mod visual;

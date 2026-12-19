@@ -270,8 +270,8 @@ Güncelleyici hedefin yanındaki `.update-state` kaydını atomik olarak yayıml
 
 ## Ekran bazlı dock ayarları
 
-Ekranlar sayfasında ana ekran dışındaki her ekran için genel ayarları devralma, kapalı, ince şerit, tam dock, yalnızca bileşenler ve ana dock'u yansıtma seçenekleri bulunur. Açık profiller kalıcı ekran kimliğiyle eşleştirilir. Kimlik bulunamazsa Windows'un GDI adı kullanılır. Eski ayarlarda profil bulunmadığında önceki genel davranış sürer.
+Ekranlar sayfasında ana ekran dışındaki her ekran için genel ayarları devralma, kapalı, ince şerit, tam dock, yalnızca bileşenler ve ana dock'u yansıtma seçenekleri bulunur. Açık profiller kalıcı ekran kimliğiyle eşleştirilir. Bağlı ve tekil bir ekranın eski GDI anahtarı, kalıcı kimlik elde edildiğinde taşınır. Kimlik bulunamazsa yeni profil eşleştirmesi yapılmaz ve kayıtlı profiller korunur. Eski ayarlarda profil bulunmadığında önceki genel davranış sürer.
 
-Tam dock ve yalnızca bileşenler için arka plan, opaklık ve bileşen seçimi ekrana göre değiştirilebilir. Uygulama filtresi tam dock ve ince şeritte ayrı seçilebilir. Ekrana özgü boyut ve konum ayarları mevcut ayarlarla saklanır. Bağlantısı kesilen ekranın profili korunur.
+Tam dock ve yalnızca bileşenler için arka plan, opaklık, kabuk biçimi, otomatik gizleme, genişlik, yükseklik ve bileşen seçimi ekrana göre değiştirilebilir. Uygulama filtresi tam dock ve ince şeritte ayrı seçilebilir. Ekrana özgü boyut ve konum ayarları mevcut ayarlarla saklanır. Bağlantısı kesilen ekranın profili korunur.
 
-Alan yetersiz kaldığında dock önce mevcut bileşen sıkıştırma önceliklerini uygular, ardından kaydırma denetimlerini gösterir. Bileşenlerin dock veya Dynamic Island üzerinde gösterimi mevcut bileşen yerleşimi ayarlarına bağlıdır.
+Ana dock için bir taşma ekranı seçildiğinde sığmayan son bileşenler, sıraları korunarak o ekranın dock'una yönlendirilir. Hedef ekran kapalı, ince şerit veya bağlantısızsa mevcut sıkıştırma ve kaydırma davranışı sürer. Yönlendirme kayıtlı bileşen yerleşimlerini değiştirmez. Hedefte de alan yetersizse mevcut kaydırma denetimleri kullanılabilir. Bileşenlerin dock veya Dynamic Island üzerinde gösterimi mevcut bileşen yerleşimi ayarlarına bağlıdır.

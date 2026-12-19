@@ -2388,6 +2388,7 @@ pub fn run(mut settings: DockSettings) {
             .ok();
 
     loop {
+        super::widget_overflow::clear();
         UPDATE_DOCK_READY.set(false);
         let startup_t0 = Instant::now();
         super::autohide::reset_hidden_dock_count();
@@ -2427,7 +2428,6 @@ pub fn run(mut settings: DockSettings) {
         #[cfg(not(feature = "store"))]
         crate::platform::live_tray::start();
 
-        let auto_hide = settings.auto_hide != AutoHideMode::Disabled;
         let initial_pins = load_effective_pins(&settings);
         let initial_inventory = tracker::enumerate_windows();
         let mut initial_running = initial_inventory.clone();
@@ -2447,6 +2447,7 @@ pub fn run(mut settings: DockSettings) {
                 break;
             }
             let settings = scoped_dock_settings(settings.clone(), &monitor, !is_main);
+            let auto_hide = settings.auto_hide != AutoHideMode::Disabled;
             let initial_pins = if !settings.mirror_main_dock
                 && settings
                     .monitor_dock_pins
@@ -2717,6 +2718,9 @@ pub fn run(mut settings: DockSettings) {
                         hwnd_val,
                         state.visible_pill_screen_rect(),
                     );
+                    if !is_main {
+                        super::widget_overflow::register_target(&state.monitor);
+                    }
                     let ptr = Box::into_raw(Box::new(state));
                     // Retain the original allocation pointer for panic recovery.
                     // DockState::drop unregisters it before the box is released.
