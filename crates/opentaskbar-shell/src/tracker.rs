@@ -1004,11 +1004,15 @@ fn foreground_is(hwnd: HWND) -> bool {
 
 /// Activation for a keyboard switcher (Alt+Tab) that cannot own the foreground
 /// under Windows' foreground lock. It performs one verified
-/// `SetForegroundWindow` request and, only when that did not apply, the
-/// documented Alt/Ctrl+Tab switch path (`SwitchToThisWindow` with
-/// `fUnknown = TRUE`). The result is the verified foreground state, never the
-/// mere request: `Requested` remains pending; only a denied request uses the fallback.
+/// `SetForegroundWindow` request. The caller verifies it after hiding the
+/// switcher before deciding whether the one-time fallback is appropriate.
 pub fn activate_window_for_switcher(hwnd: usize, pid: u32) -> Activation {
+    activate_window_verified(hwnd, pid)
+}
+
+/// Retry once after the switcher has hidden and the caller has checked that
+/// the gesture still owns the request. Never attach foreign input queues.
+pub fn retry_switcher_activation(hwnd: usize, pid: u32) -> Activation {
     if !identity_matches(hwnd, pid) {
         return Activation::Stale;
     }

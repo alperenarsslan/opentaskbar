@@ -42,6 +42,8 @@ const FINISH: u32 = WM_APP + 2;
 const CLOSE_SELECTED: u32 = WM_APP + 3;
 const FRAME_READY: u32 = WM_APP + 4;
 const FRAME: usize = 1;
+const VERIFY_ACTIVATION: usize = 2;
+const ACTIVATION_CHECK_MS: u32 = 120;
 /// 10ms (`USER_TIMER_MINIMUM`) avoids 15.625ms tick rounding 16ms up to 31.25ms (~32 FPS).
 const FRAME_MS: u32 = 10;
 const LIVE_CAPTURE_MS: u64 = 40;
@@ -142,9 +144,11 @@ thread_local! {
         const { Cell::new(AltTabWindowScope::AllMonitors) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
     static PENDING: Cell<Option<super::genie::ActivationVisual>> = const { Cell::new(None) };
+    static PENDING_CHECK: Cell<Option<(Instant, bool)>> = const { Cell::new(None) };
     /// Track swallowed Tab DOWN by physical/injected source so only its
     /// matching UP is swallowed. Alt DOWN/UP are always passed to Windows.
     static CONSUMED_TAB_DOWN: Cell<u8> = const { Cell::new(0) };
+    static PHYSICAL_ALT: Cell<u8> = const { Cell::new(0) };
     static DISPATCHING: Cell<bool> = const { Cell::new(false) };
     static DEFERRED: RefCell<VecDeque<(HWND, u32, WPARAM, LPARAM)>> = const { RefCell::new(VecDeque::new()) };
     static PREVIEW_CACHE: RefCell<PreviewCache> = RefCell::new(PreviewCache::new());
@@ -211,6 +215,77 @@ fn clear_preview_cache() {
             cache.clear();
         }
     });
+}
+
+fn clear_pending_activation() {
+    PENDING.set(None);
+    PENDING_CHECK.set(None);
+    let hwnd = TARGET.get();
+    if !hwnd.is_null() {
+        // SAFETY: the timer belongs to our hidden switcher window.
+        unsafe { KillTimer(hwnd, VERIFY_ACTIVATION) };
+    }
+}
+
+fn schedule_activation_check(hwnd: HWND, retried: bool) {
+    let due = Instant::now() + Duration::from_millis(u64::from(ACTIVATION_CHECK_MS));
+    // SAFETY: this timer is owned by the switcher UI thread and is killed on
+    // the first eligible tick, cancellation, or window teardown.
+    if unsafe { SetTimer(hwnd, VERIFY_ACTIVATION, ACTIVATION_CHECK_MS, None) } == 0 {
+        log::warn("Alt+Tab could not schedule foreground verification.");
+        clear_pending_activation();
+    } else {
+        PENDING_CHECK.set(Some((due, retried)));
+    }
+}
+
+fn current_activation_gesture(gesture: usize) -> bool {
+    activation_gesture_current(
+        gesture,
+        ACTIVE.load(Ordering::Acquire),
+        NEXT_GESTURE.load(Ordering::Acquire),
+    )
+}
+
+fn activation_gesture_current(gesture: usize, active: usize, next: usize) -> bool {
+    gesture != 0 && active == 0 && next == gesture.wrapping_add(1)
+}
+
+fn verify_pending_activation(hwnd: HWND) {
+    let Some((due, retried)) = PENDING_CHECK.get() else {
+        return;
+    };
+    if Instant::now() < due {
+        return;
+    }
+    // SAFETY: stop the periodic Win32 timer before processing this one-shot check.
+    unsafe { KillTimer(hwnd, VERIFY_ACTIVATION) };
+    PENDING_CHECK.set(None);
+    let Some(visual) = PENDING.get() else { return };
+    if !current_activation_gesture(visual.trace()) {
+        clear_pending_activation();
+        return;
+    }
+    if visual.foreground_status() == tracker::Activation::Foreground {
+        on_foreground(0);
+        return;
+    }
+    if retried || !visual.switcher_retry_allowed(hwnd as usize) {
+        trace::gesture_event(visual.trace(), "activation-unconfirmed", &[]);
+        clear_pending_activation();
+        return;
+    }
+    let result = tracker::retry_switcher_activation(visual.hwnd(), visual.pid());
+    trace::gesture_event(
+        visual.trace(),
+        "activation-retry",
+        &[("result", trace::activation_name(result).to_owned())],
+    );
+    match result {
+        tracker::Activation::Foreground => on_foreground(0),
+        tracker::Activation::Requested => schedule_activation_check(hwnd, true),
+        tracker::Activation::Stale | tracker::Activation::Denied => clear_pending_activation(),
+    }
 }
 
 fn prepare_preview_cache_for_session(windows: &[RunningWindow]) {
@@ -313,7 +388,7 @@ fn disable() {
     TARGET_HWND.store(0, Ordering::Release);
     ACTIVE.store(0, Ordering::Release);
     trace::end_gesture();
-    PENDING.set(None);
+    clear_pending_activation();
     FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
     clear_preview_cache();
     HOOK_THREAD.with(|slot| drop(slot.borrow_mut().take()));
@@ -368,6 +443,20 @@ fn navigation(key: u16, active: bool, flags: u32, shift: bool, blocked: bool) ->
     }
 }
 
+fn alt_side(key: u16) -> u8 {
+    match key {
+        VK_LMENU | VK_MENU => 1,
+        VK_RMENU => 2,
+        _ => 0,
+    }
+}
+
+fn update_physical_alt(held: u8, key: u16, up: bool) -> (u8, bool) {
+    let side = alt_side(key);
+    let next = if up { held & !side } else { held | side };
+    (next, up && next == 0 && side != 0)
+}
+
 fn begin_gesture() -> usize {
     let id = NEXT_GESTURE.fetch_add(1, Ordering::Relaxed).max(1);
     trace::begin_gesture(id);
@@ -385,6 +474,15 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
         let alt = event.flags & LLKHF_ALTDOWN != 0;
         let up = event.flags & LLKHF_UP != 0;
         let is_menu = matches!(key, VK_LMENU | VK_RMENU | VK_MENU);
+        let alt_released = if is_menu && event.flags & LLKHF_INJECTED == 0 {
+            PHYSICAL_ALT.with(|held| {
+                let (next, released) = update_physical_alt(held.get(), key, up);
+                held.set(next);
+                released
+            })
+        } else {
+            false
+        };
         let tab_source = if event.flags & LLKHF_INJECTED != 0 {
             2
         } else {
@@ -422,7 +520,7 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                 // not see an unmatched Tab UP after the gesture finishes.
                 return 1;
             }
-            if is_menu {
+            if alt_released {
                 let finished = active && post(FINISH, 1);
                 if trace::enabled() {
                     let mut fields = trace::input_fields();
@@ -1171,8 +1269,11 @@ fn handle(
         }
         drop(slot.take());
     }
-    if msg == WM_DISPLAYCHANGE {
+    if matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED) {
         clear_preview_cache();
+        capture::clear_wallpaper_cache();
+        drop(slot.take());
+        return Ok(None);
     }
     if msg == FRAME_READY {
         FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
@@ -1211,7 +1312,7 @@ fn handle(
                     &[("reason", "new-session".to_owned())],
                 );
             }
-            PENDING.set(None);
+            clear_pending_activation();
             crate::dock::run::dismiss_active_popups();
             *slot = Session::start(hwnd, step, l as usize);
             if slot.is_none() {
@@ -1347,6 +1448,12 @@ fn handle(
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if hwnd == TARGET.get() && msg == WM_TIMER && w == VERIFY_ACTIVATION {
+        if !DISPATCHING.get() {
+            verify_pending_activation(hwnd);
+        }
+        return 0;
+    }
     if hwnd == TARGET.get() && msg == WM_SYSCOMMAND && w & 0xfff0 == SC_KEYMENU as usize {
         // Alt-up completes the switch, it must not enter the popup's menu loop.
         return 0;
@@ -1374,6 +1481,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 | WM_TIMER
                 | WM_CLOSE
                 | WM_DISPLAYCHANGE
+                | WM_DPICHANGED
                 | WM_LBUTTONDOWN
                 | WM_LBUTTONUP
                 | WM_MBUTTONUP
@@ -1416,6 +1524,10 @@ pub(super) fn on_foreground(dock: usize) {
         }
         return;
     };
+    if !current_activation_gesture(visual.trace()) {
+        clear_pending_activation();
+        return;
+    }
     let status = visual.foreground_status();
     if trace::enabled() {
         let mut fields = trace::foreground_fields();
@@ -1436,15 +1548,25 @@ pub(super) fn on_foreground(dock: usize) {
     }
     match status {
         tracker::Activation::Requested => PENDING.set(Some(visual)),
-        tracker::Activation::Foreground => show_visual(visual),
-        tracker::Activation::Stale | tracker::Activation::Denied => {}
+        tracker::Activation::Foreground => {
+            clear_pending_activation();
+            show_visual(visual);
+        }
+        tracker::Activation::Stale | tracker::Activation::Denied => {
+            let overlay = TARGET.get() as usize;
+            if PENDING_CHECK.get().is_some() && visual.switcher_retry_allowed(overlay) {
+                PENDING.set(Some(visual));
+            } else {
+                clear_pending_activation();
+            }
+        }
     }
 }
 
 /// A newer explicit dock action supersedes a pending switcher visual.
 /// This never cancels or retries a native foreground request.
 pub(super) fn cancel_pending_visual() {
-    PENDING.set(None);
+    clear_pending_activation();
 }
 
 pub(crate) fn pending_activation() -> bool {
@@ -1526,10 +1648,18 @@ fn dispatch_command(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
             );
             match result {
                 tracker::Activation::Stale => {}
-                tracker::Activation::Denied => log::warn("Alt+Tab target foreground was declined."),
-                tracker::Activation::Requested | tracker::Activation::Foreground => {
+                tracker::Activation::Denied
+                | tracker::Activation::Requested
+                | tracker::Activation::Foreground => {
                     PENDING.set(Some(visual));
-                    on_foreground(0);
+                    if result == tracker::Activation::Foreground {
+                        on_foreground(0);
+                    } else if current_activation_gesture(gesture) {
+                        schedule_activation_check(TARGET.get(), false);
+                        on_foreground(0);
+                    } else {
+                        clear_pending_activation();
+                    }
                 }
             }
         }
@@ -1546,6 +1676,24 @@ fn dispatch_command(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switcher_activation_belongs_to_the_latest_finished_gesture() {
+        assert!(activation_gesture_current(4, 0, 5));
+        assert!(!activation_gesture_current(4, 5, 6));
+        assert!(!activation_gesture_current(4, 0, 6));
+        assert!(!activation_gesture_current(0, 0, 1));
+    }
+
+    #[test]
+    fn releasing_one_alt_keeps_the_other_physical_key_owned() {
+        let (left, _) = update_physical_alt(0, VK_LMENU, false);
+        let (both, _) = update_physical_alt(left, VK_RMENU, false);
+        let (right, finished) = update_physical_alt(both, VK_LMENU, true);
+        assert!(!finished);
+        assert!(update_physical_alt(right, VK_RMENU, true).1);
+        assert!(!update_physical_alt(0, VK_TAB, true).1);
+    }
 
     #[test]
     fn switcher_only_claims_its_own_shortcuts() {
