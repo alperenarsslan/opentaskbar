@@ -212,6 +212,19 @@ unsafe extern "system" fn dock_wnd_proc(
     if msg == WM_QUERYENDSESSION {
         return 1;
     }
+    let update_message = UPDATE_SHUTDOWN_MSG.load(Ordering::Acquire);
+    if update_message != 0 && msg == update_message {
+        if u32::try_from(wparam).is_ok_and(opentaskbar_platform::update::authorize_update_shutdown)
+        {
+            crate::ui::flyout::dismiss_active_flyout();
+            crate::ui::menu::dismiss_active_menu();
+            crate::dock::run::prepare_shutdown(ShutdownReason::Update);
+            opentaskbar_shell::taskbar::end_replacement();
+            unsafe { PostQuitMessage(0) };
+            return 1;
+        }
+        return 0;
+    }
     if msg == WM_ENDSESSION && wparam != 0 {
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();

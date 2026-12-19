@@ -144,7 +144,8 @@ impl DockState {
         let mut edited = self.settings.clone();
         if !self.settings.mirror_main_dock {
             let id = self.monitor.settings_id();
-            let baseline = scoped_dock_settings(self.settings_baseline.clone(), id);
+            let baseline =
+                scoped_dock_settings(self.settings_baseline.clone(), id, self.is_secondary);
             let pins = monitor_pin_snapshot(&edited);
             if pins != monitor_pin_snapshot(&baseline) {
                 edited.monitor_dock_pins.insert(id.to_owned(), pins);
@@ -152,6 +153,102 @@ impl DockState {
             // The live view contains this monitor's pins. Keep the shared values
             // intact when merging the edit into the persisted settings.
             apply_monitor_pin_snapshot(&mut edited, &monitor_pin_snapshot(&self.settings_baseline));
+        }
+        if self.is_secondary {
+            let id = self.monitor.settings_id();
+            if let Some(profile) = self.settings_baseline.monitor_dock_profile(id).cloned() {
+                let baseline = &self.settings_baseline;
+                let scoped_baseline = scoped_dock_settings(baseline.clone(), id, true);
+                if matches!(
+                    profile.mode,
+                    settings::MonitorDockMode::FullDock | settings::MonitorDockMode::WidgetsOnly
+                ) {
+                    let widgets_changed = edited.enabled_widgets != scoped_baseline.enabled_widgets
+                        || edited.show_clock_widget != scoped_baseline.show_clock_widget
+                        || edited.show_system_stats_widget
+                            != scoped_baseline.show_system_stats_widget;
+                    let order_changed = edited.widget_order != scoped_baseline.widget_order;
+                    if widgets_changed || order_changed {
+                        if widgets_changed {
+                            let mut widgets = edited.enabled_widgets.clone();
+                            for (name, enabled) in [
+                                ("Clock", edited.show_clock_widget),
+                                ("SystemStats", edited.show_system_stats_widget),
+                            ] {
+                                if enabled
+                                    && !widgets.iter().any(|widget| {
+                                        settings::canonical_widget_setting_id(widget)
+                                            .eq_ignore_ascii_case(name)
+                                    })
+                                {
+                                    widgets.push(name.to_owned());
+                                }
+                            }
+                            edited.monitor_dock_profile_mut(id).widgets = Some(widgets);
+                        }
+                        if order_changed {
+                            let order = edited.widget_order.clone();
+                            edited.monitor_dock_profile_mut(id).widget_order = Some(order);
+                        }
+                    }
+                }
+                if profile.mode != settings::MonitorDockMode::Inherit {
+                    edited.show_on_all_monitors = baseline.show_on_all_monitors;
+                    edited.mirror_main_dock = baseline.mirror_main_dock;
+                    edited.secondary_widgets = baseline.secondary_widgets;
+                    edited.show_start_button = baseline.show_start_button;
+                    edited.show_search_button = baseline.show_search_button;
+                    edited.show_task_view_button = baseline.show_task_view_button;
+                    edited.show_desktop_button = baseline.show_desktop_button;
+                    edited.show_tray_button = baseline.show_tray_button;
+                    edited.show_recycle_bin = baseline.show_recycle_bin;
+                    match baseline.extra.get("secondary_light_strip") {
+                        Some(value) => {
+                            edited
+                                .extra
+                                .insert("secondary_light_strip".into(), value.clone());
+                        }
+                        None => {
+                            edited.extra.remove("secondary_light_strip");
+                        }
+                    }
+                }
+                if profile.background.is_some() {
+                    edited.dock_background = baseline.dock_background;
+                }
+                if profile.opacity.is_some() {
+                    edited.dock_opacity = baseline.dock_opacity;
+                }
+                if profile.size.is_some() {
+                    edited.size = baseline.size;
+                }
+                if profile.edge.is_some() {
+                    edited.edge = baseline.edge;
+                }
+                if profile.apps.is_some() {
+                    edited.secondary_apps = baseline.secondary_apps;
+                }
+                if profile.widgets.is_some()
+                    || matches!(
+                        profile.mode,
+                        settings::MonitorDockMode::FullDock
+                            | settings::MonitorDockMode::WidgetsOnly
+                    )
+                {
+                    edited.enabled_widgets.clone_from(&baseline.enabled_widgets);
+                    edited.show_clock_widget = baseline.show_clock_widget;
+                    edited.show_system_stats_widget = baseline.show_system_stats_widget;
+                }
+                if profile.widget_order.is_some()
+                    || matches!(
+                        profile.mode,
+                        settings::MonitorDockMode::FullDock
+                            | settings::MonitorDockMode::WidgetsOnly
+                    )
+                {
+                    edited.widget_order.clone_from(&baseline.widget_order);
+                }
+            }
         }
         let merged = settings::update_settings(path, |latest| {
             let merged = match latest {
@@ -176,7 +273,11 @@ impl DockState {
             Ok(Some(merged))
         })?
         .ok_or_else(|| std::io::Error::other("settings update did not produce a snapshot"))?;
-        self.settings = scoped_dock_settings(merged.clone(), self.monitor.settings_id());
+        self.settings = scoped_dock_settings(
+            merged.clone(),
+            self.monitor.settings_id(),
+            self.is_secondary,
+        );
         self.effective.refresh_widget_list(&self.settings);
         // Only a successful write becomes the new baseline: on failure memory and
         // disk still agree on the old baseline, so the next attempt re-merges.
@@ -208,7 +309,11 @@ impl DockState {
         // defaults it is running on.
         self.settings_unreadable = loaded.unreadable;
         self.settings_baseline = loaded.settings.clone();
-        let next = scoped_dock_settings(loaded.settings, self.monitor.settings_id());
+        let next = scoped_dock_settings(
+            loaded.settings,
+            self.monitor.settings_id(),
+            self.is_secondary,
+        );
         crate::widgets::developer::poll(&next, true);
         if self.settings != next {
             let _ = self.cancel_widget_or_stack_drag();

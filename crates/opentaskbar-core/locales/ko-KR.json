@@ -738,7 +738,12 @@
     "PeriodDayOfYear": "연중 일수",
     "PeriodWeekdaysLeft": "남은 평일",
     "PeriodWeekendsLeft": "남은 주말",
-    "TimedWidgetResume": "계속"
+    "TimedWidgetResume": "계속",
+    "DisplayDockMode": "이 디스플레이의 도크 모드",
+    "DisplayDockInherit": "전역 설정 사용",
+    "DisplayDockLightStrip": "경량 표시줄",
+    "DisplayDockFull": "전체 도크",
+    "DisplayDockWidgetsOnly": "위젯만"
   },
   "widgets": {
     "AwakeOptionHours": "{0}시간",

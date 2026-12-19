@@ -738,7 +738,12 @@
     "PeriodDayOfYear": "День года",
     "PeriodWeekdaysLeft": "Осталось будних дней",
     "PeriodWeekendsLeft": "Осталось выходных",
-    "TimedWidgetResume": "Продолжить"
+    "TimedWidgetResume": "Продолжить",
+    "DisplayDockMode": "Режим дока на этом экране",
+    "DisplayDockInherit": "Использовать общие настройки",
+    "DisplayDockLightStrip": "Компактная панель",
+    "DisplayDockFull": "Полный док",
+    "DisplayDockWidgetsOnly": "Только виджеты"
   },
   "widgets": {
     "AwakeOptionHours": "{0} ч",

@@ -738,7 +738,12 @@
     "PeriodDayOfYear": "一年中的第几天",
     "PeriodWeekdaysLeft": "剩余工作日",
     "PeriodWeekendsLeft": "剩余周末",
-    "TimedWidgetResume": "继续"
+    "TimedWidgetResume": "继续",
+    "DisplayDockMode": "此显示器的 Dock 模式",
+    "DisplayDockInherit": "使用全局设置",
+    "DisplayDockLightStrip": "轻量栏",
+    "DisplayDockFull": "完整 Dock",
+    "DisplayDockWidgetsOnly": "仅小组件"
   },
   "widgets": {
     "AwakeOptionHours": "{0} 小时",

@@ -259,3 +259,19 @@ atılan adımlar, beklenen/gerçek sonuç, ekran görüntüsü/video yolu,
 Statik inceleme veya simülasyon tek başına **geçerli kanıt değildir**; yapılamayan test **not run** olarak işaretlenir.
 Kaynak seviyesindeki bir testin geçmesi canlı Windows uyumluluğunu kanıtlamaz; her Windows sürüm
 yükseltmesinde §1'deki belgelenmemiş davranışlar yeniden doğrulanmalıdır.
+
+## Lifecycle ve güncelleme işlemleri
+
+Dock yaşam döngüsü başlangıç, çalışma, yeniden oluşturma ve kapanış geçişlerini tek atomik durum üzerinden yönetir. Kapanış bekleyen yeniden oluşturmayı geçersiz kılar ve ilk kapanış nedeni korunur. Mesaj döngüsü hataları ile kaynağı belirlenemeyen `WM_QUIT` ayrı nedenlerle kaydedilir. Kapanış süresi aşılırsa mevcut zorunlu çıkış koruması devreye girer.
+
+Explorer kurtarma işçileri oturum neslini taşır. Yeniden deneme bütçesi ve bekleyen kurtarma isteği aynı oturum kilidi altında tutulur. Explorer yanıtsızken bütçe tükenirse mevcut dock zamanlayıcısı yanıt verme durumunu gözler. Sağlıklı Explorer üzerinde kalıcı AppBar hatası yeni bir sonsuz deneme döngüsü başlatmaz.
+
+Güncelleyici hedefin yanındaki `.update-state` kaydını atomik olarak yayımlar. İşlem indirme, doğrulama, kapanışı bekleme, kurma ve başlangıcı doğrulama aşamalarından geçer. Yeni süreç dock hazır olduğunda ve etkin native taskbar değişimi doğrulandığında, yalnızca başlatıcının miras verdiği olayı işaretler. Başarısız başlangıçta doğrulanmış yedek geri yüklenir. Belirsiz durumlarda yedek korunur. Başlangıçta çözülemeyen kayıt yeni güncellemeyi engeller. Kurulum dizinine yazma izni yoksa kaydın başlangıçta düzeltilmesi mümkün olmayabilir.
+
+## Ekran bazlı dock ayarları
+
+Ekranlar sayfasında ana ekran dışındaki her ekran için genel ayarları devralma, kapalı, ince şerit, tam dock, yalnızca bileşenler ve ana dock'u yansıtma seçenekleri bulunur. Açık profiller kalıcı ekran kimliğiyle eşleştirilir. Kimlik bulunamazsa Windows'un GDI adı kullanılır. Eski ayarlarda profil bulunmadığında önceki genel davranış sürer.
+
+Tam dock ve yalnızca bileşenler için arka plan, opaklık ve bileşen seçimi ekrana göre değiştirilebilir. Uygulama filtresi tam dock ve ince şeritte ayrı seçilebilir. Ekrana özgü boyut ve konum ayarları mevcut ayarlarla saklanır. Bağlantısı kesilen ekranın profili korunur.
+
+Alan yetersiz kaldığında dock önce mevcut bileşen sıkıştırma önceliklerini uygular, ardından kaydırma denetimlerini gösterir. Bileşenlerin dock veya Dynamic Island üzerinde gösterimi mevcut bileşen yerleşimi ayarlarına bağlıdır.

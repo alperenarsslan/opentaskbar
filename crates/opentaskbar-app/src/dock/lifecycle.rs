@@ -11,6 +11,7 @@ pub(crate) enum ShutdownReason {
     UnexpectedMessageLoopExit,
     MessageLoopFailure,
     DockInitializationFailed,
+    Update,
 }
 
 impl ShutdownReason {
@@ -24,6 +25,7 @@ impl ShutdownReason {
             Self::UnexpectedMessageLoopExit => "unattributed WM_QUIT",
             Self::MessageLoopFailure => "GetMessageW failure",
             Self::DockInitializationFailed => "dock initialization failure",
+            Self::Update => "verified updater request",
         }
     }
 }

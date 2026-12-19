@@ -738,7 +738,12 @@
     "PeriodDayOfYear": "День року",
     "PeriodWeekdaysLeft": "Залишилось робочих днів",
     "PeriodWeekendsLeft": "Залишилось вихідних",
-    "TimedWidgetResume": "Продовжити"
+    "TimedWidgetResume": "Продовжити",
+    "DisplayDockMode": "Режим дока на цьому екрані",
+    "DisplayDockInherit": "Використати загальні налаштування",
+    "DisplayDockLightStrip": "Компактна панель",
+    "DisplayDockFull": "Повний док",
+    "DisplayDockWidgetsOnly": "Лише віджети"
   },
   "widgets": {
     "AwakeOptionHours": "{0} год",

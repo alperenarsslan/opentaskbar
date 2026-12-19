@@ -738,7 +738,12 @@
     "PeriodDayOfYear": "年間通算日",
     "PeriodWeekdaysLeft": "残りの平日",
     "PeriodWeekendsLeft": "残りの週末",
-    "TimedWidgetResume": "再開"
+    "TimedWidgetResume": "再開",
+    "DisplayDockMode": "このディスプレイのドックモード",
+    "DisplayDockInherit": "全体設定を使用",
+    "DisplayDockLightStrip": "ライトバー",
+    "DisplayDockFull": "フルドック",
+    "DisplayDockWidgetsOnly": "ウィジェットのみ"
   },
   "widgets": {
     "AwakeOptionHours": "{0}時間",

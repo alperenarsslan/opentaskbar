@@ -261,11 +261,21 @@ pub(super) fn apply_monitor_pin_snapshot(
     settings.stack_folders.clone_from(&pins.stack_folders);
 }
 
-pub(super) fn scoped_dock_settings(mut settings: DockSettings, monitor: &str) -> DockSettings {
+pub(super) fn scoped_dock_settings(
+    mut settings: DockSettings,
+    monitor: &str,
+    secondary: bool,
+) -> DockSettings {
+    if secondary {
+        settings.apply_monitor_dock_profile(monitor);
+    }
     if !settings.mirror_main_dock
         && let Some(pins) = settings.monitor_dock_pins.get(monitor).cloned()
     {
         apply_monitor_pin_snapshot(&mut settings, &pins);
+    }
+    if monitor_widgets_only(&settings, monitor, secondary) {
+        settings.stack_folders.clear();
     }
     settings
 }
@@ -1244,12 +1254,39 @@ pub(super) fn build_dock_slots(
     previous: Option<&[DockSlot]>,
     settings: &DockSettings,
     running_only: bool,
+    widgets_only: bool,
 ) -> Vec<DockSlot> {
+    if widgets_only {
+        return Vec::new();
+    }
     let mut slots = build_slot_list(pins, running, previous, settings);
     if running_only {
         slots.retain(|slot| !slot.windows.is_empty());
     }
     slots
+}
+
+pub(super) fn monitor_widgets_only(
+    settings: &DockSettings,
+    monitor: &str,
+    is_secondary: bool,
+) -> bool {
+    is_secondary
+        && settings
+            .monitor_dock_profile(monitor)
+            .is_some_and(|profile| profile.mode == settings::MonitorDockMode::WidgetsOnly)
+}
+
+pub(super) fn light_strip_running_only(
+    settings: &DockSettings,
+    monitor: &str,
+    light_strip: bool,
+) -> bool {
+    light_strip
+        && (settings.mirror_main_dock
+            || settings
+                .monitor_dock_profile(monitor)
+                .is_some_and(|profile| profile.mode == settings::MonitorDockMode::LightStrip))
 }
 
 /// Preview-card order must not reshuffle when a window is activated: native

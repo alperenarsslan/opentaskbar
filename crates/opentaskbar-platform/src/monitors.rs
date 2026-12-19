@@ -24,7 +24,7 @@ use opentaskbar_core::dynamic_island::{
     INDEPENDENT_PLACEMENT_PREFIX, WidgetPlacementTarget, encode_widget_placement_targets,
     widget_placement_targets,
 };
-use opentaskbar_core::settings::DockSettings;
+use opentaskbar_core::settings::{DockSettings, MonitorDockMode};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -1660,18 +1660,24 @@ pub fn resolve_dock_monitors(
         return Vec::new();
     };
 
-    if settings.show_on_all_monitors {
-        let mut resolved = Vec::with_capacity(all_monitors.len());
-        resolved.push((all_monitors[main_idx].clone(), true));
-        for (idx, monitor) in all_monitors.iter().enumerate() {
-            if idx != main_idx {
-                resolved.push((monitor.clone(), false));
-            }
+    let mut resolved = vec![(all_monitors[main_idx].clone(), true)];
+    for (idx, monitor) in all_monitors.iter().enumerate() {
+        if idx == main_idx {
+            continue;
         }
-        resolved
-    } else {
-        vec![(all_monitors[main_idx].clone(), true)]
+        let enabled = match settings
+            .monitor_dock_profile(monitor.settings_id())
+            .map(|profile| profile.mode)
+        {
+            Some(MonitorDockMode::Disabled) => false,
+            None | Some(MonitorDockMode::Inherit) => settings.show_on_all_monitors,
+            Some(_) => true,
+        };
+        if enabled {
+            resolved.push((monitor.clone(), false));
+        }
     }
+    resolved
 }
 
 /// `true` when two widget IDs name the same widget (`stats` / `SystemStats`, ...).

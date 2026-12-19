@@ -330,6 +330,7 @@ const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 /// caches their answers so a 1000 Hz mouse stream never re-reads disk.
 /// Registered `WM_APP_SETTINGS_RELOAD` value, shared by every dock window.
 static RELOAD_MSG: AtomicU32 = AtomicU32::new(0);
+static UPDATE_SHUTDOWN_MSG: AtomicU32 = AtomicU32::new(0);
 /// Registered `OpenTaskBarHotkeyCapture` broadcast message (Settings hotkey recorder).
 static HOTKEY_CAPTURE_MSG: AtomicU32 = AtomicU32::new(0);
 thread_local! {

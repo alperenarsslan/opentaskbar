@@ -738,7 +738,12 @@
     "PeriodDayOfYear": "Dzień roku",
     "PeriodWeekdaysLeft": "Pozostałe dni robocze",
     "PeriodWeekendsLeft": "Pozostałe weekendy",
-    "TimedWidgetResume": "Wznów"
+    "TimedWidgetResume": "Wznów",
+    "DisplayDockMode": "Tryb doku na tym ekranie",
+    "DisplayDockInherit": "Użyj ustawień globalnych",
+    "DisplayDockLightStrip": "Lekki pasek",
+    "DisplayDockFull": "Pełny dok",
+    "DisplayDockWidgetsOnly": "Tylko widżety"
   },
   "widgets": {
     "AwakeOptionHours": "{0} godz.",

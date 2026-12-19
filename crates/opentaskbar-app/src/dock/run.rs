@@ -18,6 +18,7 @@ type HotkeySignature = (
 
 thread_local! {
     static UPDATE_DOCK_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static UPDATE_RECOVERY_CHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Cached hotkey bindings last applied on the primary dock HWND so unrelated
     /// settings edits never churn `UnregisterHotKey`/`RegisterHotKey`.
     static LAST_HOTKEY_SIGNATURE: std::cell::RefCell<Option<HotkeySignature>> =
@@ -114,6 +115,14 @@ pub(crate) fn acknowledge_update_startup() {
     if FINISHED.load(Ordering::Acquire) || shutdown_requested() || !UPDATE_DOCK_READY.get() {
         return;
     }
+    if crate::taskbar_consent::replacement_enabled()
+        && !opentaskbar_shell::taskbar::replacement_is_verified()
+    {
+        return;
+    }
+    if !UPDATE_RECOVERY_CHECKED.replace(true) {
+        opentaskbar_platform::update::recover_update_transaction_after_startup();
+    }
     let event = EVENT.get_or_init(|| {
         std::env::args_os().skip(1).find_map(|arg| {
             arg.to_str()?
@@ -123,12 +132,10 @@ pub(crate) fn acknowledge_update_startup() {
                 .filter(|&value| value != 0)
         })
     });
-    let Some(event) = *event else { return };
-    if crate::taskbar_consent::replacement_enabled()
-        && !opentaskbar_shell::taskbar::replacement_is_verified()
-    {
+    let Some(event) = *event else {
+        FINISHED.store(true, Ordering::Release);
         return;
-    }
+    };
     if FINISHED.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -2332,6 +2339,9 @@ pub fn run(mut settings: DockSettings) {
 
     let reload_msg = unsafe { RegisterWindowMessageW(wide(settings_ui::RELOAD_MSG_NAME).as_ptr()) };
     RELOAD_MSG.store(reload_msg, Ordering::Relaxed);
+    let update_shutdown_msg =
+        unsafe { RegisterWindowMessageW(wide("OpenTaskbar.UpdateShutdown.v1").as_ptr()) };
+    UPDATE_SHUTDOWN_MSG.store(update_shutdown_msg, Ordering::Release);
     let hotkey_capture_msg = unsafe {
         RegisterWindowMessageW(wide(crate::ui::hotkey_capture::HOTKEY_CAPTURE_MSG_NAME).as_ptr())
     };
@@ -2420,7 +2430,7 @@ pub fn run(mut settings: DockSettings) {
         let mut main_created = false;
 
         for (mut monitor, is_main) in target_monitors {
-            let settings = scoped_dock_settings(settings.clone(), monitor.settings_id());
+            let settings = scoped_dock_settings(settings.clone(), monitor.settings_id(), !is_main);
             let initial_pins = if !settings.mirror_main_dock
                 && settings
                     .monitor_dock_pins
@@ -2452,7 +2462,8 @@ pub fn run(mut settings: DockSettings) {
                     &running,
                     None,
                     &settings,
-                    light_strip && settings.mirror_main_dock,
+                    light_strip_running_only(&settings, monitor.settings_id(), light_strip),
+                    monitor_widgets_only(&settings, monitor.settings_id(), !is_main),
                 );
                 (running, slots)
             } else {
@@ -2526,6 +2537,14 @@ pub fn run(mut settings: DockSettings) {
                     ChangeWindowMessageFilterEx(
                         hwnd,
                         reload_msg,
+                        MSGFLT_ALLOW,
+                        std::ptr::null_mut(),
+                    );
+                }
+                if update_shutdown_msg != 0 {
+                    ChangeWindowMessageFilterEx(
+                        hwnd,
+                        update_shutdown_msg,
                         MSGFLT_ALLOW,
                         std::ptr::null_mut(),
                     );
@@ -3072,10 +3091,9 @@ mod run_fix_tests {
     fn startup_never_installs_a_permanent_escape_hook() {
         // Production part only: the full source contains this test's own
         // needle literals, which would seal the assertions.
-        let source = include_str!("run.rs")
-            .split("#[cfg(test)]\nmod run_fix_tests")
-            .next()
-            .unwrap();
+        let (source, _) = include_str!("run.rs")
+            .split_once("mod run_fix_tests {")
+            .expect("test module must remain present");
         assert!(!source.contains("sync_escape_hook(true);"));
         assert!(source.contains("sync_keyboard_hook(keyboard_hook_required_for(&settings));"));
     }

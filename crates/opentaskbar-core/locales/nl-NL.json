@@ -738,7 +738,12 @@
     "PeriodDayOfYear": "Dag van het jaar",
     "PeriodWeekdaysLeft": "Resterende weekdagen",
     "PeriodWeekendsLeft": "Resterende weekenden",
-    "TimedWidgetResume": "Hervatten"
+    "TimedWidgetResume": "Hervatten",
+    "DisplayDockMode": "Dockmodus op dit scherm",
+    "DisplayDockInherit": "Algemene instellingen gebruiken",
+    "DisplayDockLightStrip": "Lichte balk",
+    "DisplayDockFull": "Volledig dock",
+    "DisplayDockWidgetsOnly": "Alleen widgets"
   },
   "widgets": {
     "AwakeOptionHours": "{0} uur",

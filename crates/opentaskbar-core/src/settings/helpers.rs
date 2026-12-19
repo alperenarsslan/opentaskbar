@@ -268,6 +268,84 @@ macro_rules! enum_setting {
 }
 
 impl DockSettings {
+    /// Resolve a display profile by its persistent identity, ignoring case.
+    pub fn monitor_dock_profile(&self, id: &str) -> Option<&MonitorDockProfile> {
+        self.monitor_dock_profiles
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(id))
+            .map(|(_, profile)| profile)
+    }
+
+    pub fn monitor_dock_profile_mut(&mut self, id: &str) -> &mut MonitorDockProfile {
+        let key = self
+            .monitor_dock_profiles
+            .keys()
+            .find(|key| key.eq_ignore_ascii_case(id))
+            .cloned()
+            .unwrap_or_else(|| id.to_owned());
+        self.monitor_dock_profiles.entry(key).or_default()
+    }
+
+    pub fn remove_monitor_dock_profile(&mut self, id: &str) {
+        self.monitor_dock_profiles
+            .retain(|key, _| !key.eq_ignore_ascii_case(id));
+    }
+
+    /// Apply overrides to a dock-local snapshot. The persisted global settings
+    /// remain the source for fields without an override.
+    pub fn apply_monitor_dock_profile(&mut self, id: &str) {
+        let Some(profile) = self.monitor_dock_profile(id).cloned() else {
+            return;
+        };
+        match profile.mode {
+            MonitorDockMode::Inherit | MonitorDockMode::Disabled => {}
+            MonitorDockMode::LightStrip
+            | MonitorDockMode::FullDock
+            | MonitorDockMode::WidgetsOnly
+            | MonitorDockMode::MirrorMain => {
+                self.show_on_all_monitors = true;
+                self.mirror_main_dock = profile.mode == MonitorDockMode::MirrorMain;
+                self.secondary_widgets = profile.mode != MonitorDockMode::LightStrip;
+                self.extra.insert(
+                    "secondary_light_strip".into(),
+                    serde_json::Value::Bool(profile.mode == MonitorDockMode::LightStrip),
+                );
+                if profile.mode == MonitorDockMode::WidgetsOnly {
+                    self.show_start_button = false;
+                    self.show_search_button = false;
+                    self.show_task_view_button = false;
+                    self.show_desktop_button = false;
+                    self.show_tray_button = false;
+                    self.show_recycle_bin = false;
+                    self.secondary_widgets = true;
+                    self.stack_folders.clear();
+                }
+            }
+        }
+        if let Some(value) = profile.background {
+            self.dock_background = value;
+        }
+        if let Some(value) = profile.opacity.filter(|value| value.is_finite()) {
+            self.dock_opacity = value.clamp(0.0, 1.0);
+        }
+        if let Some(value) = profile.size {
+            self.size = value;
+        }
+        if let Some(value) = profile.edge {
+            self.edge = value;
+        }
+        if let Some(value) = profile.apps {
+            self.secondary_apps = value;
+        }
+        if let Some(value) = profile.widgets {
+            self.show_clock_widget = false;
+            self.show_system_stats_widget = false;
+            self.enabled_widgets = canonical_widget_list(&value);
+        }
+        if let Some(value) = profile.widget_order {
+            self.widget_order = canonical_widget_list(&value);
+        }
+    }
     /// Effective launcher hotkey: custom text wins over the persisted enum choice.
     /// `"Disabled"`, `"Backspace"`, `"Esc"` and `"Escape"` are explicit opt-outs and never
     /// fall back to the legacy binding (WIP behavior).

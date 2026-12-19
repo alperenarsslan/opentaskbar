@@ -221,6 +221,14 @@ pub fn display_dock_dpi_scale(monitor: &MonitorInfo, settings: &DockSettings) ->
 
 pub fn monitor_topology_changed(prev: &DockSettings, next: &DockSettings) -> bool {
     prev.target_display != next.target_display
+        || prev
+            .monitor_dock_profiles
+            .iter()
+            .map(|(id, profile)| (id, profile.mode, profile.edge))
+            .ne(next
+                .monitor_dock_profiles
+                .iter()
+                .map(|(id, profile)| (id, profile.mode, profile.edge)))
         || prev.show_on_all_monitors != next.show_on_all_monitors
         || prev.mirror_main_dock != next.mirror_main_dock
         || prev

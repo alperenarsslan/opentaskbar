@@ -5,6 +5,45 @@ use super::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_THICKFRAME};
 
 #[test]
+fn explicit_display_modes_override_global_policy_without_reordering_main() {
+    use opentaskbar_core::settings::{MonitorDockMode, MonitorDockProfile};
+
+    let primary = monitor_from_raw(1, "DISPLAY1".into(), (0, 0, 1920, 1080), 96, true);
+    let left = monitor_from_raw(2, "DISPLAY2".into(), (-1080, 0, 0, 1920), 144, false);
+    let right = monitor_from_raw(3, "DISPLAY3".into(), (1920, 0, 3840, 1080), 96, false);
+    let mut settings = DockSettings {
+        show_on_all_monitors: false,
+        ..DockSettings::default()
+    };
+    settings.monitor_dock_profiles.insert(
+        "display2".into(),
+        MonitorDockProfile {
+            mode: MonitorDockMode::WidgetsOnly,
+            ..MonitorDockProfile::default()
+        },
+    );
+    settings.monitor_dock_profiles.insert(
+        "display3".into(),
+        MonitorDockProfile {
+            mode: MonitorDockMode::Disabled,
+            ..MonitorDockProfile::default()
+        },
+    );
+    let resolved =
+        resolve_dock_monitors(&[right.clone(), left.clone(), primary.clone()], &settings);
+    assert_eq!(resolved, vec![(primary, true), (left, false)]);
+    settings.show_on_all_monitors = true;
+    assert_eq!(
+        resolve_dock_monitors(
+            &[right, resolved[1].0.clone(), resolved[0].0.clone()],
+            &settings
+        )
+        .len(),
+        2
+    );
+}
+
+#[test]
 fn enumerate_monitors_seam_handles_negative_origins_and_dpi() {
     // Left-of-primary monitor: the virtual desktop origin is negative.
     let secondary = monitor_from_raw(

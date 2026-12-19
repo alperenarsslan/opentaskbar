@@ -738,7 +738,12 @@
     "PeriodDayOfYear": "Jour de l'année",
     "PeriodWeekdaysLeft": "Jours ouvrés restants",
     "PeriodWeekendsLeft": "Fins de semaine restantes",
-    "TimedWidgetResume": "Reprendre"
+    "TimedWidgetResume": "Reprendre",
+    "DisplayDockMode": "Mode du dock sur cet écran",
+    "DisplayDockInherit": "Utiliser les paramètres globaux",
+    "DisplayDockLightStrip": "Barre légère",
+    "DisplayDockFull": "Dock complet",
+    "DisplayDockWidgetsOnly": "Widgets uniquement"
   },
   "widgets": {
     "AwakeOptionHours": "{0} heures",

@@ -1107,6 +1107,33 @@ pub struct MonitorDockPins {
     pub stack_folders: Vec<String>,
 }
 
+/// An explicit secondary display policy. Missing profiles retain the legacy
+/// global display settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MonitorDockMode {
+    Disabled,
+    LightStrip,
+    FullDock,
+    WidgetsOnly,
+    MirrorMain,
+    #[default]
+    #[serde(other)]
+    Inherit,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct MonitorDockProfile {
+    pub mode: MonitorDockMode,
+    pub background: Option<SurfaceBackground>,
+    pub opacity: Option<f64>,
+    pub size: Option<DockSize>,
+    pub edge: Option<DockEdge>,
+    pub apps: Option<SecondaryAppScope>,
+    pub widgets: Option<Vec<String>>,
+    pub widget_order: Option<Vec<String>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct DockSettings {
@@ -1429,6 +1456,8 @@ pub struct DockSettings {
     /// Pins and their order are retained by physical display identity when docks are independent.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub monitor_dock_pins: BTreeMap<String, MonitorDockPins>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub monitor_dock_profiles: BTreeMap<String, MonitorDockProfile>,
 
     // Hotkeys are needed by `validate()` (`IsValid` rejects launcher/dock conflicts).
     pub launcher_hotkey: HotkeyChoice,
@@ -1663,6 +1692,7 @@ impl Default for DockSettings {
             weather_unit: TemperatureUnit::Celsius,
             mirror_main_dock: true,
             monitor_dock_pins: BTreeMap::new(),
+            monitor_dock_profiles: BTreeMap::new(),
 
             launcher_hotkey: HotkeyChoice::AltSpace,
             dock_hotkey: HotkeyChoice::CtrlAltD,
