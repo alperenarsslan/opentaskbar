@@ -355,6 +355,20 @@ fn settings_background_frame_requires_confirmed_current_desktop() {
 }
 
 #[test]
+fn a_prelaunched_store_app_is_not_a_running_window() {
+    use crate::window_rules::CLOAKED_SHELL;
+
+    assert!(is_prelaunched_frame(CLOAKED_SHELL, || Some(false)));
+    // On another desktop, or the desktop query failed.
+    for has_desktop in [Some(true), None] {
+        assert!(!is_prelaunched_frame(CLOAKED_SHELL, || has_desktop));
+    }
+    assert!(!is_prelaunched_frame(0, || unreachable!(
+        "a visible window needs no desktop query"
+    )));
+}
+
+#[test]
 fn only_a_cloaked_settings_candidate_needs_an_extra_window_query() {
     for (cloak, app) in [
         (0, SETTINGS_AUMID),

@@ -87,11 +87,11 @@ pub fn is_on_current_desktop(hwnd: usize) -> bool {
     current_desktop_membership(hwnd).unwrap_or(true)
 }
 
-/// Keep a failed desktop query distinct from a confirmed current desktop.
-fn current_desktop_membership(hwnd: usize) -> Option<bool> {
+/// The calling thread's desktop manager, `None` when it is unavailable.
+fn virtual_desktop_manager() -> Option<IVirtualDesktopManager> {
     // Clone the COM interface out of the `RefCell` before making the out-of-proc STA
     // RPC call, which can pump inbound messages and re-enter this thread.
-    let manager = VIRTUAL_DESKTOP_MANAGER.with(|cell| {
+    VIRTUAL_DESKTOP_MANAGER.with(|cell| {
         let Ok(mut guard) = cell.try_borrow_mut() else {
             return None;
         };
@@ -110,12 +110,26 @@ fn current_desktop_membership(hwnd: usize) -> Option<bool> {
             VirtualDesktopCache::Ready(mgr) => Some(mgr.clone()),
             VirtualDesktopCache::Uninitialized | VirtualDesktopCache::Unavailable => None,
         }
-    });
-    let manager = manager?;
+    })
+}
+
+/// Keep a failed desktop query distinct from a confirmed current desktop.
+fn current_desktop_membership(hwnd: usize) -> Option<bool> {
+    let manager = virtual_desktop_manager()?;
     // SAFETY: `hwnd` is a live top-level window handle from EnumWindows.
     unsafe { manager.IsWindowOnCurrentVirtualDesktop(WinHwnd(hwnd as *mut core::ffi::c_void)) }
         .ok()
         .map(windows::core::BOOL::as_bool)
+}
+
+/// Whether the shell has put `hwnd` on any virtual desktop; `None` when the
+/// query failed.
+fn has_virtual_desktop(hwnd: usize) -> Option<bool> {
+    let manager = virtual_desktop_manager()?;
+    // SAFETY: `hwnd` is a live top-level window handle from EnumWindows.
+    unsafe { manager.GetWindowDesktopId(WinHwnd(hwnd as *mut core::ffi::c_void)) }
+        .ok()
+        .map(|id| id != GUID::zeroed())
 }
 
 #[derive(Clone, Debug)]
@@ -605,6 +619,13 @@ fn is_background_settings_frame(
         && on_current_desktop() == Some(true)
 }
 
+/// Windows prelaunches Store apps such as Calculator: their frame exists, but it
+/// is cloaked, suspended and on no desktop until the user opens the app. Windows
+/// on another desktop are cloaked the same way but do have a desktop.
+fn is_prelaunched_frame(cloak: u32, has_desktop: impl FnOnce() -> Option<bool>) -> bool {
+    cloak == crate::window_rules::CLOAKED_SHELL && has_desktop() == Some(false)
+}
+
 struct EnumCtx<'a> {
     self_pid: u32,
     has_com: bool,
@@ -666,13 +687,14 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
             .resolve_window_aumid(hwnd as usize, pid, property_id, info.aumid);
         if is_frame
             && ctx.has_com
-            && is_background_settings_frame(
-                cloak,
-                &aumid,
-                &info.exe_path,
-                || IsIconic(hwnd) != 0,
-                || current_desktop_membership(hwnd as usize),
-            )
+            && (is_prelaunched_frame(cloak, || has_virtual_desktop(hwnd as usize))
+                || is_background_settings_frame(
+                    cloak,
+                    &aumid,
+                    &info.exe_path,
+                    || IsIconic(hwnd) != 0,
+                    || current_desktop_membership(hwnd as usize),
+                ))
         {
             return 1;
         }
