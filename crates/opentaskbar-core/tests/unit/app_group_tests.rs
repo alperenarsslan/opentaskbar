@@ -362,3 +362,19 @@ fn args_parse_rejects_missing_or_malformed_values() {
         None
     );
 }
+
+#[test]
+fn a_removed_group_leaves_no_collapsed_state_behind() {
+    let dir = std::env::temp_dir().join(format!("opentaskbar-collapsed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("settings.json");
+    let settings = DockSettings {
+        app_groups: vec![group("kept", "Kept", &["a.exe"])],
+        collapsed_app_groups: vec!["kept".to_owned(), "gone".to_owned()],
+        ..DockSettings::default()
+    };
+    crate::settings::save_to(&path, &settings).expect("save");
+    let loaded = crate::settings::load_from(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(loaded.collapsed_app_groups, ["kept"]);
+}

@@ -656,6 +656,9 @@ impl DockState {
             if (slot.scale - scale_target).abs() >= 0.004 || slot.scale_velocity.abs() >= 0.02 {
                 return true;
             }
+            if self.strip_icons_in_motion(idx) {
+                return true;
+            }
         }
         for (idx, sv) in self.stack_visuals.iter().enumerate() {
             let target = stack_targets.get(idx).copied().unwrap_or(1.0);
@@ -861,6 +864,7 @@ impl DockState {
                     group_overflow_badge_count: 0,
                     strip: Some(strip),
                     bound_strip: None,
+                    strip_icons: Vec::new(),
                     badge_overlay: None,
                     bound_source: String::new(),
                     bound_has_icon: false,
@@ -2323,6 +2327,9 @@ impl DockState {
         };
         for sv in &mut self.slot_visuals {
             sv.bound_secondary_source = String::new();
+            for icon in &mut sv.strip_icons {
+                icon.bound = None;
+            }
             for cell in &mut sv.mosaic_cells {
                 cell.bound_source = String::new();
             }

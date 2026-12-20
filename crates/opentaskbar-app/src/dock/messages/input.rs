@@ -1563,7 +1563,11 @@ impl DockState {
                     self.activate_or_toggle_window_with_genie(hwnd, pid, Some(idx));
                     return;
                 }
-                self.open_group_flyout(gidx, &launch_path);
+                if self.slots[idx].strip.is_some() {
+                    self.toggle_group_strip(idx);
+                } else {
+                    self.open_group_flyout(gidx, &launch_path);
+                }
                 return;
             }
 

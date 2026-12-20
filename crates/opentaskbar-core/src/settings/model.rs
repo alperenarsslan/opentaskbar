@@ -1171,6 +1171,8 @@ pub struct DockSettings {
     pub group_tab_style: GroupTabStyle,
     /// Size of the group tabs relative to the dock's app icons.
     pub group_tab_scale: f64,
+    /// Ids of the app groups whose window tabs are folded into the group name.
+    pub collapsed_app_groups: Vec<String>,
     pub dock_custom_width_dips: Option<f32>,
     pub reveal_dock_on_win_key: bool,
     pub current_desktop_only: bool,
@@ -1554,6 +1556,7 @@ impl Default for DockSettings {
             group_window_tabs: true,
             group_tab_style: GroupTabStyle::IconAndTitle,
             group_tab_scale: 1.0,
+            collapsed_app_groups: Vec::new(),
             dock_custom_width_dips: None,
             reveal_dock_on_win_key: true,
             current_desktop_only: false,

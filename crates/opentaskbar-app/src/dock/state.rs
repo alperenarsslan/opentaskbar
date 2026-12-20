@@ -794,6 +794,21 @@ pub(crate) struct MosaicCellVisual {
     pub(crate) bound_surface_gen: u64,
 }
 
+/// Icon of one window tab: a transform group above the strip surface, so it
+/// grows under the pointer without repainting the tab.
+pub(crate) struct StripIconVisual {
+    /// Window of the tab.
+    pub(crate) hwnd: usize,
+    pub(crate) icon: VisualNode,
+    pub(crate) glyph: VisualNode,
+    pub(crate) backdrop: VisualNode,
+    /// Icon key and surface generation; `None` until a surface is bound.
+    pub(crate) bound: Option<(String, u64)>,
+    pub(crate) surface_px: f32,
+    pub(crate) scale: f32,
+    pub(crate) scale_velocity: f32,
+}
+
 pub struct SlotVisuals {
     pub bg: Option<VisualNode>,
     pub(crate) active_tile: Option<VisualNode>,
@@ -819,6 +834,8 @@ pub struct SlotVisuals {
     pub(crate) group_overflow_badge_count: usize,
     pub(crate) strip: Option<VisualNode>,
     pub(crate) bound_strip: Option<dcomp::StripPaint>,
+    /// Children of `strip`, one per window tab.
+    pub(crate) strip_icons: Vec<StripIconVisual>,
     /// App overlay icon bound to `badge`: `(OverlayIcon::id, surface px)`.
     pub(crate) badge_overlay: Option<(u64, u32)>,
     pub(crate) bound_source: String,

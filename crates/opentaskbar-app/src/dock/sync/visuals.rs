@@ -72,6 +72,14 @@ impl DockState {
                 };
                 slot.indicator_active_vel = 0.0;
             }
+            for icon in self
+                .slot_visuals
+                .iter_mut()
+                .flat_map(|sv| &mut sv.strip_icons)
+            {
+                icon.scale = 1.0;
+                icon.scale_velocity = 0.0;
+            }
             let mut awake_snapped = Vec::new();
             for (idx, widget) in self.widget_visuals.iter_mut().enumerate() {
                 widget.slide_x = 0.0;
@@ -371,6 +379,8 @@ impl DockState {
                 }
             }
         }
+
+        moving |= self.step_strip_icons(dt, (icon_stiffness, icon_damping));
 
         // System shell buttons (Start / Search / Task View) deliberately opt out of app-icon
         // fisheye magnification. Instead, direct hover/press drives a crisp in-place spring

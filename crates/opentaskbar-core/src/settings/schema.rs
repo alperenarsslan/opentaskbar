@@ -1411,6 +1411,10 @@ pub fn parse_settings_json(raw: &[u8]) -> io::Result<DockSettings> {
     settings.group_tab_scale = settings
         .group_tab_scale
         .clamp(dock_metrics::MIN_ICON_SCALE, dock_metrics::MAX_ICON_SCALE);
+    let groups = &settings.app_groups;
+    settings
+        .collapsed_app_groups
+        .retain(|id| groups.iter().any(|group| group.id == *id));
     settings.dynamic_island_opacity = settings.dynamic_island_opacity.clamp(0.1, 1.0);
     settings.glass_blur_sigma = settings.glass_blur_sigma.clamp(0.0, 36.0);
     settings.glass_saturation = settings.glass_saturation.clamp(0.8, 2.0);

@@ -1743,7 +1743,7 @@ impl DockState {
         self.placed_content_cells_into(cells, &sm, top, height, now, true);
         for cell in cells {
             match cell.item {
-                // A tab strip is text: it keeps its size under the pointer.
+                // The tabs of a strip grow on their own (see `step_strip_icons`).
                 layout::ContentItem::App(i) if self.slots[i].strip.is_some() => {}
                 layout::ContentItem::App(i) => {
                     apps[i] = self.target_scale_with(cell.center(), &budget);
@@ -2141,9 +2141,9 @@ impl DockState {
         })
     }
 
-    /// Cross-axis span of the app icon artwork for `slot`, in client DIPs.
+    /// Cross-axis span of the app icon artwork for slot `index`, in client DIPs.
     /// Pointer hit testing and the accessible bridge share this one band.
-    pub(crate) fn app_icon_hit_band(&self, slot: &DockSlot, pill: DipRect) -> (f32, f32) {
+    pub(crate) fn app_icon_hit_band(&self, index: usize, pill: DipRect) -> (f32, f32) {
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let (cross_start, cross_end) = axis.cross_span(pill);
         let pill_cross_center = (cross_start + cross_end) * 0.5;
@@ -2156,15 +2156,16 @@ impl DockState {
         } else {
             icon_size
         };
-        let dim = artwork_size * slot.scale;
-        let lift = self.slot_lift(slot.scale, pill_top, pill_h);
+        let scale = self.drawn_icon_scale(index);
+        let dim = artwork_size * scale;
+        let lift = self.slot_lift(scale, pill_top, pill_h);
         if axis == layout::DockAxis::Vertical {
             let center =
                 pill_cross_center + bounce_direction(effective_edge(&self.settings)) * lift;
             (center - dim * 0.5, center + dim * 0.5)
         } else {
             (
-                icon_base_bottom - lift - (icon_size * slot.scale + dim) * 0.5,
+                icon_base_bottom - lift - (icon_size * scale + dim) * 0.5,
                 icon_base_bottom,
             )
         }
@@ -2260,7 +2261,7 @@ impl DockState {
             }
             let dim = artwork_size * slot.scale;
             let main_center = cell.center() + slot.slide_x;
-            let (band_start, band_end) = self.app_icon_hit_band(slot, pill);
+            let (band_start, band_end) = self.app_icon_hit_band(idx, pill);
             let cross_hit = if axis == layout::DockAxis::Vertical {
                 cross >= band_start && cross <= band_end
             } else {
@@ -2326,13 +2327,14 @@ impl DockState {
             if slot.is_exiting() {
                 return false;
             }
-            let dim = artwork * slot.scale;
+            let scale = self.drawn_icon_scale(idx);
+            let dim = artwork * scale;
             let half_main = slot
                 .strip
                 .as_ref()
                 .map_or(dim, |strip| strip.width().max(dim))
                 * 0.5;
-            let lift = self.slot_lift(slot.scale, pill_top, pill_h);
+            let lift = self.slot_lift(scale, pill_top, pill_h);
             let main_center = centers[idx] + slot.slide_x;
             let cross_hit = if axis == layout::DockAxis::Vertical {
                 (cross - (cross_center + bounce_direction(effective_edge(&self.settings)) * lift))
@@ -2340,7 +2342,7 @@ impl DockState {
                     <= dim * 0.5
             } else {
                 let icon_bottom = bottom - lift;
-                let top = icon_bottom - (icon_size * slot.scale + dim) * 0.5;
+                let top = icon_bottom - (icon_size * scale + dim) * 0.5;
                 my >= top && my <= icon_bottom
             };
             (main - main_center).abs() <= half_main && cross_hit

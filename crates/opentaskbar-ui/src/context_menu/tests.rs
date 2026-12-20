@@ -573,10 +573,10 @@ fn native_commands_keep_their_original_ids_and_internal_separators() {
 fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     use super::{
         APP_MENU_ADMIN, APP_MENU_CLOSE, APP_MENU_CREATE_GROUP, APP_MENU_EDIT_GROUP,
-        APP_MENU_MINIMIZE, APP_MENU_NEW_WINDOW, APP_MENU_RENAME_GROUP, APP_MENU_RESTORE,
-        APP_MENU_TERMINATE, APP_MENU_TOGGLE_PIN, APP_MENU_UNGROUP, APP_NATIVE_MENU_ID_BASE,
-        JUMPLIST_ID_BASE, build_app_context_menu_sections, group_member_menu_entries,
-        remap_app_native_entries,
+        APP_MENU_MINIMIZE, APP_MENU_NEW_WINDOW, APP_MENU_OPEN_GROUP, APP_MENU_RENAME_GROUP,
+        APP_MENU_RESTORE, APP_MENU_TERMINATE, APP_MENU_TOGGLE_PIN, APP_MENU_UNGROUP,
+        APP_NATIVE_MENU_ID_BASE, JUMPLIST_ID_BASE, build_app_context_menu_sections,
+        group_member_menu_entries, remap_app_native_entries,
     };
     use std::collections::HashMap;
 
@@ -656,6 +656,7 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             _ => None,
         })
         .collect();
+    assert_eq!(group_ids.first(), Some(&APP_MENU_OPEN_GROUP));
     assert!(group_ids.contains(&APP_MENU_EDIT_GROUP));
     assert!(group_ids.contains(&APP_MENU_RENAME_GROUP));
     assert!(group_ids.contains(&APP_MENU_UNGROUP));

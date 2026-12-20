@@ -91,6 +91,7 @@ const APP_MENU_MINIMIZE: u32 = 2009;
 const APP_MENU_RESTORE: u32 = 2010;
 const APP_MENU_EDIT_GROUP: u32 = 2011;
 const APP_MENU_UNGROUP: u32 = 2012;
+const APP_MENU_OPEN_GROUP: u32 = 2013;
 const APP_MENU_ADD_GROUP_BASE: u32 = 2600;
 const APP_MENU_ADD_GROUP_MAX: u32 = 5999;
 const JUMPLIST_ID_BASE: u32 = 2300;
@@ -468,6 +469,8 @@ pub enum AppContextAction {
     CreateGroup,
     /// Adds the clicked app to an existing group selected in its context menu.
     AddToGroup(usize),
+    /// Opens the popup with every app of the clicked group tile.
+    OpenGroup,
     /// Opens the app-group editor in edit mode for the clicked group tile.
     EditGroup,
     RenameGroup,
@@ -1188,6 +1191,7 @@ pub(crate) fn build_app_context_menu_sections(
             MenuIcon::Layers,
             loc::t("AppGroups"),
             vec![
+                MenuEntry::item(APP_MENU_OPEN_GROUP, MenuIcon::Layers, loc::t("Open")),
                 MenuEntry::item(
                     APP_MENU_EDIT_GROUP,
                     MenuIcon::Settings,
@@ -1480,6 +1484,7 @@ pub fn show_app_context_menu(
         id if map_add_group_action(id).is_some() => {
             map_add_group_action(id).unwrap_or(AppContextAction::None)
         }
+        APP_MENU_OPEN_GROUP => AppContextAction::OpenGroup,
         APP_MENU_EDIT_GROUP => AppContextAction::EditGroup,
         APP_MENU_RENAME_GROUP => AppContextAction::RenameGroup,
         APP_MENU_UNGROUP => AppContextAction::Ungroup,

@@ -1967,7 +1967,9 @@ pub fn collapse_app_groups(
             && !layout::is_vertical(effective_edge(settings)))
         .then(|| group_tabs::GroupStrip {
             tabs: group_tabs::group_tabs(member_windows.into_iter(), running),
-            ..Default::default()
+            collapsed: settings.collapsed_app_groups.contains(&group.id),
+            // The shown width decides whether a small change keeps it.
+            ..old.and_then(|o| o.strip.clone()).unwrap_or_default()
         });
         let running = !combined_windows.is_empty();
         let alert_badge = old
@@ -2954,7 +2956,7 @@ impl DockState {
                         Cow::Borrowed(slot.label.as_str())
                     };
                     // Same artwork band the pointer must hit.
-                    let (band_start, band_end) = self.app_icon_hit_band(slot, pill);
+                    let (band_start, band_end) = self.app_icon_hit_band(index, pill);
                     let rect = axis.rect(start, band_start, end, band_end);
                     pool.want(
                         hwnd,

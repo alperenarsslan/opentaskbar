@@ -2157,6 +2157,11 @@ impl DockState {
                         }
                     }
                 }
+                AppContextAction::OpenGroup => {
+                    if let Some(gidx) = slot.group_index {
+                        self.open_group_flyout(gidx, &slot.launch_path);
+                    }
+                }
                 AppContextAction::EditGroup => {
                     if let Some(gidx) = slot.group_index
                         && let Some(group) = self.settings.app_groups.get(gidx)

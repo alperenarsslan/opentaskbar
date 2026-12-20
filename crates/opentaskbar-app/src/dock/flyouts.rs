@@ -632,7 +632,7 @@ impl DockState {
                 }
             } else if self.slots[idx].strip.is_some() {
                 self.slot_visuals[idx].hide_icon();
-                self.draw_group_strip(idx, slot_center + slide_x, pill_top);
+                self.draw_group_strip(idx, slot_center + slide_x, (pill_top, pill_h));
             } else {
                 if let Some(strip) = &self.slot_visuals[idx].strip {
                     strip.hide();
@@ -1870,8 +1870,9 @@ impl DockState {
             && let Some(slot) = self.slots.get(idx)
             && preview_showing_for.as_deref() != Some(slot.key.as_str())
         {
-            let lift = self.slot_lift(slot.scale, pill_top, pill_h);
-            let icon_top = icon_base_bottom - lift - icon_size * slot.scale;
+            let scale = self.drawn_icon_scale(idx);
+            let lift = self.slot_lift(scale, pill_top, pill_h);
+            let icon_top = icon_base_bottom - lift - icon_size * scale;
             let top_edge = icon_top.min(pill_top);
             let center_x = app_centers.get(idx).copied().unwrap_or(sm.apps_start_x) + slot.slide_x;
             let (text, center_x) = match (&slot.strip, self.hovered_strip_part()) {
