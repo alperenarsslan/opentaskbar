@@ -1440,6 +1440,8 @@ pub struct DockState {
     /// never decides a middle click.
     pub(crate) pressed_middle: Option<MiddlePressTarget>,
     pub(crate) tracking_mouse: bool,
+    /// When the pointer last left the dock; auto-hide waits `AutoHideDelayMs` from here.
+    pub(crate) pointer_left_at: Option<Instant>,
     /// Pure touch gesture state machine fed by this dock's `WM_TOUCH` contacts.
     /// One instance per dock; the UI thread owns it, so no locking.
     pub(crate) touch: crate::touch::TouchRecognizer,
@@ -2069,6 +2071,7 @@ impl DockState {
             scroll_pan: None,
             pressed_middle: None,
             tracking_mouse: false,
+            pointer_left_at: None,
             touch: crate::touch::TouchRecognizer::default(),
             pointer_over_content: false,
             input_band: None,

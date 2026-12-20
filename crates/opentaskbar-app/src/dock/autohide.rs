@@ -94,6 +94,15 @@ pub(crate) fn resolve_auto_hide_should_hide(
     )
 }
 
+/// Whether a shown dock still waits out the auto-hide delay after the pointer left it.
+/// Fullscreen apps and the Start fallback hide it regardless.
+#[must_use]
+pub(crate) fn leave_delay_holds(left_at: Option<Instant>, now: Instant, delay_ms: u32) -> bool {
+    left_at.is_some_and(|left| {
+        now.saturating_duration_since(left) < Duration::from_millis(u64::from(delay_ms))
+    })
+}
+
 /// Checks whether a maximized window (`IsZoomed`) belongs to the dock's monitor.
 /// Prevents a maximized window on Monitor 1 from falsely triggering Smart overlap
 /// on Monitor 2. When `monitor_handle == 0` (synthetic single-monitor fallback),
@@ -757,6 +766,12 @@ impl DockState {
             self.refresh_fullscreen_state(now);
         }
         let pointer_busy = self.tracking_mouse
+            || (!self.target_hidden
+                && leave_delay_holds(
+                    self.pointer_left_at,
+                    now,
+                    self.settings.auto_hide_delay_ms(),
+                ))
             || self.any_drag_active()
             || self.genie.is_some()
             || self
@@ -1407,6 +1422,17 @@ unsafe extern "system" fn fullscreen_window_moved(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shown_dock_waits_out_the_delay_after_the_pointer_leaves() {
+        let left = Instant::now();
+        let at = |ms| left + Duration::from_millis(ms);
+        assert!(!leave_delay_holds(None, at(0), 3000));
+        assert!(leave_delay_holds(Some(left), at(0), 3000));
+        assert!(leave_delay_holds(Some(left), at(2999), 3000));
+        assert!(!leave_delay_holds(Some(left), at(3000), 3000));
+        assert!(!leave_delay_holds(Some(left), at(0), 0));
+    }
 
     #[test]
     fn a_window_covers_its_monitor_only_when_it_spans_all_of_it() {
