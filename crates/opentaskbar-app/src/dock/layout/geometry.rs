@@ -40,8 +40,6 @@ pub const ISLAND_ANIM_MS: u64 = 180;
 pub use opentaskbar_design::SMALL_DOCK_SHELF_DIPS;
 /// Magnification never exceeds 2x (the presets stop at `HOVER_SCALE`).
 pub const MAX_FISHEYE_SCALE: f32 = 2.0;
-/// `DockMetrics.AutoHideDelayMs`: delayed hide after the pointer leaves the dock.
-pub const AUTOHIDE_DELAY_MS: u64 = 400;
 /// `DockScrollViewer`: one wheel notch advances two cells.
 pub const SCROLL_STEP_CELLS: f32 = 2.0;
 /// An overflow smaller than half a DIP is just scroll-settling noise.

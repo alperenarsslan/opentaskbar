@@ -572,6 +572,7 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "HudNetworkEnabled" => "SettingDescHudNetwork",
         "HudBluetoothEnabled" => "SettingDescHudBluetooth",
         "HudDurationMs" => "SettingDescHudDurationMs",
+        "AutoHideDelayMs" => "SettingDescAutoHideDelayMs",
         "IslandNotificationsDuration" => "SettingDescIslandNotificationsDuration",
         "IslandNotificationsRespectFocus" => "SettingDescIslandNotificationsRespectFocus",
         "LauncherHotkey" => "LauncherHotkeyDescription",

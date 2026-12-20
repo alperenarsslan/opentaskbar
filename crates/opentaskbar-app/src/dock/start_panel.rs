@@ -1,5 +1,10 @@
 //! The dock's own Start menu: search, dock pins, installed apps and power actions.
 
+use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::io::Write;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use opentaskbar_core::i18n as loc;
@@ -27,11 +32,17 @@ const FIRST_PIN_ID: u32 = 100;
 const FIRST_APP_ID: u32 = 10_000;
 /// Icons arrive in groups, so the first ones show while the rest still load.
 const ICON_BATCH: usize = 32;
+/// How many apps keep a launch count; the least launched one makes room for a new one.
+const MAX_COUNTED_APPS: usize = 64;
+const LAUNCHES_FILE_NAME: &str = "start-menu-launches.txt";
 
 #[derive(Clone)]
 struct StartApp {
     name: String,
     folded_name: String,
+    /// Folded file name of the app's executable without extension (`code`, `msedge`), or
+    /// empty when the app has none, as packaged apps do.
+    folded_exe: String,
     launch_spec: String,
     icon_source: String,
     icon: Option<FlyoutIcon>,
@@ -57,6 +68,101 @@ static CATALOG: Mutex<Catalog> = Mutex::new(Catalog {
 
 fn catalog() -> MutexGuard<'static, Catalog> {
     CATALOG.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How often each launch spec was started from this menu. `None` until first read.
+static LAUNCHES: Mutex<Option<LaunchCounts>> = Mutex::new(None);
+
+type LaunchCounts = HashMap<String, u32>;
+
+fn launches_path() -> std::path::PathBuf {
+    opentaskbar_core::paths::journal_path(LAUNCHES_FILE_NAME)
+}
+
+/// The launch counts, read from disk on first use. A missing file means nothing was counted.
+fn launch_counts() -> LaunchCounts {
+    let mut launches = LAUNCHES.lock().unwrap_or_else(PoisonError::into_inner);
+    launches
+        .get_or_insert_with(|| match std::fs::read_to_string(launches_path()) {
+            Ok(text) => parse_launch_counts(&text),
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    opentaskbar_core::log::error(format!(
+                        "Could not read the Start menu launch counts: {error}"
+                    ));
+                }
+                LaunchCounts::new()
+            }
+        })
+        .clone()
+}
+
+/// Counts one launch from the menu and stores the counts.
+fn record_launch(spec: &str) {
+    let mut counts = launch_counts();
+    count_launch(&mut counts, spec);
+    let text = format_launch_counts(&counts);
+    *LAUNCHES.lock().unwrap_or_else(PoisonError::into_inner) = Some(counts);
+    if let Err(error) = write_atomically(&launches_path(), &text) {
+        opentaskbar_core::log::error(format!(
+            "Could not save the Start menu launch counts: {error}"
+        ));
+    }
+}
+
+fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = std::path::PathBuf::from(tmp);
+    let written = std::fs::File::create(&tmp).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    opentaskbar_core::settings::replace_file_with_retry(&tmp, path)
+}
+
+/// One `count<TAB>launch spec` line per app; unreadable lines are skipped.
+fn parse_launch_counts(text: &str) -> LaunchCounts {
+    text.lines()
+        .filter_map(|line| {
+            let (count, spec) = line.split_once('\t')?;
+            let count = count.parse::<u32>().ok().filter(|&count| count > 0)?;
+            (!spec.is_empty()).then(|| (spec.to_owned(), count))
+        })
+        .take(MAX_COUNTED_APPS)
+        .collect()
+}
+
+fn format_launch_counts(counts: &LaunchCounts) -> String {
+    let mut entries: Vec<(&String, &u32)> = counts.iter().collect();
+    entries.sort_by_key(|&(spec, &count)| (Reverse(count), spec));
+    let mut text = String::new();
+    for (spec, count) in entries {
+        // Writing to a `String` cannot fail.
+        let _ = writeln!(text, "{count}\t{spec}");
+    }
+    text
+}
+
+/// Adds one launch of `spec`. A new app replaces the least launched one when the list is full.
+fn count_launch(counts: &mut LaunchCounts, spec: &str) {
+    if let Some(count) = counts.get_mut(spec) {
+        *count = count.saturating_add(1);
+        return;
+    }
+    if counts.len() >= MAX_COUNTED_APPS
+        && let Some(least) = counts
+            .iter()
+            .min_by_key(|&(spec, &count)| (count, Reverse(spec)))
+            .map(|(spec, _)| spec.clone())
+    {
+        counts.remove(&least);
+    }
+    counts.insert(spec.to_owned(), 1);
 }
 
 fn refresh_catalog(update: LiveUpdateHandle) {
@@ -89,6 +195,13 @@ fn load_apps(known: &[StartApp]) {
                 .find(|known| known.icon_source == app.icon_source)
                 .and_then(|known| known.icon.clone()),
             folded_name: fold_search_text(&app.name),
+            folded_exe: app
+                .identity
+                .exe_path
+                .as_deref()
+                .and_then(|path| std::path::Path::new(path).file_stem())
+                .map(|stem| fold_search_text(&stem.to_string_lossy()))
+                .unwrap_or_default(),
             name: app.name,
             launch_spec: app.launch_spec,
             icon_source: app.icon_source,
@@ -127,32 +240,75 @@ fn publish(apps: &[StartApp]) {
     }
 }
 
-/// Indexes of the apps whose name contains every word of `query`, best match first.
-fn matching_apps(apps: &[StartApp], query: &str) -> Vec<usize> {
+/// Indexes of the apps that match `query`, most launched first, then best match. A name
+/// matches when it holds
+/// every word of `query`, or when the letters of `query` begin its words in order
+/// (`vs code` and `vsc` find "Visual Studio Code"). An app also matches by the start of its
+/// executable's name (`msedge`).
+fn matching_apps(apps: &[StartApp], query: &str, launches: &LaunchCounts) -> Vec<usize> {
     let query = fold_search_text(query.trim());
     let words: Vec<&str> = query.split_whitespace().collect();
-    let mut matches: Vec<(u8, usize)> = apps
+    let compact: String = query.chars().filter(|ch| ch.is_alphanumeric()).collect();
+    if compact.is_empty() {
+        return Vec::new();
+    }
+    let mut matches: Vec<(Reverse<u32>, u8, usize)> = apps
         .iter()
         .enumerate()
-        .filter(|(_, app)| words.iter().all(|word| app.folded_name.contains(word)))
-        .map(|(index, app)| {
+        .filter_map(|(index, app)| {
             let name = &app.folded_name;
+            let name_words: Vec<&str> = name
+                .split(|ch: char| !ch.is_alphanumeric())
+                .filter(|part| !part.is_empty())
+                .collect();
             let rank = if name.starts_with(&query) {
                 0
-            } else if name
-                .split(|ch: char| !ch.is_alphanumeric())
-                .any(|part| words.first().is_some_and(|word| part.starts_with(word)))
-            {
-                1
+            } else if words.iter().all(|word| name.contains(word)) {
+                if name_words
+                    .iter()
+                    .any(|part| words.first().is_some_and(|word| part.starts_with(word)))
+                {
+                    1
+                } else {
+                    2
+                }
+            } else if word_starts_match(&name_words, &compact) {
+                3
+            } else if app.folded_exe.starts_with(&compact) {
+                4
             } else {
-                2
+                return None;
             };
-            (rank, index)
+            let launched = launches.get(&app.launch_spec).copied().unwrap_or(0);
+            Some((Reverse(launched), rank, index))
         })
         .collect();
-    // Stable: equal ranks keep the alphabetical order of the list.
-    matches.sort_by_key(|(rank, _)| *rank);
-    matches.into_iter().map(|(_, index)| index).collect()
+    // Stable: equal keys keep the alphabetical order of the list.
+    matches.sort_by_key(|&(launched, rank, _)| (launched, rank));
+    matches.into_iter().map(|(_, _, index)| index).collect()
+}
+
+/// Whether `query` splits into pieces that each begin one of `words`, in order. A word may
+/// be passed over, so `vsc` matches "visual studio code" and `code` matches it too.
+fn word_starts_match(words: &[&str], query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let Some((word, rest)) = words.split_first() else {
+        return false;
+    };
+    let shared: Vec<usize> = word
+        .chars()
+        .zip(query.char_indices())
+        .take_while(|(letter, (_, typed))| letter == typed)
+        .map(|(_, (offset, typed))| offset + typed.len_utf8())
+        .collect();
+    // Longest piece first: whole words are the likelier intent.
+    shared
+        .iter()
+        .rev()
+        .any(|&end| word_starts_match(rest, &query[end..]))
+        || word_starts_match(rest, query)
 }
 
 struct Pin {
@@ -167,6 +323,7 @@ struct PanelView {
     /// The list the row ids refer to; a background refresh replaces it with the next spec.
     apps: Option<Apps>,
     query: String,
+    launches: LaunchCounts,
     power_open: bool,
 }
 
@@ -188,9 +345,7 @@ impl PanelView {
                 text,
             } => {
                 let apps = self.apps.as_deref().map_or(&[][..], Vec::as_slice);
-                if let Some(&best) = matching_apps(apps, &text).first()
-                    && !text.trim().is_empty()
-                {
+                if let Some(&best) = matching_apps(apps, &text, &self.launches).first() {
                     return Err(Choice::Launch(apps[best].launch_spec.clone()));
                 }
                 return Ok(LiveOutcome::Unchanged);
@@ -260,7 +415,7 @@ impl PanelView {
             None => blocks.push(FlyoutBlock::Note(loc::t("AppGroupEditorLoading"))),
             Some(apps) => {
                 let shown = if searching {
-                    matching_apps(apps, &self.query)
+                    matching_apps(apps, &self.query, &self.launches)
                 } else {
                     (0..apps.len()).collect()
                 };
@@ -347,6 +502,7 @@ impl DockState {
                 .collect(),
             apps: catalog().apps.clone(),
             query: String::new(),
+            launches: launch_counts(),
             power_open: false,
         };
         let (anchor_x, anchor_y) = self
@@ -383,7 +539,10 @@ impl DockState {
         self.hover_flyout_open = false;
         self.start_panel_open = false;
         match choice {
-            Some(Choice::Launch(spec)) => self.launch_app_on_dock(spec, None, false),
+            Some(Choice::Launch(spec)) => {
+                record_launch(&spec);
+                self.launch_app_on_dock(spec, None, false);
+            }
             Some(Choice::Power(action)) => self.execute_context_action(action),
             None => {}
         }
@@ -409,6 +568,7 @@ mod tests {
         StartApp {
             name: name.to_owned(),
             folded_name: fold_search_text(name),
+            folded_exe: String::new(),
             launch_spec: format!("run:{name}"),
             icon_source: String::new(),
             icon: None,
@@ -427,6 +587,7 @@ mod tests {
                 .collect(),
             apps: Some(Arc::new(apps.iter().map(|name| app(name)).collect())),
             query: String::new(),
+            launches: LaunchCounts::new(),
             power_open: false,
         }
     }
@@ -465,10 +626,80 @@ mod tests {
     #[test]
     fn search_folds_letters_and_puts_the_closest_name_first() {
         let apps: Vec<StartApp> = APPS.iter().map(|name| app(name)).collect();
-        assert_eq!(matching_apps(&apps, "reader"), [3, 0]);
-        assert_eq!(matching_apps(&apps, "GOREV yon"), [1]);
-        assert_eq!(matching_apps(&apps, "edge"), [2]);
-        assert_eq!(matching_apps(&apps, "steam"), [0_usize; 0]);
+        assert_eq!(matching_apps(&apps, "reader", &LaunchCounts::new()), [3, 0]);
+        assert_eq!(matching_apps(&apps, "GOREV yon", &LaunchCounts::new()), [1]);
+        assert_eq!(matching_apps(&apps, "edge", &LaunchCounts::new()), [2]);
+        assert_eq!(
+            matching_apps(&apps, "steam", &LaunchCounts::new()),
+            [0_usize; 0]
+        );
+    }
+
+    #[test]
+    fn search_finds_apps_by_the_starts_of_their_words_and_their_executable() {
+        let mut apps: Vec<StartApp> = ["Microsoft Edge", "Visual Studio", "Visual Studio Code"]
+            .iter()
+            .map(|name| app(name))
+            .collect();
+        apps[0].folded_exe = "msedge".to_owned();
+        apps[1].folded_exe = "devenv".to_owned();
+        apps[2].folded_exe = "code".to_owned();
+        for query in ["vs code", "VSC", "vscode", "visual s code"] {
+            assert_eq!(
+                matching_apps(&apps, query, &LaunchCounts::new()),
+                [2],
+                "{query}"
+            );
+        }
+        assert_eq!(matching_apps(&apps, "vs", &LaunchCounts::new()), [1, 2]);
+        // A name that holds the typed words outranks a match by word starts or executable.
+        assert_eq!(matching_apps(&apps, "code", &LaunchCounts::new()), [2]);
+        assert_eq!(matching_apps(&apps, "s", &LaunchCounts::new()), [1, 2, 0]);
+        assert_eq!(matching_apps(&apps, "msedge", &LaunchCounts::new()), [0]);
+        assert_eq!(matching_apps(&apps, "deven", &LaunchCounts::new()), [1]);
+        assert_eq!(
+            matching_apps(&apps, "gy", &LaunchCounts::new()),
+            [0_usize; 0]
+        );
+        assert_eq!(
+            matching_apps(&apps, "csv", &LaunchCounts::new()),
+            [0_usize; 0]
+        );
+        assert_eq!(
+            matching_apps(&apps, " - ", &LaunchCounts::new()),
+            [0_usize; 0]
+        );
+    }
+
+    #[test]
+    fn the_most_launched_match_comes_first_and_counts_survive_a_restart() {
+        let apps: Vec<StartApp> = APPS.iter().map(|name| app(name)).collect();
+        let mut counts = LaunchCounts::new();
+        count_launch(&mut counts, "run:Adobe Reader");
+        count_launch(&mut counts, "run:Adobe Reader");
+        count_launch(&mut counts, "run:Microsoft Edge");
+        assert_eq!(matching_apps(&apps, "reader", &counts), [0, 3]);
+        assert_eq!(matching_apps(&apps, "e", &counts), [0, 2, 1, 3]);
+        let restored = parse_launch_counts(&format_launch_counts(&counts));
+        assert_eq!(restored, counts);
+        assert_eq!(
+            parse_launch_counts("2\trun:A\nbroken\n0\trun:B\nx\trun:C\n3\t\n"),
+            LaunchCounts::from([("run:A".to_owned(), 2)])
+        );
+    }
+
+    #[test]
+    fn a_full_launch_list_drops_its_least_launched_app() {
+        let mut counts: LaunchCounts = (0..MAX_COUNTED_APPS)
+            .map(|index| (format!("run:{index}"), 2))
+            .collect();
+        counts.insert("run:0".to_owned(), 1);
+        count_launch(&mut counts, "run:new");
+        assert_eq!(counts.len(), MAX_COUNTED_APPS);
+        assert!(!counts.contains_key("run:0"));
+        assert_eq!(counts.get("run:new"), Some(&1));
+        count_launch(&mut counts, "run:new");
+        assert_eq!(counts.get("run:new"), Some(&2));
     }
 
     #[test]

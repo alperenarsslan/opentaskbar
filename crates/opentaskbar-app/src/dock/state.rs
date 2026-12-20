@@ -1325,6 +1325,8 @@ pub struct DockState {
     pub(crate) ai_reset_alerts: Vec<&'static str>,
     pub(crate) pressed_scroll: Option<bool>,
     pub(crate) drag: Option<DragState>,
+    /// An app being dragged out of its group by a window tab.
+    pub(crate) member_drag: Option<group_tabs::MemberDrag>,
     pub(super) edit: edit_mode::EditMode,
     pub(super) edit_root: VisualNode,
     pub(super) edit_under: VisualNode,
@@ -2000,6 +2002,7 @@ impl DockState {
             ai_reset_alerts: Vec::new(),
             pressed_scroll: None,
             drag: None,
+            member_drag: None,
             edit: edit_mode::EditMode::default(),
             edit_root,
             edit_under,

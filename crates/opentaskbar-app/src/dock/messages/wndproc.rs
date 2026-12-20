@@ -713,7 +713,7 @@ unsafe extern "system" fn dock_wnd_proc(
             state.tray_double_press = false;
             LEFT_PRESS_OWNER.set(hwnd as usize);
             state.handle_lbutton_down(mx, my);
-            if state.drag.is_some() || state.widget_drag.is_some() {
+            if state.drag.is_some() || state.widget_drag.is_some() || state.member_drag.is_some() {
                 drag_input::arm(hwnd as usize);
             }
             // The dock can take focus while WS_EX_NOACTIVATE suppresses the
@@ -1411,7 +1411,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_TIMER if wparam == TIMER_HIDE_DELAY => {
-            // Pointer stayed outside for the full `AutoHideDelayMs` window.
+            // Pointer stayed outside for the full `AutoHideDelayMs` setting.
             unsafe { KillTimer(hwnd, TIMER_HIDE_DELAY) };
             if state.is_suspended() {
                 return 0;

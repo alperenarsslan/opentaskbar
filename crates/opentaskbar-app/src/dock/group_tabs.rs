@@ -65,6 +65,50 @@ impl StripRows {
     }
 }
 
+/// Lift of a group strip while it is dragged (DIPs).
+const STRIP_DRAG_LIFT: f32 = 6.0;
+
+/// An app pulled out of its group by one of its window tabs.
+#[derive(Clone, Debug)]
+pub(crate) struct MemberDrag {
+    group_id: String,
+    /// The app's entry in the group's settings.
+    member_spec: String,
+    icon: GroupMemberIcon,
+    start: (f32, f32),
+    active: bool,
+    /// Group slot the app joins when dropped now.
+    target: Option<usize>,
+}
+
+/// What dropping a dragged group member does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MemberDrop {
+    /// Back on its own group: nothing changes.
+    Stay,
+    /// Into another group.
+    MoveTo(String),
+    /// Anywhere else: it leaves the group and stays pinned on the dock.
+    Ungroup,
+}
+
+/// Decides a drop from the group id of the slot under the pointer (`None`
+/// when that slot is no group) and whether the pointer is on the source slot.
+pub(crate) fn member_drop(
+    source_group: &str,
+    target_group: Option<&str>,
+    on_source: bool,
+) -> MemberDrop {
+    match target_group {
+        Some(target) if !target.eq_ignore_ascii_case(source_group) => {
+            MemberDrop::MoveTo(target.to_owned())
+        }
+        Some(_) => MemberDrop::Stay,
+        None if on_source => MemberDrop::Stay,
+        None => MemberDrop::Ungroup,
+    }
+}
+
 /// One open window of a group.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GroupTab {
@@ -369,6 +413,176 @@ impl DockState {
             .collect()
     }
 
+    /// Arms a drag of the app whose tab is under the press on slot `index`.
+    /// Returns `false` when the press is not on a tab. Strips only exist on
+    /// horizontal docks, so `mx` is the main axis.
+    pub(crate) fn arm_member_drag(&mut self, index: usize, mx: f32, my: f32) -> bool {
+        if self.edit.active() {
+            return false;
+        }
+        let Some(StripPart::Tab(tab)) = self.strip_part_at(index, mx) else {
+            return false;
+        };
+        let slot = &self.slots[index];
+        let Some(member) = slot
+            .strip
+            .as_ref()
+            .and_then(|strip| strip.tabs.get(tab))
+            .map(|tab| tab.member)
+        else {
+            return false;
+        };
+        let Some(member_spec) = self
+            .settings
+            .app_groups
+            .iter()
+            .find(|group| group.id.eq_ignore_ascii_case(&slot.group_id))
+            .and_then(|group| group.executable_paths.get(member))
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(icon) = slot.group_members.get(member).cloned() else {
+            return false;
+        };
+        self.member_drag = Some(MemberDrag {
+            group_id: slot.group_id.clone(),
+            member_spec,
+            icon,
+            start: (mx, my),
+            active: false,
+            target: None,
+        });
+        true
+    }
+
+    /// Group slot other than `group_id`'s at the pointer.
+    fn member_drop_target(&self, group_id: &str, mx: f32, my: f32) -> Option<usize> {
+        self.app_slot_at(mx, my).filter(|&index| {
+            let slot = &self.slots[index];
+            slot.group_index.is_some() && !slot.group_id.eq_ignore_ascii_case(group_id)
+        })
+    }
+
+    /// Follows the pointer with the dragged app. Returns `false` when no
+    /// member drag is armed.
+    pub(crate) fn track_member_drag(&mut self, mx: f32, my: f32) -> bool {
+        let Some(drag) = &self.member_drag else {
+            return false;
+        };
+        let moved = (mx - drag.start.0).hypot(my - drag.start.1);
+        if !drag.active && moved < DRAG_THRESHOLD_PX {
+            return true;
+        }
+        let target = self.member_drop_target(&drag.group_id, mx, my);
+        let became_active = !drag.active;
+        let retargeted = drag.target != target;
+        if let Some(drag) = &mut self.member_drag {
+            drag.active = true;
+            drag.target = target;
+        }
+        if became_active {
+            self.hide_preview_now();
+            self.hover_mouse_x = None;
+            self.hovered_idx = None;
+        }
+        self.show_member_ghost(self.click_screen_point(mx, my));
+        if became_active || retargeted {
+            self.update_visuals();
+        }
+        true
+    }
+
+    fn show_member_ghost(&self, point: POINT) {
+        let Some(drag) = &self.member_drag else {
+            return;
+        };
+        widget_drag_ghost::show_app(point, &self.dcomp, || {
+            let key = group_member_icon_key(&drag.icon)?;
+            let icon = self.icon_surfaces.get(key.as_ref())?.raw.clone()?;
+            let dock_scale =
+                (self.settings.display_dock_scale(self.monitor.settings_id()) as f32).max(0.1);
+            Some(widget_drag_ghost::AppGhostFrame {
+                icon,
+                size_dips: self.size_profile().icon,
+                dpi: self.dpi,
+                raw_dpi: (self.monitor.dpi_scale / dock_scale).max(0.1),
+                grab_offset_dips: (0.0, 0.0),
+                source_hwnd: self.hwnd,
+            })
+        });
+    }
+
+    /// Drops a dragged app. Returns `false` when the press never became a
+    /// drag, so the release still counts as a click on its tab.
+    pub(crate) fn finish_member_drag(&mut self, mx: f32, my: f32) -> bool {
+        let Some(drag) = self.member_drag.take() else {
+            return false;
+        };
+        if !drag.active {
+            return false;
+        }
+        widget_drag_ghost::end();
+        self.pressed_idx = None;
+        let under = self
+            .app_slot_at(mx, my)
+            .and_then(|index| self.slots.get(index));
+        let on_source =
+            under.is_some_and(|slot| slot.group_id.eq_ignore_ascii_case(&drag.group_id));
+        let target_group = under
+            .filter(|slot| slot.group_index.is_some())
+            .map(|slot| slot.group_id.as_str());
+        let changed = match member_drop(&drag.group_id, target_group, on_source) {
+            MemberDrop::Stay => false,
+            MemberDrop::MoveTo(target) => opentaskbar_core::settings::move_member(
+                &mut self.settings,
+                &drag.group_id,
+                &target,
+                &drag.member_spec,
+            ),
+            MemberDrop::Ungroup => opentaskbar_core::settings::remove_member(
+                &mut self.settings,
+                &drag.group_id,
+                &drag.member_spec,
+            ),
+        };
+        if changed {
+            if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+                opentaskbar_core::log::error(format!("Could not save app group change: {error}"));
+                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveAppGroup"));
+            }
+            self.reload_settings_live();
+        }
+        self.update_visuals();
+        true
+    }
+
+    /// Drops an armed or running member drag without changing anything.
+    pub(crate) fn cancel_member_drag(&mut self) {
+        if self.member_drag.take().is_some_and(|drag| drag.active) {
+            widget_drag_ghost::end();
+        }
+    }
+
+    /// Draws a dragged group's strip under the pointer instead of one icon.
+    pub(crate) fn draw_dragged_group_strip(
+        &mut self,
+        index: usize,
+        pose: DragPose,
+        (shelf_top, shelf_height): (f32, f32),
+        window_width: f32,
+    ) {
+        let Some(width) = self.slots[index].strip.as_ref().map(GroupStrip::width) else {
+            return;
+        };
+        let half = width * 0.5;
+        let center = pose
+            .center
+            .clamp(half + 4.0, (window_width - half - 4.0).max(half + 4.0));
+        let lift = STRIP_DRAG_LIFT * pose.lift.clamp(0.0, 1.0);
+        self.draw_group_strip(index, center, (shelf_top - lift, shelf_height));
+    }
+
     /// Folds slot `index`'s tabs into the group name, or unfolds them.
     pub(crate) fn toggle_group_strip(&mut self, index: usize) {
         let reflow = self.reflow_snapshot();
@@ -579,7 +793,11 @@ impl DockState {
             .flatten();
         let receiving = self
             .drag
-            .is_some_and(|drag| drag.active && drag.merge_target == Some(index));
+            .is_some_and(|drag| drag.active && drag.merge_target == Some(index))
+            || self
+                .member_drag
+                .as_ref()
+                .is_some_and(|drag| drag.target == Some(index));
         let slot = &self.slots[index];
         let Some(strip) = &slot.strip else {
             return;
@@ -739,6 +957,22 @@ mod tests {
         }
         assert_eq!(strip.part_at(-10.0), None);
         assert_eq!(strip.part_at(strip.width() + 10.0), None);
+    }
+
+    #[test]
+    fn a_dragged_app_joins_another_group_or_leaves_its_own() {
+        assert_eq!(
+            member_drop("common", Some("work"), false),
+            MemberDrop::MoveTo("work".to_owned())
+        );
+        // Its own group, under any spelling, keeps it.
+        assert_eq!(
+            member_drop("common", Some("COMMON"), true),
+            MemberDrop::Stay
+        );
+        assert_eq!(member_drop("common", None, true), MemberDrop::Stay);
+        // A plain app or empty space takes it out of the group.
+        assert_eq!(member_drop("common", None, false), MemberDrop::Ungroup);
     }
 
     #[test]

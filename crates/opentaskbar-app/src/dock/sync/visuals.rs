@@ -1001,7 +1001,18 @@ impl DockState {
         };
         let external =
             crate::dock::widget_drag_ghost::track_app(self.hwnd, point, &self.dcomp, || {
-                self.app_ghost_frame(drag.idx, drag.grab_offset_x)
+                // Outside the dock a group is one icon, so it sits under the
+                // pointer even when its wide strip was grabbed off center.
+                let grab = if self
+                    .slots
+                    .get(drag.idx)
+                    .is_some_and(|slot| slot.strip.is_some())
+                {
+                    0.0
+                } else {
+                    drag.grab_offset_x
+                };
+                self.app_ghost_frame(drag.idx, grab)
             });
         if external != drag.ghost_external {
             drag.ghost_external = external;

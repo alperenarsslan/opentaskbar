@@ -612,7 +612,7 @@ impl SettingsView {
     }
 
     /// The Alt+Tab switcher rows: the opt-in toggle, style picker, and window scope.
-    fn alt_tab_rows(&self, t: &UiTheme, cx: &mut Context<Self>) -> [AnyElement; 3] {
+    fn alt_tab_rows(&self, t: &UiTheme, cx: &mut Context<Self>) -> [AnyElement; 4] {
         let active = self.settings.alt_tab_style;
         let options: Vec<DropdownOption> = AltTabStyle::ALL
             .into_iter()
@@ -671,6 +671,35 @@ impl SettingsView {
                 ),
                 SettingRowLayout::Inline,
             ),
+            disabled_hint_with_state(
+                SharedString::from("hint-win-tab-switcher"),
+                t,
+                !self.settings.enable_3d_alt_tab,
+                loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Settings3dAltTab")]),
+                |enabled, cx| {
+                    self.setting_row(
+                        Some("SettingsWinTabSwitcher"),
+                        t,
+                        Some("\u{E7C4}"),
+                        loc::t("SettingsWinTabSwitcher"),
+                        Some(loc::t("SettingDescWinTabSwitcher").into()),
+                        self.bool_switch_with_state(
+                            "sw-win-tab-switcher",
+                            t,
+                            enabled,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.win_tab_opens_switcher,
+                                field: |s| &mut s.win_tab_opens_switcher,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    )
+                },
+                self.disabled_hint_state(),
+                cx,
+            )
+            .into_any_element(),
             self.setting_row(
                 Some("SettingsAltTabStyle"),
                 t,
@@ -694,7 +723,8 @@ impl SettingsView {
 
     pub(crate) fn render_animations(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let enabled = self.settings.animations_enabled;
-        let [alt_tab_switch, alt_tab_style, alt_tab_scope] = self.alt_tab_rows(t, cx);
+        let [alt_tab_switch, win_tab_switch, alt_tab_style, alt_tab_scope] =
+            self.alt_tab_rows(t, cx);
         let master = setting_section(
             loc::t("Animations"),
             vec![
@@ -843,6 +873,7 @@ impl SettingsView {
                     SettingRowLayout::Inline,
                 ),
                 alt_tab_switch,
+                win_tab_switch,
                 alt_tab_style,
                 alt_tab_scope,
             ],

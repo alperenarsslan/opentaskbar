@@ -579,6 +579,71 @@ impl SettingsView {
                         autohide_dd,
                         SettingRowLayout::Inline,
                     ),
+                    disabled_hint_with_state(
+                        SharedString::from("hint-auto-hide-delay"),
+                        t,
+                        self.settings.auto_hide == AutoHideMode::Disabled,
+                        loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("AutoHide")]),
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("AutoHideDelayMs"),
+                                t,
+                                Some("\u{E916}"),
+                                loc::t("AutoHideDelayMs"),
+                                None,
+                                self.number_stepper_with_suffix_with_state(
+                                    "auto-hide-delay-ms",
+                                    t,
+                                    enabled,
+                                    self.settings.auto_hide_delay_ms() as i32,
+                                    &loc::t("MillisecondsSuffix"),
+                                    0,
+                                    3000,
+                                    100,
+                                    |s| s.auto_hide_delay_ms() as i32,
+                                    |s, value| {
+                                        s.set_auto_hide_delay_ms(
+                                            value.clamp(0, 3000).unsigned_abs(),
+                                        );
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
+                        self.disabled_hint_state(),
+                        cx,
+                    )
+                    .into_any_element(),
+                    disabled_hint_with_state(
+                        SharedString::from("hint-windows-extend-under-dock"),
+                        t,
+                        self.settings.auto_hide != AutoHideMode::Disabled,
+                        loc::t_fmt("DisabledReasonTurnOffAbove", &[&loc::t("AutoHide")]),
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("DockWindowsExtendUnder"),
+                                t,
+                                Some("\u{E740}"),
+                                loc::t("DockWindowsExtendUnder"),
+                                Some(loc::t("SettingDescWindowsExtendUnderDock").into()),
+                                self.bool_switch_with_state(
+                                    "sw-windows-extend-under-dock",
+                                    t,
+                                    enabled,
+                                    BoolSwitchBinding::Field {
+                                        checked: self.settings.windows_extend_under_dock,
+                                        field: |s| &mut s.windows_extend_under_dock,
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
+                        self.disabled_hint_state(),
+                        cx,
+                    )
+                    .into_any_element(),
                     self.setting_row(
                         Some("PreviewsEnabled"),
                         t,

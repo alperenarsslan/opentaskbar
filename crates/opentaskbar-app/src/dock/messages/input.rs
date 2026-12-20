@@ -226,6 +226,11 @@ impl DockState {
             }
         }
 
+        if self.track_member_drag(mx, my) {
+            self.cancel_widget_hover();
+            return;
+        }
+
         // Item drags only record the pointer here; the next VSync tick applies
         // it once (reorder target, follow spring, visuals), however fast the
         // mouse reports.
@@ -756,7 +761,7 @@ impl DockState {
                 SetTimer(
                     self.hwnd as HWND,
                     TIMER_HIDE_DELAY,
-                    layout::AUTOHIDE_DELAY_MS as u32,
+                    self.settings.auto_hide_delay_ms(),
                     None,
                 );
             }
@@ -948,6 +953,13 @@ impl DockState {
         if let Some(idx) = self.app_slot_at(mx, my) {
             let center = self.live_slot_center_x(idx);
             self.pressed_idx = Some(idx);
+            // A tab drags its own app out of the group; the group name and the
+            // rest of the strip drag the whole group.
+            if self.arm_member_drag(idx, mx, my) {
+                self.ensure_animation();
+                self.update_visuals();
+                return;
+            }
             self.drag = Some(DragState {
                 idx,
                 start_x: main,
@@ -957,13 +969,7 @@ impl DockState {
                     my
                 },
                 current_x: main,
-                // The ghost is one icon, so it starts under the pointer even
-                // when a wide tab strip was grabbed far from its center.
-                grab_offset_x: if self.slots[idx].strip.is_some() {
-                    0.0
-                } else {
-                    main - center
-                },
+                grab_offset_x: main - center,
                 active: false,
                 ghost_external: false,
                 shift_at_press: win32::is_shift_down(),
@@ -1196,6 +1202,10 @@ impl DockState {
             })
             && self.finish_widget_surface_transfer()
         {
+            return;
+        }
+        if self.finish_member_drag(mx, my) {
+            self.release_capture(CAP_LEFT);
             return;
         }
         let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
@@ -2205,6 +2215,10 @@ impl DockState {
     pub(crate) fn clear_pointer_press(&mut self) {
         drag_input::cancel(self.hwnd);
         let mut changed = self.cancel_widget_or_stack_drag();
+        if self.member_drag.is_some() {
+            self.cancel_member_drag();
+            changed = true;
+        }
         if self.resize_drag.take().is_some() {
             changed = true;
         }

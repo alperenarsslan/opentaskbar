@@ -1129,6 +1129,9 @@ pub struct DockSettings {
     pub size: DockSize,
     pub theme: AppTheme,
     pub auto_hide: AutoHideMode,
+    /// With auto-hide off, the dock stays in front of windows without
+    /// reserving screen space, so maximized windows reach the screen edge.
+    pub windows_extend_under_dock: bool,
     pub dock_background: SurfaceBackground,
     pub dock_opacity: f64,
     pub dock_border_thickness: f64,
@@ -1199,6 +1202,10 @@ pub struct DockSettings {
     /// Window monitor scope of the Alt+Tab switcher (default `AllMonitors`).
     #[serde(default)]
     pub alt_tab_window_scope: AltTabWindowScope,
+    /// Win+Tab opens the Alt+Tab switcher instead of Task View, which covers
+    /// the dock. Needs `enable_3d_alt_tab`.
+    #[serde(default)]
+    pub win_tab_opens_switcher: bool,
 
     // ---- WIP settings kept from the pre-integration port ----
     /// BCP 47 UI culture. `AppLanguageConverter` values are normalized on load.
@@ -1531,6 +1538,7 @@ impl Default for DockSettings {
             size: DockSize::Compact,
             theme: AppTheme::System,
             auto_hide: AutoHideMode::Disabled,
+            windows_extend_under_dock: false,
             dock_background: SurfaceBackground::Glass,
             dock_opacity: 0.9,
             dock_border_thickness: 1.0,
@@ -1566,6 +1574,7 @@ impl Default for DockSettings {
             enable_3d_alt_tab: false,
             alt_tab_style: AltTabStyle::CoverFlow,
             alt_tab_window_scope: AltTabWindowScope::AllMonitors,
+            win_tab_opens_switcher: false,
 
             language: default_language(),
             ui_font_family: String::new(),
@@ -1725,6 +1734,13 @@ impl DockSettings {
     #[must_use]
     pub const fn taskbar_replacement_consent_required(&self) -> bool {
         !self.taskbar_replacement_consented
+    }
+
+    /// Whether the dock keeps a strip of the screen for itself, so maximized
+    /// windows stop at it. An auto-hiding dock never does.
+    #[must_use]
+    pub fn reserves_screen_space(&self) -> bool {
+        self.auto_hide == AutoHideMode::Disabled && !self.windows_extend_under_dock
     }
 
     /// Records the answer to the first-run taskbar prompt. Both answers mark the

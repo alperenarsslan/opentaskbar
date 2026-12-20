@@ -176,7 +176,7 @@ pub const SERVICES_POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(crate) const PRIVACY_DOTS_ON_CAPSULE: bool = false;
 /// How long a Clipboard History row reads as copied after a click.
 pub const COPIED_FLASH: Duration = Duration::from_millis(1500);
-/// Auto-hide close delay once the pointer leaves the island (matches dock `AUTOHIDE_DELAY_MS`).
+/// Auto-hide close delay once the pointer leaves the island (the dock's default `AutoHideDelayMs`).
 pub const AUTO_HIDE_CLOSE_MS: u32 = 400;
 /// Collapse delay for an unexpanded hover-reveal in Minimal/Closed idle mode.
 pub const REVEAL_CLOSE_MS: u32 = 600;

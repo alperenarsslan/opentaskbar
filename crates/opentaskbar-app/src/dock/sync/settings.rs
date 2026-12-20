@@ -215,7 +215,8 @@ impl DockState {
         }
         if monitor_topology_changed(&self.settings, &next)
             || ((self.settings.show_on_all_monitors || !self.monitor.is_primary)
-                && (self.settings.auto_hide != next.auto_hide))
+                && (self.settings.reserves_screen_space() != next.reserves_screen_space()
+                    || self.settings.auto_hide != next.auto_hide))
         {
             self.replace_settings(next);
             if !crate::dock::run::shutdown_requested()
@@ -513,7 +514,7 @@ impl DockState {
             }
             return;
         }
-        if self.settings.auto_hide != AutoHideMode::Disabled
+        if !self.settings.reserves_screen_space()
             || (self.appbar_reason == STANDALONE_APPBAR_REASON
                 && crate::taskbar_consent::replacement_enabled())
         {
@@ -562,7 +563,8 @@ impl DockState {
         }
         let desired_total_px = self.effective.reserved_strip_px(&self.settings, self.dpi);
         self.sync_monitor_appbar(desired_total_px);
-        let auto_hide = self.settings.auto_hide != AutoHideMode::Disabled;
+        // The shell treats a dock that reserves nothing like an auto-hide dock.
+        let auto_hide = !self.settings.reserves_screen_space();
         if !self.is_secondary {
             // With replacement off, Windows still owns the native taskbar, so the
             // dock has to reserve its own strip or maximized windows overlap it.
@@ -594,8 +596,8 @@ impl DockState {
             // through the `main-target-display` AppBar.
             return;
         }
-        let keep = !crate::taskbar_consent::replacement_enabled()
-            && self.settings.auto_hide == AutoHideMode::Disabled;
+        let keep =
+            !crate::taskbar_consent::replacement_enabled() && self.settings.reserves_screen_space();
         if !keep {
             if self.appbar_registered && self.appbar_reason == STANDALONE_APPBAR_REASON {
                 opentaskbar_shell::appbar::unregister(self.hwnd, self.appbar_reason);
@@ -725,7 +727,7 @@ impl DockState {
     pub(crate) fn sync_monitor_appbar(&mut self, strip_px: i32) {
         if !self.appbar_registered
             || !is_monitor_appbar_reason(self.appbar_reason)
-            || self.settings.auto_hide != AutoHideMode::Disabled
+            || !self.settings.reserves_screen_space()
         {
             return;
         }

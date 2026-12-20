@@ -1619,7 +1619,16 @@ impl DockState {
         } else {
             None
         };
-        if let Some((ghost_idx, pose, anchor)) = app_ghost
+        let strip_ghost = app_ghost.filter(|(index, ..)| {
+            self.slots
+                .get(*index)
+                .is_some_and(|slot| slot.strip.is_some())
+        });
+        if let Some((ghost_idx, pose, _)) = strip_ghost {
+            // A group with open windows keeps its name and tabs while dragged.
+            self.drag_ghost.hide();
+            self.draw_dragged_group_strip(ghost_idx, pose, (pill_top, pill_h), win_w);
+        } else if let Some((ghost_idx, pose, anchor)) = app_ghost
             && let Some(slot) = self.slots.get(ghost_idx)
         {
             let source = slot_icon_key(slot).unwrap_or_default();

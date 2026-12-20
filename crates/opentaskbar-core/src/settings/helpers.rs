@@ -336,6 +336,11 @@ impl DockSettings {
     }
 
     u32_settings! {
+        /// How long auto-hide waits after the pointer leaves the dock before hiding it.
+        auto_hide_delay_ms, set_auto_hide_delay_ms, ms, "AutoHideDelayMs", 400, 0, 3000;
+    }
+
+    u32_settings! {
         countdown_default_minutes, set_countdown_default_minutes, minutes, "CountdownDefaultMinutes", 15, 1, 180;
     }
 

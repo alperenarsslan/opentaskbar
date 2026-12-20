@@ -255,6 +255,11 @@ pub fn catalog(
         &[
             ("Settings3dAltTab", "", "alt+tab alt tab 3d window switcher"),
             (
+                "SettingsWinTabSwitcher",
+                "",
+                "win+tab win tab task view window switcher gorev gorunumu",
+            ),
+            (
                 "SettingsAltTabStyle",
                 "",
                 "alt+tab alt tab style layout switcher cover flow reflective deck overview grid icon strip radial wheel",
@@ -494,6 +499,16 @@ pub fn catalog(
         "SectionBehavior",
         &[
             ("AutoHide", "", "hide smart always never"),
+            (
+                "AutoHideDelayMs",
+                "",
+                "auto hide delay wait time ms timeout",
+            ),
+            (
+                "DockWindowsExtendUnder",
+                "",
+                "maximized fullscreen reserve space work area behind",
+            ),
             ("FocusMode", "", "focus mode minimal widgets"),
             (
                 "RevealDockOnWinKey",

@@ -2396,7 +2396,8 @@ pub fn run(mut settings: DockSettings) {
         #[cfg(not(feature = "store"))]
         crate::platform::live_tray::start();
 
-        let auto_hide = settings.auto_hide != AutoHideMode::Disabled;
+        // Reservation only: a dock that reserves nothing is treated like an auto-hide dock.
+        let auto_hide = !settings.reserves_screen_space();
         let initial_pins = load_effective_pins(&settings);
         let initial_inventory = tracker::enumerate_windows();
         let mut initial_running = initial_inventory.clone();

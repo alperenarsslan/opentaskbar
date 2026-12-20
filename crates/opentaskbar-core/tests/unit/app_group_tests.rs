@@ -286,6 +286,79 @@ fn remove_member_returns_false_for_unknown_group_or_member() {
 }
 
 #[test]
+fn move_member_moves_an_app_to_another_group() {
+    let mut settings = DockSettings {
+        app_groups: vec![
+            group("from", "From", &["a.exe", "b.exe"]),
+            group("to", "To", &["c.exe"]),
+        ],
+        pin_order: Some(vec!["group:from".to_owned(), "group:to".to_owned()]),
+        ..DockSettings::default()
+    };
+
+    assert!(move_member(&mut settings, "from", "TO", "B.EXE"));
+
+    assert_eq!(settings.app_groups[0].executable_paths, vec!["a.exe"]);
+    assert_eq!(
+        settings.app_groups[1].executable_paths,
+        vec!["c.exe", "b.exe"]
+    );
+    // Moving between groups never pins the app on its own.
+    assert_eq!(settings.user_pinned_apps, Vec::<String>::new());
+    assert_eq!(
+        settings.pin_order,
+        Some(vec!["group:from".to_owned(), "group:to".to_owned()])
+    );
+}
+
+#[test]
+fn move_member_drops_a_source_group_left_empty() {
+    let mut settings = DockSettings {
+        app_groups: vec![
+            group("from", "From", &["only.exe"]),
+            group("to", "To", &["c.exe"]),
+        ],
+        pin_order: Some(vec![
+            "x.exe".to_owned(),
+            "group:from".to_owned(),
+            "group:to".to_owned(),
+        ]),
+        ..DockSettings::default()
+    };
+
+    assert!(move_member(&mut settings, "from", "to", "only.exe"));
+
+    assert_eq!(settings.app_groups.len(), 1);
+    assert_eq!(settings.app_groups[0].id, "to");
+    assert_eq!(
+        settings.app_groups[0].executable_paths,
+        vec!["c.exe", "only.exe"]
+    );
+    assert_eq!(
+        settings.pin_order,
+        Some(vec!["x.exe".to_owned(), "group:to".to_owned()])
+    );
+}
+
+#[test]
+fn move_member_rejects_unknown_or_identical_groups() {
+    let mut settings = DockSettings {
+        app_groups: vec![
+            group("from", "From", &["a.exe"]),
+            group("to", "To", &["c.exe"]),
+        ],
+        ..DockSettings::default()
+    };
+    let before = settings.app_groups.clone();
+
+    assert!(!move_member(&mut settings, "from", "from", "a.exe"));
+    assert!(!move_member(&mut settings, "missing", "to", "a.exe"));
+    assert!(!move_member(&mut settings, "from", "missing", "a.exe"));
+    assert!(!move_member(&mut settings, "from", "to", "missing.exe"));
+    assert_eq!(settings.app_groups, before);
+}
+
+#[test]
 fn group_owning_matches_case_insensitively_and_honours_except() {
     let settings = DockSettings {
         app_groups: vec![

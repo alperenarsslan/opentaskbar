@@ -1497,7 +1497,7 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
     );
     for needle in [
         "SetCapture(self.hwnd as HWND);",
-        "layout::AUTOHIDE_DELAY_MS as u32",
+        "self.settings.auto_hide_delay_ms()",
         "release_held_keys()",
         "register_global_hotkeys(hwnd, &state.settings)",
         "restore_app_foreground(self.flyout_focus_return, start_hwnd)",
