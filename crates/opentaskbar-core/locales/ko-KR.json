@@ -209,6 +209,8 @@
     "SettingDescWeatherPlace": "대도시에서 더 정확한 날씨를 보려면 구나 동네 이름을 입력하세요."
   },
   "other": {
+    "GroupWindowTabs": "그룹의 열린 창을 탭으로 표시",
+    "GroupWindowTabsDescription": "그룹에 있는 앱의 창이 그룹 이름 옆에 탭으로 표시됩니다. 독이 아래쪽이나 위쪽에 있을 때 작동합니다.",
     "AltTabScopeAllMonitors": "모든 화면",
     "WindowCloseStillOpen": "창이 아직 열려 있습니다. 앱에 확인 또는 추가 권한이 필요할 수 있습니다.",
     "AltTabScopeCurrentMonitor": "이 화면만",

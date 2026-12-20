@@ -426,6 +426,7 @@ fn sample_slot(pinned: bool, running: bool, group_index: Option<usize>) -> DockS
         group_members: Vec::new(),
         group_id: group_index.map_or_else(String::new, |index| format!("group-{index}")),
         secondary_icon_source: None,
+        strip: None,
     }
 }
 

@@ -209,6 +209,8 @@
     "SettingDescWeatherPlace": "Type a district or neighbourhood for a more precise forecast in a large city."
   },
   "other": {
+    "GroupWindowTabs": "Show open group windows as tabs",
+    "GroupWindowTabsDescription": "Windows of apps in a group appear as tabs next to the group name. Works when the dock is at the bottom or top.",
     "AltTabScopeAllMonitors": "All screens",
     "WindowCloseStillOpen": "The window is still open. The application may require confirmation or additional permission.",
     "AltTabScopeCurrentMonitor": "This screen only",

@@ -2776,3 +2776,31 @@ fn placed_order_cache_matches_baseline_across_widget_counts() {
         }
     }
 }
+
+#[test]
+fn closed_unpinned_apps_lose_their_place_between_the_pins() {
+    let order = |tokens: &[&str]| tokens.iter().map(|&t| t.to_owned()).collect::<Vec<_>>();
+    let mut saved = order(&[
+        r"c:\pins\github copilot.lnk",
+        r"exe:c:\apps\screensketch.exe",
+        "aumid:Chrome.UserData.Profile10",
+        r"shell:AppsFolder\Reddit!App",
+        "widget:Clock",
+        "group:work",
+        "tray-group",
+    ]);
+    forget_closed_apps(&mut saved, |token| {
+        token == "aumid:Chrome.UserData.Profile10"
+    });
+    assert_eq!(
+        saved,
+        order(&[
+            r"c:\pins\github copilot.lnk",
+            "aumid:Chrome.UserData.Profile10",
+            r"shell:AppsFolder\Reddit!App",
+            "widget:Clock",
+            "group:work",
+            "tray-group",
+        ])
+    );
+}

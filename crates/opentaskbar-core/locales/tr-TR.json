@@ -209,6 +209,8 @@
     "SettingDescWeatherPlace": "Daha doğru tahmin için ilçe veya semt adı yazın."
   },
   "other": {
+    "GroupWindowTabs": "Grubun açık pencerelerini sekme olarak göster",
+    "GroupWindowTabsDescription": "Gruptaki uygulamaların pencereleri grup adının yanında sekme olarak görünür. Dock altta veya üstteyken çalışır.",
     "AltTabScopeAllMonitors": "Tüm ekranlar",
     "WindowCloseStillOpen": "Pencere hâlâ açık. Uygulama onay veya ek izin gerektiriyor olabilir.",
     "AltTabScopeCurrentMonitor": "Yalnızca bu ekran",

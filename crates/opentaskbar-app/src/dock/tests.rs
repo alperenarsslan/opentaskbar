@@ -401,6 +401,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("sync/visuals.rs"),
         include_str!("flyouts.rs"),
         include_str!("genie.rs"),
+        include_str!("group_tabs.rs"),
         include_str!("genie/gpu.rs"),
         include_str!("messages.rs"),
         include_str!("messages/helpers.rs"),
@@ -412,6 +413,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
+        include_str!("dcomp/group_strip.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
         include_str!("dcomp/card_motion.rs"),
@@ -1214,6 +1216,7 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
+        include_str!("dcomp/group_strip.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
         include_str!("dcomp/card_motion.rs"),
@@ -1335,6 +1338,7 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
+        include_str!("dcomp/group_strip.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
         include_str!("dcomp/card_motion.rs"),
@@ -1448,6 +1452,7 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
+        include_str!("dcomp/group_strip.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
         include_str!("dcomp/card_motion.rs"),
@@ -1540,6 +1545,7 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
+        include_str!("dcomp/group_strip.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
         include_str!("dcomp/card_motion.rs"),
@@ -1638,6 +1644,7 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
+        include_str!("dcomp/group_strip.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
         include_str!("dcomp/card_motion.rs"),
@@ -1727,6 +1734,7 @@ fn multi_window_click_activates_windows_without_picker() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
+        include_str!("dcomp/group_strip.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
         include_str!("dcomp/card_motion.rs"),
@@ -1829,6 +1837,7 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
+        include_str!("dcomp/group_strip.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
         include_str!("dcomp/card_motion.rs"),
@@ -2148,6 +2157,7 @@ fn dock_production_sources() -> String {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
+        include_str!("dcomp/group_strip.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
         include_str!("dcomp/card_motion.rs"),
@@ -3860,19 +3870,32 @@ fn unread_badge_title_parser_handles_counts_dots_and_merge() {
 fn drag_merge_zone_target_uses_center_40_percent_for_any_app_slot() {
     let spans = [(0.0, 40.0), (50.0, 40.0), (100.0, 40.0)];
     // Left 30% of slot 1 (50..62) -> reorder zone (None).
-    assert_eq!(drag_merge_zone_target(&spans, 0, 55.0), None);
+    assert_eq!(drag_merge_zone_target(&spans, 0, 55.0, |_| false), None);
     // Center 40% of slot 1 (62..78) -> merge zone (Some(1)).
-    assert_eq!(drag_merge_zone_target(&spans, 0, 70.0), Some(1));
+    assert_eq!(drag_merge_zone_target(&spans, 0, 70.0, |_| false), Some(1));
     // Right 30% of slot 1 (78..90) -> reorder zone (None).
-    assert_eq!(drag_merge_zone_target(&spans, 0, 85.0), None);
+    assert_eq!(drag_merge_zone_target(&spans, 0, 85.0, |_| false), None);
     // Center of slot 2 (112..128) -> merge zone, pinned or not.
-    assert_eq!(drag_merge_zone_target(&spans, 0, 120.0), Some(2));
+    assert_eq!(drag_merge_zone_target(&spans, 0, 120.0, |_| false), Some(2));
     // A slot that is itself a merge target can also be dragged onto another.
-    assert_eq!(drag_merge_zone_target(&spans, 2, 70.0), Some(1));
+    assert_eq!(drag_merge_zone_target(&spans, 2, 70.0, |_| false), Some(1));
     // Non-app spans (zero width) neither merge nor get merged into.
     let sparse = [(0.0, 40.0), (50.0, 0.0), (100.0, 40.0)];
-    assert_eq!(drag_merge_zone_target(&sparse, 0, 70.0), None);
-    assert_eq!(drag_merge_zone_target(&sparse, 1, 120.0), None);
+    assert_eq!(drag_merge_zone_target(&sparse, 0, 70.0, |_| false), None);
+    assert_eq!(drag_merge_zone_target(&sparse, 1, 120.0, |_| false), None);
+}
+
+#[test]
+fn groups_are_easier_to_drop_into_and_never_nest() {
+    let spans = [(0.0, 40.0), (50.0, 40.0), (100.0, 40.0)];
+    let group = |index: usize| index == 1;
+    // 25% into the slot: reorder next to an app, drop into a group.
+    assert_eq!(drag_merge_zone_target(&spans, 0, 60.0, |_| false), None);
+    assert_eq!(drag_merge_zone_target(&spans, 0, 60.0, group), Some(1));
+    // The outer edges still reorder around the group.
+    assert_eq!(drag_merge_zone_target(&spans, 0, 54.0, group), None);
+    assert_eq!(drag_merge_zone_target(&spans, 1, 120.0, group), Some(2));
+    assert_eq!(drag_merge_zone_target(&spans, 0, 70.0, |_| true), None);
 }
 
 #[test]

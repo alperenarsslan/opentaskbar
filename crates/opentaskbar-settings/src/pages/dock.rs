@@ -790,6 +790,23 @@ impl SettingsView {
                         SettingRowLayout::Inline,
                     ),
                     self.setting_row(
+                        Some("GroupWindowTabs"),
+                        t,
+                        Some("\u{E8A9}"),
+                        loc::t("GroupWindowTabs"),
+                        Some(loc::t("GroupWindowTabsDescription").into()),
+                        self.bool_switch(
+                            "sw-group-window-tabs",
+                            t,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.group_window_tabs,
+                                field: |s| &mut s.group_window_tabs,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
                         Some("MiddleClickAction"),
                         t,
                         Some("\u{E962}"),

@@ -209,6 +209,8 @@
     "SettingDescWeatherPlace": "大都市でより正確な天気予報を得るには、地区や地域名を入力してください。"
   },
   "other": {
+    "GroupWindowTabs": "グループの開いているウィンドウをタブで表示",
+    "GroupWindowTabsDescription": "グループ内のアプリのウィンドウを、グループ名の横にタブとして表示します。ドックが下または上にあるときに機能します。",
     "AltTabScopeAllMonitors": "すべての画面",
     "WindowCloseStillOpen": "ウィンドウはまだ開いています。アプリの確認操作または追加の権限が必要な可能性があります。",
     "AltTabScopeCurrentMonitor": "この画面のみ",

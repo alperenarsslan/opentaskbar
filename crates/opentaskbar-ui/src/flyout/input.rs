@@ -390,6 +390,7 @@ impl FlyoutState<'_> {
             press_x: x,
             press_y: y,
             to: None,
+            outside: false,
         });
     }
 
@@ -450,19 +451,38 @@ impl FlyoutState<'_> {
         {
             return;
         }
-        let to = Some(reorder_drop_target(
-            &self.targets,
-            drag.group,
-            drag.from,
-            x,
-            rows_y,
-        ));
-        if drag.to != to {
+        let outside = group_is_grid(&self.targets, drag.group)
+            && !((0..self.width_px).contains(&x) && (0..self.height_px).contains(&y));
+        let to = Some(if outside {
+            drag.from
+        } else {
+            reorder_drop_target(&self.targets, drag.group, drag.from, x, rows_y)
+        });
+        let was_outside = std::mem::replace(&mut drag.outside, outside);
+        let from = drag.from;
+        if drag.to != to || was_outside != outside {
             drag.to = to;
             unsafe {
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
             }
         }
+        if outside || was_outside {
+            self.dispatch_live(LiveEvent::DragOutside { from, outside });
+        }
+    }
+
+    /// Forgets a row drag that did not end in a drop.
+    fn cancel_row_drag(&mut self) -> bool {
+        let Some(drag) = self.row_drag.take() else {
+            return false;
+        };
+        if drag.outside {
+            self.dispatch_live(LiveEvent::DragOutside {
+                from: drag.from,
+                outside: false,
+            });
+        }
+        true
     }
 
     /// Keeps the animation timer running while hover intensities settle. The timer interval
@@ -1475,6 +1495,7 @@ impl FlyoutState<'_> {
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
             }
             let event = match drag.to {
+                _ if drag.outside => Some(LiveEvent::DropOutside { from: drag.from }),
                 None => Some(LiveEvent::Click(drag.id)),
                 Some(to) if to != drag.from => Some(LiveEvent::Reorder {
                     group: drag.group,
@@ -1616,7 +1637,7 @@ impl FlyoutState<'_> {
     /// Drops single-finger drag state when a second finger turns the gesture
     /// into a pan, so the drag cannot linger through the gesture.
     fn cancel_single_finger_drag(&mut self) {
-        if self.dragging_slider.take().is_some() || self.row_drag.take().is_some() {
+        if self.dragging_slider.take().is_some() || self.cancel_row_drag() {
             // SAFETY: ReleaseCapture + InvalidateRect on this thread's HWND.
             unsafe {
                 let _ = ReleaseCapture();
@@ -2156,7 +2177,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
             // Capture lost mid-drag: the rows keep their order.
-            if state.row_drag.take().is_some() {
+            if state.cancel_row_drag() {
                 unsafe {
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }

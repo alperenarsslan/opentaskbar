@@ -3,10 +3,10 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use opentaskbar_core::i18n as loc;
-use opentaskbar_platform::icon_cache;
 use opentaskbar_platform::notification_center::{
     self, CenterNotification, NotificationCenterState,
 };
+use opentaskbar_platform::{icon_cache, pins, toast_activation};
 use opentaskbar_ui::flyout::{FlyoutBlock, FlyoutButton, FlyoutIcon, FlyoutSpec, LiveUpdateHandle};
 
 use crate::{telemetry, time_of_day_text};
@@ -140,19 +140,27 @@ impl NotificationPanel {
         found
     }
 
-    /// Takes the clicked row out of the notification center and returns what opens its app.
-    pub(crate) fn open_row(&self, action_id: u32) -> Option<String> {
-        let index = action_id.checked_sub(FIRST_ROW_ID)? as usize;
+    /// Opens what the clicked row links to, or else its app, and takes the row out of the
+    /// notification center. Returns whether there was anything to open.
+    pub(crate) fn open_row(&self, action_id: u32) -> bool {
         let notification = match &*self.lock() {
-            Content::Ready { rows, .. } => rows.get(index)?.notification.clone(),
-            Content::Loading | Content::Unavailable => return None,
+            Content::Ready { rows, .. } => action_id
+                .checked_sub(FIRST_ROW_ID)
+                .and_then(|index| rows.get(index as usize))
+                .map(|row| row.notification.clone()),
+            Content::Loading | Content::Unavailable => None,
         };
-        let id = notification.id;
-        // A failure is logged by the platform layer; the app still opens.
+        let Some((notification, app)) =
+            notification.and_then(|toast| app_target(&toast).map(|app| (toast, app)))
+        else {
+            return false;
+        };
         spawn(move || {
-            notification_center::remove(id).ok();
-        });
-        app_target(&notification)
+            // The link is gone once the toast is removed.
+            pins::launch(toast_activation::link(notification.id).unwrap_or(app));
+            // A failure is logged by the platform layer.
+            notification_center::remove(notification.id).ok();
+        })
     }
 
     /// Empties the notification center; whatever Windows refuses to remove is listed again.

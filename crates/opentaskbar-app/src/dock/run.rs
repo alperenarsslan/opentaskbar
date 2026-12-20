@@ -1820,7 +1820,7 @@ pub fn exe_path_from_hwnd(hwnd: HWND) -> String {
         if ok == 0 || len == 0 {
             String::new()
         } else {
-            String::from_utf16_lossy(&buf[..len as usize])
+            tracker::app_executable(String::from_utf16_lossy(&buf[..len as usize]))
         }
     }
 }

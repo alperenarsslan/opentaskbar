@@ -209,6 +209,8 @@
     "SettingDescWeatherPlace": "Digite um distrito ou bairro para uma previsão mais precisa em uma cidade grande."
   },
   "other": {
+    "GroupWindowTabs": "Mostrar as janelas abertas do grupo como guias",
+    "GroupWindowTabsDescription": "As janelas dos aplicativos de um grupo aparecem como guias ao lado do nome do grupo. Funciona com a dock embaixo ou em cima.",
     "AltTabScopeAllMonitors": "Todas as telas",
     "WindowCloseStillOpen": "A janela ainda está aberta. O aplicativo pode exigir confirmação ou permissões adicionais.",
     "AltTabScopeCurrentMonitor": "Somente esta tela",

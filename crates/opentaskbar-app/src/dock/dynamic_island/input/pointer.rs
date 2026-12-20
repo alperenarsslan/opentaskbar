@@ -1059,7 +1059,8 @@ impl DynamicIslandWindow {
             widgets::DirectClickOutcome::SettingsChanged => {
                 self.save_and_broadcast();
             }
-            widgets::DirectClickOutcome::Handled => {
+            // The island shows the player itself, so its media body expands in place.
+            widgets::DirectClickOutcome::Handled | widgets::DirectClickOutcome::OpenMediaSource => {
                 // Inline sub-controls (Media transport, Timer play/pause, QuickSettings
                 // direct toggles) and explicit app-launch overrides stay inline; clicking
                 // a widget chip body expands the Dynamic Island inline instead of popping

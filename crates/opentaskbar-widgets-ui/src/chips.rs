@@ -2419,6 +2419,7 @@ impl WidgetRuntime {
                         self.dispatch_media_command(vk);
                         DirectClickOutcome::Handled
                     }
+                    None if has_media => DirectClickOutcome::OpenMediaSource,
                     None => DirectClickOutcome::Handled,
                 }
             }

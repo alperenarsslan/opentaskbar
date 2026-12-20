@@ -90,6 +90,8 @@ const IID_IUI_AUTOMATION_RANGE_VALUE_PATTERN: GUID =
     GUID::from_u128(0x59213f4f_7346_49e5_b120_80555987a148);
 const IID_IUI_AUTOMATION_VALUE_PATTERN: GUID =
     GUID::from_u128(0xa94cd8b1_0844_4cd6_9d2d_640537ab39e9);
+const IID_IUI_AUTOMATION_SELECTION_ITEM_PATTERN: GUID =
+    GUID::from_u128(0xa8efa66a_0fda_421a_9194_38021f3578ea);
 
 pub const TREE_SCOPE_DESCENDANTS: i32 = 4;
 pub const UIA_CONTROL_TYPE_PROPERTY_ID: i32 = 30003;
@@ -98,6 +100,8 @@ pub const UIA_DOCUMENT_CONTROL_TYPE_ID: i32 = 50030;
 pub const UIA_SLIDER_CONTROL_TYPE_ID: i32 = 50015;
 pub const UIA_RANGE_VALUE_PATTERN_ID: i32 = 10003;
 pub const UIA_VALUE_PATTERN_ID: i32 = 10002;
+pub const UIA_TAB_ITEM_CONTROL_TYPE_ID: i32 = 50019;
+pub const UIA_SELECTION_ITEM_PATTERN_ID: i32 = 10010;
 
 #[repr(C)]
 struct UnknownVtbl {
@@ -201,6 +205,13 @@ struct ValueVtbl {
     value: unsafe extern "system" fn(ComPtr, *mut *mut u16) -> i32,
 }
 
+/// `IUIAutomationSelectionItemPattern`: 3 `Select`.
+#[repr(C)]
+struct SelectionItemVtbl {
+    base: UnknownVtbl,
+    select: unsafe extern "system" fn(ComPtr) -> i32,
+}
+
 // Compile-time ABI guards: every vtable entry is pointer-sized, so a wrong
 // placeholder count would shift every subsequent method call at runtime.
 const _: () = assert!(size_of::<AutomationVtbl>() == 24 * size_of::<usize>());
@@ -208,6 +219,7 @@ const _: () = assert!(size_of::<ElementVtbl>() == 24 * size_of::<usize>());
 const _: () = assert!(size_of::<ArrayVtbl>() == 5 * size_of::<usize>());
 const _: () = assert!(size_of::<RangeValueVtbl>() == usize::BITS as usize);
 const _: () = assert!(size_of::<ValueVtbl>() == 5 * size_of::<usize>());
+const _: () = assert!(size_of::<SelectionItemVtbl>() == 4 * size_of::<usize>());
 const _: () = assert!(size_of::<RawVariant>() == 8 + 2 * size_of::<usize>());
 const _: () = assert!(align_of::<RawVariant>() == 8);
 
@@ -395,6 +407,18 @@ impl Element {
         // SAFETY: ownership of the returned BSTR transfers to `BSTR`.
         let text = unsafe { BSTR::from_raw(raw as *const u16) }.to_string();
         (!text.is_empty()).then_some(text)
+    }
+
+    /// SelectionItemPattern.Select, such as switching to a browser tab.
+    pub fn select(&self) -> bool {
+        self.pattern(
+            UIA_SELECTION_ITEM_PATTERN_ID,
+            &IID_IUI_AUTOMATION_SELECTION_ITEM_PATTERN,
+        )
+        .is_some_and(|pattern| {
+            // SAFETY: the pattern interface is live and the method takes no arguments.
+            unsafe { (vtable::<SelectionItemVtbl>(pattern.as_ptr()).select)(pattern.as_ptr()) >= 0 }
+        })
     }
 
     /// RangeValuePattern `(minimum, maximum, value)`.

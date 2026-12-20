@@ -209,6 +209,8 @@
     "SettingDescWeatherPlace": "Escribe un distrito o barrio para obtener un pronóstico más preciso en una ciudad grande."
   },
   "other": {
+    "GroupWindowTabs": "Mostrar las ventanas abiertas del grupo como pestañas",
+    "GroupWindowTabsDescription": "Las ventanas de las aplicaciones de un grupo aparecen como pestañas junto al nombre del grupo. Funciona con el dock abajo o arriba.",
     "AltTabScopeAllMonitors": "Todas las pantallas",
     "WindowCloseStillOpen": "La ventana sigue abierta. Es posible que la aplicación requiera confirmación o permisos adicionales.",
     "AltTabScopeCurrentMonitor": "Solo esta pantalla",

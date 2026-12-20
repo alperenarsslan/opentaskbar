@@ -117,6 +117,81 @@ pub enum GlyphHalo {
     Light,
 }
 
+/// Premultiplied silhouette drawn behind a glyph that would blend into the dock.
+pub(super) fn glyph_backdrop_pixels(raw: &RawIcon, halo: GlyphHalo) -> Vec<u8> {
+    let (w, h) = (raw.width.max(1), raw.height.max(1));
+    let radius = (w.min(h) / 32).clamp(1, 4);
+    let silhouette =
+        opentaskbar_platform::icon_cache::dilated_alpha_silhouette(&raw.pixels, w, h, radius);
+    // Halo colour in straight BGRA plus its straight-alpha scale.
+    let (hb, hg, hr, scale) = match halo {
+        GlyphHalo::Dark => (0x55u16, 0x41u16, 0x33u16, 0.92f64),
+        GlyphHalo::Light => (0xffu16, 0xffu16, 0xffu16, 0.95f64),
+    };
+    let mut premul = vec![0u8; silhouette.len() * 4];
+    for (px, alpha) in premul
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(silhouette.iter())
+    {
+        let a = (f64::from(*alpha) * scale).round() as u16;
+        px[0] = ((hb * a + 127) / 255) as u8;
+        px[1] = ((hg * a + 127) / 255) as u8;
+        px[2] = ((hr * a + 127) / 255) as u8;
+        px[3] = a as u8;
+    }
+    premul
+}
+
+/// Draws a premultiplied BGRA image of `w` by `h` pixels into `target`.
+///
+/// # Safety
+/// `dc` must be between `BeginDraw` and `EndDraw`.
+pub(super) unsafe fn draw_premultiplied(
+    dc: &ID2D1DeviceContext,
+    premul: &[u8],
+    w: u32,
+    h: u32,
+    target: D2D_RECT_F,
+) -> Result<()> {
+    // SAFETY: the pitch check keeps the upload inside `premul`.
+    unsafe {
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let Some(pitch) = bgra_upload_pitch(w, h, premul.len()) else {
+            // Invalid dimensions or a short buffer would make D2D read past
+            // the allocation; skip the icon rather than risking OOB access.
+            return Ok(());
+        };
+        let bitmap = dc.CreateBitmap(
+            D2D_SIZE_U {
+                width: w,
+                height: h,
+            },
+            Some(premul.as_ptr().cast()),
+            pitch,
+            &props,
+        )?;
+        dc.DrawBitmap(
+            &bitmap,
+            Some(&target),
+            1.0,
+            D2D1_INTERPOLATION_MODE_LINEAR,
+            None,
+            None,
+        );
+        Ok(())
+    }
+}
+
 /// Picks the halo a glyph tone needs against the current pill tone. A glyph
 /// that already contrasts with the pill gets none, so dark pills show white
 /// logos bare and light pills show black glyphs bare.
@@ -758,28 +833,7 @@ impl DcompEngine {
         halo: GlyphHalo,
     ) -> Result<IDCompositionSurface> {
         let (w, h) = (raw.width.max(1), raw.height.max(1));
-        let radius = (w.min(h) / 32).clamp(1, 4);
-        let silhouette =
-            opentaskbar_platform::icon_cache::dilated_alpha_silhouette(&raw.pixels, w, h, radius);
-        // Halo colour in straight BGRA plus its straight-alpha scale.
-        let (hb, hg, hr, scale) = match halo {
-            GlyphHalo::Dark => (0x55u16, 0x41u16, 0x33u16, 0.92f64),
-            GlyphHalo::Light => (0xffu16, 0xffu16, 0xffu16, 0.95f64),
-        };
-        let mut premul = vec![0u8; silhouette.len() * 4];
-        for (px, alpha) in premul
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(silhouette.iter())
-        {
-            let a = (f64::from(*alpha) * scale).round() as u16;
-            px[0] = ((hb * a + 127) / 255) as u8;
-            px[1] = ((hg * a + 127) / 255) as u8;
-            px[2] = ((hr * a + 127) / 255) as u8;
-            px[3] = a as u8;
-        }
-        self.create_premultiplied_bitmap_surface(&premul, w, h, w, h)
+        self.create_premultiplied_bitmap_surface(&glyph_backdrop_pixels(raw, halo), w, h, w, h)
     }
 
     fn create_premultiplied_bitmap_surface(
@@ -791,43 +845,7 @@ impl DcompEngine {
         out_h: u32,
     ) -> Result<IDCompositionSurface> {
         self.draw_surface(out_w.max(1), out_h.max(1), |dc, fw, fh| unsafe {
-            let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                ..Default::default()
-            };
-            let Some(pitch) = bgra_upload_pitch(w, h, premul.len()) else {
-                // Invalid dimensions or a short buffer would make D2D read past
-                // the allocation; skip the icon rather than risking OOB access.
-                return Ok(());
-            };
-            let bitmap = dc.CreateBitmap(
-                D2D_SIZE_U {
-                    width: w,
-                    height: h,
-                },
-                Some(premul.as_ptr().cast()),
-                pitch,
-                &props,
-            )?;
-            dc.DrawBitmap(
-                &bitmap,
-                Some(&D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: fw,
-                    bottom: fh,
-                }),
-                1.0,
-                D2D1_INTERPOLATION_MODE_LINEAR,
-                None,
-                None,
-            );
-            Ok(())
+            draw_premultiplied(dc, premul, w, h, rect(0.0, 0.0, fw, fh))
         })
     }
 

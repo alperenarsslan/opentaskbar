@@ -1052,10 +1052,14 @@ impl DockState {
             }
             // Center 40% of another app slot enters the merge-to-group hold zone;
             // left/right 30% zones perform normal reorder.
-            if let Some(cand) = drag_merge_zone_target(spans, drag.idx, center_x) {
+            if let Some(cand) = drag_merge_zone_target(spans, drag.idx, center_x, |index| {
+                self.slots[index].group_index.is_some()
+            }) {
                 if drag.merge_candidate != Some(cand) {
                     drag.merge_candidate = Some(cand);
-                    drag.merge_target = None;
+                    // An existing group takes the app at once; only founding a new
+                    // group out of two apps asks for a deliberate hold.
+                    drag.merge_target = self.slots[cand].group_index.is_some().then_some(cand);
                     unsafe {
                         SetTimer(
                             self.hwnd as HWND,
@@ -1100,6 +1104,7 @@ impl DockState {
             || target.launch_path.trim().is_empty()
             || dragged.is_exiting()
             || target.is_exiting()
+            || (dragged.group_index.is_some() && target.group_index.is_some())
         {
             return None;
         }

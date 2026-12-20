@@ -783,6 +783,7 @@ impl DockState {
                 Ok(dot),
                 Ok(badge),
                 Ok(group_overflow_badge),
+                Ok(strip),
                 Ok(mc0_icon),
                 Ok(mc0_glyph),
                 Ok(mc0_backdrop),
@@ -790,6 +791,7 @@ impl DockState {
                 Ok(mc1_glyph),
                 Ok(mc1_backdrop),
             ) = (
+                self.dcomp.create_node(),
                 self.dcomp.create_node(),
                 self.dcomp.create_node(),
                 self.dcomp.create_node(),
@@ -839,6 +841,7 @@ impl DockState {
                 dot.hide();
                 badge.hide();
                 group_overflow_badge.hide();
+                strip.hide();
                 self.slot_visuals.push(SlotVisuals {
                     bg: None,
                     active_tile: None,
@@ -856,6 +859,8 @@ impl DockState {
                     badge_count: 0,
                     group_overflow_badge: Some(group_overflow_badge),
                     group_overflow_badge_count: 0,
+                    strip: Some(strip),
+                    bound_strip: None,
                     badge_overlay: None,
                     bound_source: String::new(),
                     bound_has_icon: false,
@@ -901,6 +906,9 @@ impl DockState {
             }
             self.scroll_container.add_child(&sv.icon);
             self.scroll_container.add_child(&sv.dot);
+            if let Some(strip) = &sv.strip {
+                self.scroll_container.add_child(strip);
+            }
             if let Some(badge) = &sv.badge {
                 self.scroll_container.add_child(badge);
             }

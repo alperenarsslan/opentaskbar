@@ -149,6 +149,7 @@ mod effects;
 mod external_drop;
 mod flyouts;
 mod genie;
+pub(crate) mod group_tabs;
 mod input_trace;
 mod messages;
 mod metrics;

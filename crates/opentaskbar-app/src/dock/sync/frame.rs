@@ -42,21 +42,22 @@ impl FrameGeometry {
         &self,
         out: &mut Vec<layout::PlacedCell>,
         widths: &[f32],
-        fractions: impl ExactSizeIterator<Item = f32>,
+        extents: impl ExactSizeIterator<Item = impl Into<SlotExtent>>,
         stacks: usize,
         settings: &DockSettings,
         profile: layout::SizeProfile,
         base: f32,
     ) {
         use layout::{ContentItem, PlacedCell};
-        let slots = fractions.len();
+        let slots = extents.len();
         let axis = layout::axis_for_edge(effective_edge(settings));
         let (cross_start, cross_end) = axis.cross_span(self.rect());
         let gap = layout::slot_gap_with(settings, profile);
         let widget_gap = layout::widget_gap_with(settings, profile);
         let mut cursor = self.scroll.apps_start_x;
-        for (index, fraction) in fractions.enumerate() {
-            let width = widths.get(index).copied().unwrap_or(base);
+        for (index, extent) in extents.enumerate() {
+            let SlotExtent { fraction, extra } = extent.into();
+            let width = widths.get(index).copied().unwrap_or(base) + extra;
             out.push(PlacedCell {
                 item: ContentItem::App(index),
                 rect: axis.rect(cursor, cross_start, cursor + width * fraction, cross_end),
@@ -205,7 +206,7 @@ impl FrameLayout<'_> {
     pub(super) fn measure(
         &self,
         now: Instant,
-        fractions: impl ExactSizeIterator<Item = f32> + Clone,
+        extents: impl ExactSizeIterator<Item = impl Into<SlotExtent>> + Clone,
         scales: impl Iterator<Item = f32> + Clone,
         stacks: usize,
         widths: &mut Vec<f32>,
@@ -213,10 +214,10 @@ impl FrameLayout<'_> {
     ) -> FrameGeometry {
         let profile = self.effective.size_profile(self.settings);
         let base = profile.cell;
-        let slots = fractions.len();
+        let slots = extents.len();
         let gap = layout::slot_gap_with(self.settings, profile);
         let stack_gap = layout::widget_gap_with(self.settings, profile);
-        let rest = || strip_widths(fractions.clone(), stacks, &[], base, gap, stack_gap).1;
+        let rest = || strip_widths(extents.clone(), stacks, &[], base, gap, stack_gap).1;
         let mut growth = self.known_growth;
         if self.can_expand() {
             layout::expanded_widths(widths, scales, base, || {
@@ -227,7 +228,7 @@ impl FrameLayout<'_> {
             widths.clear();
         }
         debug_assert!(widths.is_empty() || widths.len() == slots + stacks);
-        let (apps_only, apps_w) = strip_widths(fractions, stacks, widths, base, gap, stack_gap);
+        let (apps_only, apps_w) = strip_widths(extents, stacks, widths, base, gap, stack_gap);
         let pill = reflow(self.pill(self.content(apps_w)));
         let (x, y, w, h) = pill;
         let scroll = self.scroll((x, y, x + w, y + h), apps_w);
@@ -249,19 +250,38 @@ impl FrameLayout<'_> {
     }
 }
 
+/// Main-axis room one app slot takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SlotExtent {
+    /// Opening and closing progress of the cell (`1` is fully open).
+    pub(crate) fraction: f32,
+    /// Width beyond a regular icon cell, such as a group's window tabs.
+    pub(crate) extra: f32,
+}
+
+impl From<f32> for SlotExtent {
+    fn from(fraction: f32) -> Self {
+        Self {
+            fraction,
+            extra: 0.0,
+        }
+    }
+}
+
 pub(super) fn strip_widths(
-    fractions: impl ExactSizeIterator<Item = f32>,
+    extents: impl ExactSizeIterator<Item = impl Into<SlotExtent>>,
     stacks: usize,
     widths: &[f32],
     base: f32,
     gap: f32,
     stack_gap: f32,
 ) -> (f32, f32) {
-    let slots = fractions.len();
+    let slots = extents.len();
     let mut w = 0.0;
     let mut largest = 0.0_f32;
-    for (i, fraction) in fractions.enumerate() {
-        w += (widths.get(i).copied().unwrap_or(base) + gap) * fraction;
+    for (i, extent) in extents.enumerate() {
+        let SlotExtent { fraction, extra } = extent.into();
+        w += (widths.get(i).copied().unwrap_or(base) + extra + gap) * fraction;
         largest = largest.max(fraction);
     }
     let apps = (w - gap * largest).max(0.0);

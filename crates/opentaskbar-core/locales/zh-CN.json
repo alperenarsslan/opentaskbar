@@ -209,6 +209,8 @@
     "SettingDescWeatherPlace": "输入区或街区名称，以获得大城市中更精确的天气预报。"
   },
   "other": {
+    "GroupWindowTabs": "将组内打开的窗口显示为标签页",
+    "GroupWindowTabsDescription": "组内应用的窗口会以标签页形式显示在组名旁边。停靠栏位于底部或顶部时有效。",
     "AltTabScopeAllMonitors": "所有屏幕",
     "WindowCloseStillOpen": "窗口仍然打开。应用可能需要确认或其他权限。",
     "AltTabScopeCurrentMonitor": "仅此屏幕",

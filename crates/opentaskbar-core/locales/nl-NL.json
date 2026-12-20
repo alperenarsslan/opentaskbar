@@ -209,6 +209,8 @@
     "SettingDescWeatherPlace": "Typ een stadsdeel of wijk voor een preciezere voorspelling in een grote stad."
   },
   "other": {
+    "GroupWindowTabs": "Open groepsvensters als tabbladen tonen",
+    "GroupWindowTabsDescription": "Vensters van apps in een groep verschijnen als tabbladen naast de groepsnaam. Werkt als het dock onder- of bovenaan staat.",
     "AltTabScopeAllMonitors": "Alle schermen",
     "WindowCloseStillOpen": "Het venster is nog open. De toepassing heeft mogelijk bevestiging of extra rechten nodig.",
     "AltTabScopeCurrentMonitor": "Alleen dit scherm",

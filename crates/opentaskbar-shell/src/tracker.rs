@@ -188,6 +188,28 @@ fn process_aumid(handle: HANDLE) -> String {
     String::from_utf16_lossy(chars)
 }
 
+/// The launcher a Squirrel-installed app keeps across updates (`GitHubDesktop\X.exe`) when
+/// `image` is its versioned executable (`GitHubDesktop\app-3.7.2\X.exe`). Shortcuts and pins
+/// point at the launcher, so windows must report it to be recognized as the same app.
+fn squirrel_launcher(image: &str, exists: impl Fn(&std::path::Path) -> bool) -> Option<String> {
+    let image = std::path::Path::new(image);
+    let versioned = image.parent()?;
+    let version = versioned.file_name()?.to_str()?.strip_prefix("app-")?;
+    if !version.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return None;
+    }
+    let launcher = versioned.parent()?.join(image.file_name()?);
+    exists(&launcher)
+        .then(|| launcher.into_os_string().into_string().ok())
+        .flatten()
+}
+
+/// Executable that identifies the app running `image`, see [`squirrel_launcher`].
+#[must_use]
+pub fn app_executable(image: String) -> String {
+    squirrel_launcher(&image, std::path::Path::is_file).unwrap_or(image)
+}
+
 #[derive(Default)]
 struct ProcessInfo {
     exe_path: String,
@@ -210,7 +232,7 @@ fn process_info(pid: u32) -> Option<ProcessInfo> {
         CloseHandle(handle);
         Some(ProcessInfo {
             exe_path: if ok != 0 {
-                String::from_utf16_lossy(&buf[..len as usize])
+                app_executable(String::from_utf16_lossy(&buf[..len as usize]))
             } else {
                 String::new()
             },

@@ -667,6 +667,8 @@ pub struct DockSlot {
     /// `collapse_app_groups`; unlike the index it survives group reordering.
     pub(crate) group_id: String,
     pub(crate) secondary_icon_source: Option<String>,
+    /// Window tabs of a group with open windows; `None` draws a single icon.
+    pub(crate) strip: Option<group_tabs::GroupStrip>,
 }
 
 impl DockSlot {
@@ -815,6 +817,8 @@ pub struct SlotVisuals {
     pub(crate) badge_count: u32,
     pub(crate) group_overflow_badge: Option<VisualNode>,
     pub(crate) group_overflow_badge_count: usize,
+    pub(crate) strip: Option<VisualNode>,
+    pub(crate) bound_strip: Option<dcomp::StripPaint>,
     /// App overlay icon bound to `badge`: `(OverlayIcon::id, surface px)`.
     pub(crate) badge_overlay: Option<(u64, u32)>,
     pub(crate) bound_source: String,
@@ -825,6 +829,34 @@ pub struct SlotVisuals {
     pub(crate) bound_secondary_surface_gen: u64,
     pub(crate) bound_dot_state: u8,
     pub(crate) fading: bool,
+}
+
+impl SlotVisuals {
+    /// Hides the icon artwork and everything drawn on or under it.
+    pub(crate) fn hide_icon(&self) {
+        if let Some(sec) = &self.secondary_icon {
+            sec.hide();
+        }
+        for cell_vis in &self.mosaic_cells {
+            if let Some(node) = &cell_vis.icon {
+                node.hide();
+            }
+        }
+        self.icon.hide();
+        for node in [&self.bg, &self.active_tile, &self.attention_tile]
+            .into_iter()
+            .flatten()
+        {
+            node.hide();
+        }
+        self.dot.hide();
+        if let Some(badge) = &self.badge {
+            badge.hide();
+        }
+        if let Some(badge) = &self.group_overflow_badge {
+            badge.hide();
+        }
+    }
 }
 
 pub struct TrayPinVisual {

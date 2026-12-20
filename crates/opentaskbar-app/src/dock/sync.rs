@@ -2,7 +2,7 @@ use crate::dock::*;
 
 mod frame;
 mod geometry;
-pub(crate) use frame::FrameGeometry;
+pub(crate) use frame::{FrameGeometry, SlotExtent};
 mod helpers;
 mod icons;
 mod settings;

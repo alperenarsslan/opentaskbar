@@ -4181,13 +4181,7 @@ impl WidgetRuntime {
                         );
                         LiveOutcome::Close
                     }
-                    LiveEvent::Click(row) => match panel.open_row(row) {
-                        Some(target) => {
-                            pins::launch(target);
-                            LiveOutcome::Close
-                        }
-                        None => LiveOutcome::Unchanged,
-                    },
+                    LiveEvent::Click(row) if panel.open_row(row) => LiveOutcome::Close,
                     _ => LiveOutcome::Unchanged,
                 });
                 return false;

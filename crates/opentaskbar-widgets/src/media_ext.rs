@@ -439,6 +439,27 @@ pub fn librewolf_timeline(source_app_id: &str, title: &str) -> Option<(f64, f64)
     result
 }
 
+/// Switches the browser window `hwnd` to its tab whose title holds `title`.
+/// Blocks on another process, so call it off the UI thread.
+pub fn select_tab_with_title(hwnd: usize, title: &str) -> bool {
+    let _com = ComInit::new();
+    let find = || {
+        let uia = Automation::new()?;
+        let condition = uia.property_condition_i32(
+            uia_raw::UIA_CONTROL_TYPE_PROPERTY_ID,
+            uia_raw::UIA_TAB_ITEM_CONTROL_TYPE_ID,
+        )?;
+        let window = Element::from_com(uia.element_from_handle(hwnd as uia_raw::ComPtr)?);
+        let tabs = window.find_all(uia_raw::TREE_SCOPE_DESCENDANTS, &condition)?;
+        ElementArray::from_com(tabs)
+            .elements()?
+            .into_iter()
+            .find(|tab| tab.current_name().is_some_and(|name| name.contains(title)))
+            .map(|tab| tab.select())
+    };
+    find().unwrap_or(false)
+}
+
 /// Searches one document for progress controls. YouTube Music uses the named `progress-bar`;
 /// generic documents use `Slider` controls whose value label must agree with the numeric range.
 fn find_controls(

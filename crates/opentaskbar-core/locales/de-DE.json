@@ -209,6 +209,8 @@
     "SettingDescWeatherPlace": "Geben Sie einen Bezirk oder Stadtteil ein, um in einer großen Stadt eine genauere Vorhersage zu erhalten."
   },
   "other": {
+    "GroupWindowTabs": "Offene Gruppenfenster als Tabs anzeigen",
+    "GroupWindowTabsDescription": "Fenster von Apps einer Gruppe erscheinen als Tabs neben dem Gruppennamen. Funktioniert, wenn das Dock unten oder oben ist.",
     "AltTabScopeAllMonitors": "Alle Bildschirme",
     "WindowCloseStillOpen": "Das Fenster ist noch geöffnet. Die Anwendung benötigt möglicherweise eine Bestätigung oder zusätzliche Berechtigungen.",
     "AltTabScopeCurrentMonitor": "Nur dieser Bildschirm",

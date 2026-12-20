@@ -1120,6 +1120,16 @@ pub enum LiveEvent {
         from: usize,
         to: usize,
     },
+    /// Tile `from` of a grid drag group is held outside the flyout (`outside`), or
+    /// came back in. The flyout cannot draw there, so its owner shows the dragged item.
+    DragOutside {
+        from: usize,
+        outside: bool,
+    },
+    /// Tile `from` of a grid drag group was dropped outside the flyout.
+    DropOutside {
+        from: usize,
+    },
     /// Text input committed with Enter (numeric inputs are clamped to their bounds).
     TextCommit {
         id: u32,

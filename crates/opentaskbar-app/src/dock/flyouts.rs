@@ -626,33 +626,17 @@ impl DockState {
                     icon_base_bottom - lift * layout_frac,
                     dim,
                 ));
-                if let Some(sec) = &self.slot_visuals[idx].secondary_icon {
-                    sec.hide();
+                self.slot_visuals[idx].hide_icon();
+                if let Some(strip) = &self.slot_visuals[idx].strip {
+                    strip.hide();
                 }
-                for cell_vis in &self.slot_visuals[idx].mosaic_cells {
-                    if let Some(node) = &cell_vis.icon {
-                        node.hide();
-                    }
-                }
-                self.slot_visuals[idx].icon.hide();
-                for node in [
-                    &self.slot_visuals[idx].bg,
-                    &self.slot_visuals[idx].active_tile,
-                    &self.slot_visuals[idx].attention_tile,
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    node.hide();
-                }
-                self.slot_visuals[idx].dot.hide();
-                if let Some(badge) = &self.slot_visuals[idx].badge {
-                    badge.hide();
-                }
-                if let Some(badge) = &self.slot_visuals[idx].group_overflow_badge {
-                    badge.hide();
-                }
+            } else if self.slots[idx].strip.is_some() {
+                self.slot_visuals[idx].hide_icon();
+                self.draw_group_strip(idx, slot_center + slide_x, icon_base_bottom);
             } else {
+                if let Some(strip) = &self.slot_visuals[idx].strip {
+                    strip.hide();
+                }
                 let (width, height, sink) = (
                     dim * pose.scale_x * squish_x,
                     dim * pose.scale_y * squish_y,
@@ -1890,7 +1874,17 @@ impl DockState {
             let icon_top = icon_base_bottom - lift - icon_size * slot.scale;
             let top_edge = icon_top.min(pill_top);
             let center_x = app_centers.get(idx).copied().unwrap_or(sm.apps_start_x) + slot.slide_x;
-            Some((Cow::Borrowed(slot.label.as_str()), center_x, top_edge - 8.0))
+            let (text, center_x) = match (&slot.strip, self.hovered_strip_part()) {
+                (Some(strip), Some(part)) => (
+                    match part {
+                        group_tabs::StripPart::Tab(tab) => strip.tabs[tab].title.as_str(),
+                        group_tabs::StripPart::Label => slot.label.as_str(),
+                    },
+                    center_x - strip.width() * 0.5 + strip.part_center(part),
+                ),
+                _ => (slot.label.as_str(), center_x),
+            };
+            Some((Cow::Borrowed(text), center_x, top_edge - 8.0))
         } else {
             None
         };
@@ -2078,7 +2072,7 @@ impl DockState {
         }
         let running_idx = self
             .hovered_idx
-            .filter(|&i| self.slots.get(i).is_some_and(|s| !s.windows.is_empty()));
+            .filter(|&index| !self.preview_items(index).is_empty());
         if let Some(idx) = running_idx {
             unsafe {
                 let _ = KillTimer(self.hwnd as HWND, TIMER_PREVIEW_HIDE);
@@ -2093,7 +2087,7 @@ impl DockState {
                     // stale card set for the whole hover.
                     p.is_visible()
                         && p.owner_key() == Some(self.slots[idx].key.as_str())
-                        && p.matches_items(&self.slots[idx].windows)
+                        && p.matches_items(&self.preview_items(idx))
                 });
             if already_showing_this {
                 return;
@@ -2144,7 +2138,11 @@ impl DockState {
                 1.0
             };
         let clearance = compute_preview_clearance(self.size_profile().icon, effective_max);
-        let center_px = (self.live_slot_center_x(idx) * self.dpi).round() as i32;
+        let tab_offset = self
+            .hover_mouse_x
+            .and_then(|main| self.strip_window_at(idx, main))
+            .map_or(0.0, |(hwnd, _)| self.strip_window_offset(idx, hwnd));
+        let center_px = ((self.live_slot_center_x(idx) + tab_offset) * self.dpi).round() as i32;
         let edge = effective_edge(&self.settings);
         Some(if layout::is_vertical(edge) {
             let to_right = edge == DockEdge::Left;
@@ -2197,11 +2195,11 @@ impl DockState {
         let Some(slot) = self.slots.get(idx) else {
             return;
         };
-        if slot.windows.is_empty() {
+        let items = self.preview_items(idx);
+        if items.is_empty() {
             return;
         }
         let key = slot.key.clone();
-        let items = slot.windows.clone();
         let Some(anchor) = self.preview_anchor_for_slot(idx) else {
             return;
         };
@@ -2430,7 +2428,11 @@ impl DockState {
                     .position(|s| s.launch_path.eq_ignore_ascii_case(slot_path))
             })
             .map(|idx| {
-                let cx = self.rest_slot_center_x(idx);
+                // The popup belongs to the group name, not to the tabs after it.
+                let cx = self.rest_slot_center_x(idx)
+                    + self.slots[idx].strip.as_ref().map_or(0.0, |strip| {
+                        strip.part_center(group_tabs::StripPart::Label) - strip.width() * 0.5
+                    });
                 let cell = self.size_profile().cell;
                 let (_, pill_top, _, pill_h) = self.live_pill_geometry();
                 self.flyout_anchor_px((
@@ -2445,6 +2447,7 @@ impl DockState {
         self.hover_flyout_open = true;
         let mut chosen: Option<String> = None;
         let mut remove_target: Option<String> = None;
+        let mut dragged_out: Option<String> = None;
         let mut edit_requested = false;
         let mut editing_title = false;
         let mut renamed_title: Option<String> = None;
@@ -2500,6 +2503,21 @@ impl DockState {
                         *current = layout::group_reorder(&current, from, to);
                         LiveOutcome::Update(build_spec(&current, &group.name, editing_title))
                     }
+                    LiveEvent::DragOutside { from, outside } => {
+                        if outside {
+                            let path = order.borrow().get(from).cloned();
+                            self.show_group_member_ghost(
+                                path.and_then(|path| icons.get(&path)?.as_ref()),
+                            );
+                        } else {
+                            widget_drag_ghost::end();
+                        }
+                        LiveOutcome::Unchanged
+                    }
+                    LiveEvent::DropOutside { from } => {
+                        dragged_out = order.borrow().get(from).cloned();
+                        LiveOutcome::Close
+                    }
                     _ => {
                         LiveOutcome::Update(build_spec(&order.borrow(), &group.name, editing_title))
                     }
@@ -2518,6 +2536,7 @@ impl DockState {
                 &mut on_live,
             );
         }
+        widget_drag_ghost::end();
         self.hover_flyout_open = false;
         let order = order.borrow().clone();
         let mut renamed = false;
@@ -2555,7 +2574,7 @@ impl DockState {
         if reordered && let Some(member) = self.settings.app_groups.get_mut(group_index) {
             member.executable_paths.clone_from(&order);
         }
-        let removed = remove_target.is_some_and(|path| {
+        let removed = remove_target.or(dragged_out).is_some_and(|path| {
             opentaskbar_core::settings::remove_member(&mut self.settings, &group_tag, &path)
         });
         if reordered || removed || renamed {
@@ -2575,6 +2594,33 @@ impl DockState {
         if let Some(path) = chosen {
             self.activate_group_member(&path);
         }
+    }
+
+    /// Draws a member dragged out of its group's flyout at the pointer.
+    fn show_group_member_ghost(&self, icon: Option<&FlyoutIcon>) {
+        let mut point = POINT::default();
+        // SAFETY: `point` is a valid out parameter.
+        if unsafe { GetCursorPos(&raw mut point) } == 0 {
+            return;
+        }
+        widget_drag_ghost::show_app(point, &self.dcomp, || {
+            let icon = icon?;
+            Some(widget_drag_ghost::AppGhostFrame {
+                icon: icon_cache::RawIcon {
+                    width: icon.width,
+                    height: icon.height,
+                    pixels: icon.bgra.clone().into(),
+                },
+                size_dips: self.size_profile().icon,
+                dpi: self.dpi,
+                raw_dpi: (self.monitor.dpi_scale
+                    / (self.settings.display_dock_scale(self.monitor.settings_id()) as f32)
+                        .max(0.1))
+                .max(0.1),
+                grab_offset_dips: (0.0, 0.0),
+                source_hwnd: self.hwnd,
+            })
+        });
     }
 
     /// Tile activation: switch to the member's live window when it has one

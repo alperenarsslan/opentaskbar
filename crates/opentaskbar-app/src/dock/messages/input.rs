@@ -573,12 +573,13 @@ impl DockState {
             {
                 return;
             }
-            let prev_idx = self.hovered_idx;
+            let previous = (self.hovered_idx, self.hovered_strip_part());
             // Freeze the resting layout for this hover session (P0-3/P1-5).
             self.begin_hover_session();
             self.hover_mouse_x = Some(mx);
             self.update_hovered_index_from_mouse();
-            if self.hovered_idx != prev_idx {
+            let hover_changed = (self.hovered_idx, self.hovered_strip_part()) != previous;
+            if hover_changed {
                 self.sync_preview_hover();
                 // Start the icon's mouse-over effect now, not at the next frame:
                 // a pointer that crosses several icons between two frames would
@@ -587,7 +588,11 @@ impl DockState {
             }
             if fisheye_enabled(&self.settings) {
                 self.ensure_animation();
-            } else if self.hovered_idx != prev_idx {
+            }
+            // The hovered tab repaints even when no icon has to grow or shrink.
+            if hover_changed
+                && (!fisheye_enabled(&self.settings) || self.hovered_strip_part() != previous.1)
+            {
                 self.update_visuals();
             }
         } else if self.hovered_shell.is_some() || self.hover_mouse_x.is_some() {
@@ -952,7 +957,13 @@ impl DockState {
                     my
                 },
                 current_x: main,
-                grab_offset_x: main - center,
+                // The ghost is one icon, so it starts under the pointer even
+                // when a wide tab strip was grabbed far from its center.
+                grab_offset_x: if self.slots[idx].strip.is_some() {
+                    0.0
+                } else {
+                    main - center
+                },
                 active: false,
                 ghost_external: false,
                 shift_at_press: win32::is_shift_down(),
@@ -1452,6 +1463,9 @@ impl DockState {
                     widgets::DirectClickOutcome::Failed => {
                         self.update_visuals();
                     }
+                    widgets::DirectClickOutcome::OpenMediaSource => {
+                        crate::media_source::open(&self.widget_runtime.media_snapshot());
+                    }
                     widgets::DirectClickOutcome::OpenFlyout
                     | widgets::DirectClickOutcome::OpenNetworkFlyout(_)
                     | widgets::DirectClickOutcome::OpenNotificationsFlyout => {
@@ -1543,6 +1557,12 @@ impl DockState {
             self.update_visuals();
 
             if let Some(gidx) = group_index {
+                let main =
+                    layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
+                if let Some((hwnd, pid)) = self.strip_window_at(idx, main) {
+                    self.activate_or_toggle_window_with_genie(hwnd, pid, Some(idx));
+                    return;
+                }
                 self.open_group_flyout(gidx, &launch_path);
                 return;
             }

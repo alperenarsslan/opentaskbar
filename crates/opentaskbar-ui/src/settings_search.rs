@@ -609,6 +609,11 @@ pub fn catalog(
             ("RecycleBin", "", "trash delete files"),
             ("WidgetShowDesktop", "", "show desktop button"),
             (
+                "GroupWindowTabs",
+                "",
+                "group tabs open windows chrome sekme grup",
+            ),
+            (
                 "SettingShowDesktopAllMonitors",
                 "",
                 "show desktop all screens monitors this screen only",

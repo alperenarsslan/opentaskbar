@@ -209,6 +209,8 @@
     "SettingDescWeatherPlace": "Digita un distretto o un quartiere per una previsione più precisa in una grande città."
   },
   "other": {
+    "GroupWindowTabs": "Mostra le finestre aperte del gruppo come schede",
+    "GroupWindowTabsDescription": "Le finestre delle app di un gruppo appaiono come schede accanto al nome del gruppo. Funziona con il dock in basso o in alto.",
     "AltTabScopeAllMonitors": "Tutti gli schermi",
     "WindowCloseStillOpen": "La finestra è ancora aperta. L’applicazione potrebbe richiedere una conferma o autorizzazioni aggiuntive.",
     "AltTabScopeCurrentMonitor": "Solo questo schermo",

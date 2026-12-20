@@ -1154,6 +1154,8 @@ pub struct DockSettings {
     /// The default keeps the operation local to the dock that was clicked.
     #[serde(default)]
     pub show_desktop_all_monitors: bool,
+    /// Show the open windows of an app group as tabs next to the group's name.
+    pub group_window_tabs: bool,
     pub dock_custom_width_dips: Option<f32>,
     pub reveal_dock_on_win_key: bool,
     pub current_desktop_only: bool,
@@ -1534,6 +1536,7 @@ impl Default for DockSettings {
             show_on_all_monitors: true,
             show_desktop_button: true,
             show_desktop_all_monitors: false,
+            group_window_tabs: true,
             dock_custom_width_dips: None,
             reveal_dock_on_win_key: true,
             current_desktop_only: false,

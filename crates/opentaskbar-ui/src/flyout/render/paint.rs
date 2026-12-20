@@ -1632,8 +1632,15 @@ impl FlyoutState<'_> {
                             let row = (i / cols) as i32;
                             let left = (pad + col * (tile_w + gap)) as f32;
                             let top = (y + row * (tile_h + gap)) as f32;
-                            let drag_target = row_drag
-                                .is_some_and(|drag| drag.to == Some(i) || drag.id == tile.id);
+                            let dragged_out =
+                                row_drag.is_some_and(|drag| drag.outside && drag.id == tile.id);
+                            // The owner draws the tile at the pointer; its cell stays empty.
+                            if dragged_out {
+                                continue;
+                            }
+                            let drag_target = row_drag.is_some_and(|drag| {
+                                !drag.outside && (drag.to == Some(i) || drag.id == tile.id)
+                            });
                             let hovered = hovered_id == Some(tile.id)
                                 || focused_id == Some(tile.id)
                                 || drag_target;

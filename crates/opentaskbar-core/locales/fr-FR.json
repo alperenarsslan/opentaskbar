@@ -209,6 +209,8 @@
     "SettingDescWeatherPlace": "Saisissez un arrondissement ou un quartier pour une prévision plus précise dans une grande ville."
   },
   "other": {
+    "GroupWindowTabs": "Afficher les fenêtres ouvertes du groupe en onglets",
+    "GroupWindowTabsDescription": "Les fenêtres des applications d’un groupe apparaissent en onglets à côté du nom du groupe. Fonctionne lorsque le dock est en bas ou en haut.",
     "AltTabScopeAllMonitors": "Tous les écrans",
     "WindowCloseStillOpen": "La fenêtre est toujours ouverte. L’application peut nécessiter une confirmation ou des autorisations supplémentaires.",
     "AltTabScopeCurrentMonitor": "Cet écran uniquement",

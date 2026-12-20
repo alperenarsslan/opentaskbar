@@ -209,6 +209,8 @@
     "SettingDescWeatherPlace": "輸入區或街區名稱，以取得大城市中更精確的天氣預報。"
   },
   "other": {
+    "GroupWindowTabs": "將群組內開啟的視窗顯示為分頁",
+    "GroupWindowTabsDescription": "群組內應用程式的視窗會以分頁形式顯示在群組名稱旁。停駐列位於底部或頂端時有效。",
     "AltTabScopeAllMonitors": "所有螢幕",
     "WindowCloseStillOpen": "視窗仍然開啟。應用程式可能需要確認或額外權限。",
     "AltTabScopeCurrentMonitor": "僅此螢幕",

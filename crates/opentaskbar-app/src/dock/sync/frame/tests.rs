@@ -263,6 +263,7 @@ impl Case {
             &scratch.merge_spans,
             0,
             frame.scroll.apps_start_x + 96.0,
+            |_| false,
         ));
         let max = profile_max_scale_with_animations(&self.settings, &self.animations);
         let lifts = self.scales.map(|scale| {
