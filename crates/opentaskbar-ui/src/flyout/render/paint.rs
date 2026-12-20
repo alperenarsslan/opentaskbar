@@ -7916,13 +7916,13 @@ pub fn render_spec_to_bgra(
     ))
 }
 
-pub(crate) fn offscreen_state(
+pub(crate) fn offscreen_state<'a>(
     spec: &FlyoutSpec,
     is_dark: bool,
     dpi: f32,
     hover_pt: Option<(f32, f32)>,
     border_override: Option<BorderStyle>,
-) -> FlyoutState<'static> {
+) -> FlyoutState<'a> {
     let safe_dpi = if dpi.is_finite() && dpi > 0.0 {
         dpi.max(0.5)
     } else {

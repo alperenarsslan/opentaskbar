@@ -211,6 +211,11 @@
   "other": {
     "GroupWindowTabs": "Показувати відкриті вікна групи як вкладки",
     "GroupWindowTabsDescription": "Вікна програм групи відображаються вкладками поруч із назвою групи. Працює, коли док розташований знизу або зверху.",
+    "GroupTabStyle": "Вигляд вкладок групи",
+    "GroupTabStyleTitle": "Піктограма й заголовок",
+    "GroupTabStyleIcon": "Лише піктограма",
+    "GroupTabScale": "Розмір вкладок групи",
+    "GroupTabScaleDescription": "За 100% піктограми вкладок такі самі за розміром, як інші піктограми дока.",
     "AltTabScopeAllMonitors": "Усі екрани",
     "WindowCloseStillOpen": "Вікно досі відкрите. Застосунок може потребувати підтвердження або додаткових дозволів.",
     "AltTabScopeCurrentMonitor": "Лише цей екран",

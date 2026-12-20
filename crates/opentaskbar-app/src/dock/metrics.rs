@@ -268,6 +268,7 @@ pub fn is_sizing_only_change(current: &DockSettings, next: &DockSettings) -> boo
     probe.dock_height_mode = next.dock_height_mode;
     probe.dock_scale = next.dock_scale;
     probe.dock_icon_scale = next.dock_icon_scale;
+    probe.group_tab_scale = next.group_tab_scale;
     probe.dock_icon_padding = next.dock_icon_padding;
     probe.dock_bottom_gap_pixels = next.dock_bottom_gap_pixels;
     probe.dock_top_gap_pixels = next.dock_top_gap_pixels;

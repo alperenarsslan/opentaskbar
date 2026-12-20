@@ -4648,6 +4648,7 @@ fn only_size_edits_take_the_live_resize_path() {
     sized.size = opentaskbar_core::settings::DockSize::ExtraSmall;
     sized.dock_scale = 0.5;
     sized.dock_icon_scale = 1.1;
+    sized.group_tab_scale = 0.8;
     sized.dock_icon_padding = 4;
     sized.dock_bottom_gap_pixels = 12;
     assert!(is_sizing_only_change(&current, &sized));
@@ -4671,8 +4672,9 @@ fn saved_size_edits_still_take_the_live_resize_path_after_a_reload() {
 
     save_to(&path, &DockSettings::default()).expect("save");
     let mut current = load_from(&path);
-    let edits: [fn(&mut DockSettings); 5] = [
+    let edits: [fn(&mut DockSettings); 6] = [
         |s| s.dock_scale = 0.57,
+        |s| s.group_tab_scale = 0.91,
         |s| s.dock_icon_scale = 0.83,
         |s| s.dock_icon_padding = -9,
         |s| s.dock_bottom_gap_pixels = 18,

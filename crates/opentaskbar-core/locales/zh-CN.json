@@ -211,6 +211,11 @@
   "other": {
     "GroupWindowTabs": "将组内打开的窗口显示为标签页",
     "GroupWindowTabsDescription": "组内应用的窗口会以标签页形式显示在组名旁边。停靠栏位于底部或顶部时有效。",
+    "GroupTabStyle": "组标签页样式",
+    "GroupTabStyleTitle": "图标和标题",
+    "GroupTabStyleIcon": "仅图标",
+    "GroupTabScale": "组标签页大小",
+    "GroupTabScaleDescription": "设为 100% 时，标签页图标与停靠栏中的其他图标一样大。",
     "AltTabScopeAllMonitors": "所有屏幕",
     "WindowCloseStillOpen": "窗口仍然打开。应用可能需要确认或其他权限。",
     "AltTabScopeCurrentMonitor": "仅此屏幕",

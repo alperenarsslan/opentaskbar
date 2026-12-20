@@ -632,7 +632,7 @@ impl DockState {
                 }
             } else if self.slots[idx].strip.is_some() {
                 self.slot_visuals[idx].hide_icon();
-                self.draw_group_strip(idx, slot_center + slide_x, icon_base_bottom);
+                self.draw_group_strip(idx, slot_center + slide_x, pill_top);
             } else {
                 if let Some(strip) = &self.slot_visuals[idx].strip {
                     strip.hide();

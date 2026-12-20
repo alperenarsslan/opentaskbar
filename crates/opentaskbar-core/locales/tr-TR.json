@@ -211,6 +211,11 @@
   "other": {
     "GroupWindowTabs": "Grubun açık pencerelerini sekme olarak göster",
     "GroupWindowTabsDescription": "Gruptaki uygulamaların pencereleri grup adının yanında sekme olarak görünür. Dock altta veya üstteyken çalışır.",
+    "GroupTabStyle": "Grup sekmesi görünümü",
+    "GroupTabStyleTitle": "Simge ve başlık",
+    "GroupTabStyleIcon": "Yalnızca simge",
+    "GroupTabScale": "Grup sekmesi boyutu",
+    "GroupTabScaleDescription": "%100’de sekme simgeleri dock’taki diğer simgelerle aynı büyüklüktedir.",
     "AltTabScopeAllMonitors": "Tüm ekranlar",
     "WindowCloseStillOpen": "Pencere hâlâ açık. Uygulama onay veya ek izin gerektiriyor olabilir.",
     "AltTabScopeCurrentMonitor": "Yalnızca bu ekran",

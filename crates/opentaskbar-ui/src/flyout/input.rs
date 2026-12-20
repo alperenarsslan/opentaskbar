@@ -451,7 +451,13 @@ impl FlyoutState<'_> {
         {
             return;
         }
-        let outside = group_is_grid(&self.targets, drag.group)
+        // Only app tiles can leave a flyout; list rows just reorder inside it.
+        let holds_app_tiles = self
+            .spec
+            .blocks
+            .iter()
+            .any(|block| matches!(block, FlyoutBlock::AppTileGrid(_)));
+        let outside = holds_app_tiles
             && !((0..self.width_px).contains(&x) && (0..self.height_px).contains(&y));
         let to = Some(if outside {
             drag.from

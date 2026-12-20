@@ -211,6 +211,11 @@
   "other": {
     "GroupWindowTabs": "將群組內開啟的視窗顯示為分頁",
     "GroupWindowTabsDescription": "群組內應用程式的視窗會以分頁形式顯示在群組名稱旁。停駐列位於底部或頂端時有效。",
+    "GroupTabStyle": "群組分頁樣式",
+    "GroupTabStyleTitle": "圖示與標題",
+    "GroupTabStyleIcon": "僅圖示",
+    "GroupTabScale": "群組分頁大小",
+    "GroupTabScaleDescription": "設為 100% 時，分頁圖示與停駐列中的其他圖示一樣大。",
     "AltTabScopeAllMonitors": "所有螢幕",
     "WindowCloseStillOpen": "視窗仍然開啟。應用程式可能需要確認或額外權限。",
     "AltTabScopeCurrentMonitor": "僅此螢幕",

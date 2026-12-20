@@ -35,7 +35,7 @@ use opentaskbar_core::settings::{
     ClockDateLayout, ClockDateStyle, DockContentAlignment, DockGapUnit, DockHeightMode,
     DockPosition, DockSettings, DockSize, DockWidthMode, DynamicIslandClosedDisplay,
     DynamicIslandIdleMode, DynamicIslandLayout, DynamicIslandStyle, DynamicIslandVisibilityMode,
-    MiddleClickAction, SecondaryAppScope, StartButtonAction, StartButtonPlacement,
+    GroupTabStyle, MiddleClickAction, SecondaryAppScope, StartButtonAction, StartButtonPlacement,
     SurfaceBackground, TemperatureUnit, WidgetDensityMode,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};

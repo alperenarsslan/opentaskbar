@@ -211,6 +211,11 @@
   "other": {
     "GroupWindowTabs": "グループの開いているウィンドウをタブで表示",
     "GroupWindowTabsDescription": "グループ内のアプリのウィンドウを、グループ名の横にタブとして表示します。ドックが下または上にあるときに機能します。",
+    "GroupTabStyle": "グループタブの表示",
+    "GroupTabStyleTitle": "アイコンとタイトル",
+    "GroupTabStyleIcon": "アイコンのみ",
+    "GroupTabScale": "グループタブのサイズ",
+    "GroupTabScaleDescription": "100% のとき、タブのアイコンはドックのほかのアイコンと同じ大きさです。",
     "AltTabScopeAllMonitors": "すべての画面",
     "WindowCloseStillOpen": "ウィンドウはまだ開いています。アプリの確認操作または追加の権限が必要な可能性があります。",
     "AltTabScopeCurrentMonitor": "この画面のみ",

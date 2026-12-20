@@ -211,6 +211,11 @@
   "other": {
     "GroupWindowTabs": "Mostrar as janelas abertas do grupo como guias",
     "GroupWindowTabsDescription": "As janelas dos aplicativos de um grupo aparecem como guias ao lado do nome do grupo. Funciona com a dock embaixo ou em cima.",
+    "GroupTabStyle": "Estilo das guias do grupo",
+    "GroupTabStyleTitle": "Ícone e título",
+    "GroupTabStyleIcon": "Somente ícone",
+    "GroupTabScale": "Tamanho das guias do grupo",
+    "GroupTabScaleDescription": "Em 100%, os ícones das guias têm o mesmo tamanho dos outros ícones da dock.",
     "AltTabScopeAllMonitors": "Todas as telas",
     "WindowCloseStillOpen": "A janela ainda está aberta. O aplicativo pode exigir confirmação ou permissões adicionais.",
     "AltTabScopeCurrentMonitor": "Somente esta tela",

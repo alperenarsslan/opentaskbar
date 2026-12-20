@@ -211,6 +211,11 @@
   "other": {
     "GroupWindowTabs": "Mostrar las ventanas abiertas del grupo como pestañas",
     "GroupWindowTabsDescription": "Las ventanas de las aplicaciones de un grupo aparecen como pestañas junto al nombre del grupo. Funciona con el dock abajo o arriba.",
+    "GroupTabStyle": "Estilo de las pestañas del grupo",
+    "GroupTabStyleTitle": "Icono y título",
+    "GroupTabStyleIcon": "Solo icono",
+    "GroupTabScale": "Tamaño de las pestañas del grupo",
+    "GroupTabScaleDescription": "Al 100 %, los iconos de las pestañas son tan grandes como los demás iconos del dock.",
     "AltTabScopeAllMonitors": "Todas las pantallas",
     "WindowCloseStillOpen": "La ventana sigue abierta. Es posible que la aplicación requiera confirmación o permisos adicionales.",
     "AltTabScopeCurrentMonitor": "Solo esta pantalla",

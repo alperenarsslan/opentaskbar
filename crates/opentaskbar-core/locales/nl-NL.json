@@ -211,6 +211,11 @@
   "other": {
     "GroupWindowTabs": "Open groepsvensters als tabbladen tonen",
     "GroupWindowTabsDescription": "Vensters van apps in een groep verschijnen als tabbladen naast de groepsnaam. Werkt als het dock onder- of bovenaan staat.",
+    "GroupTabStyle": "Stijl van groepstabbladen",
+    "GroupTabStyleTitle": "Pictogram en titel",
+    "GroupTabStyleIcon": "Alleen pictogram",
+    "GroupTabScale": "Grootte van groepstabbladen",
+    "GroupTabScaleDescription": "Bij 100% zijn de tabbladpictogrammen even groot als de andere dockpictogrammen.",
     "AltTabScopeAllMonitors": "Alle schermen",
     "WindowCloseStillOpen": "Het venster is nog open. De toepassing heeft mogelijk bevestiging of extra rechten nodig.",
     "AltTabScopeCurrentMonitor": "Alleen dit scherm",

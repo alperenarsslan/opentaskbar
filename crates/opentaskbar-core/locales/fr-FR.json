@@ -211,6 +211,11 @@
   "other": {
     "GroupWindowTabs": "Afficher les fenêtres ouvertes du groupe en onglets",
     "GroupWindowTabsDescription": "Les fenêtres des applications d’un groupe apparaissent en onglets à côté du nom du groupe. Fonctionne lorsque le dock est en bas ou en haut.",
+    "GroupTabStyle": "Style des onglets de groupe",
+    "GroupTabStyleTitle": "Icône et titre",
+    "GroupTabStyleIcon": "Icône seule",
+    "GroupTabScale": "Taille des onglets de groupe",
+    "GroupTabScaleDescription": "À 100 %, les icônes des onglets ont la même taille que les autres icônes du dock.",
     "AltTabScopeAllMonitors": "Tous les écrans",
     "WindowCloseStillOpen": "La fenêtre est toujours ouverte. L’application peut nécessiter une confirmation ou des autorisations supplémentaires.",
     "AltTabScopeCurrentMonitor": "Cet écran uniquement",

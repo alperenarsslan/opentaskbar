@@ -1294,6 +1294,72 @@ fn a_dragged_row_lands_past_the_rows_whose_middle_it_crosses() {
 }
 
 #[test]
+fn an_app_tile_dropped_outside_the_flyout_leaves_the_group() {
+    let drag = |tile_count: u32, moves: &[(i32, i32)]| {
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut on_live = |event| {
+            events.borrow_mut().push(format!("{event:?}"));
+            LiveOutcome::KeepOpen
+        };
+        let tiles = (0..tile_count)
+            .map(|index| super::AppTile {
+                id: 50 + index,
+                title: format!("App {index}"),
+                icon: None,
+                running: false,
+            })
+            .collect();
+        let spec = FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 300.0,
+            blocks: vec![FlyoutBlock::AppTileGrid(tiles)],
+        };
+        let mut state = super::offscreen_state(&spec, true, 1.0, None, None);
+        state.on_live = Some(&mut on_live);
+        let tile = state.targets.iter().find(|tile| tile.id == 50).copied();
+        let (x, y, group) = tile
+            .map(|tile| {
+                let center = |a: i32, b: i32| a.midpoint(b);
+                (
+                    center(tile.rect.left, tile.rect.right),
+                    center(tile.rect.top, tile.rect.bottom),
+                    tile.drag_group.expect("tiles can be dragged"),
+                )
+            })
+            .expect("tile target");
+        state.begin_row_drag(group, 50, x, y);
+        let (mut last_x, mut last_y) = (x, y);
+        for &(dx, dy) in moves {
+            (last_x, last_y) = (x + dx, y + dy);
+            state.move_row_drag(last_x, last_y);
+        }
+        state.handle_lbutton_up(last_x, last_y);
+        drop(state);
+        events.into_inner()
+    };
+
+    let left = [
+        "DragOutside { from: 0, outside: true }",
+        "DropOutside { from: 0 }",
+    ];
+    assert_eq!(drag(3, &[(0, 900)]), left);
+    // The last app of a group can leave it too.
+    assert_eq!(drag(1, &[(0, 900)]), left);
+    // Coming back before the release keeps the app in the group.
+    assert_eq!(
+        drag(3, &[(0, 900), (0, 0)]),
+        [
+            "DragOutside { from: 0, outside: true }",
+            "DragOutside { from: 0, outside: false }"
+        ]
+    );
+    // A press without movement is still a click.
+    assert_eq!(drag(3, &[]), ["Click(50)"]);
+}
+
+#[test]
 fn a_long_check_row_grows_so_its_whole_text_shows() {
     use super::layout::check_row_height_px;
     let short = check_row_height_px("milk", 1.0, 268);

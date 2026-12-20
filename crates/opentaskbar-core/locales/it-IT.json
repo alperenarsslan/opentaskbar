@@ -211,6 +211,11 @@
   "other": {
     "GroupWindowTabs": "Mostra le finestre aperte del gruppo come schede",
     "GroupWindowTabsDescription": "Le finestre delle app di un gruppo appaiono come schede accanto al nome del gruppo. Funziona con il dock in basso o in alto.",
+    "GroupTabStyle": "Stile delle schede del gruppo",
+    "GroupTabStyleTitle": "Icona e titolo",
+    "GroupTabStyleIcon": "Solo icona",
+    "GroupTabScale": "Dimensione delle schede del gruppo",
+    "GroupTabScaleDescription": "Al 100% le icone delle schede sono grandi quanto le altre icone del dock.",
     "AltTabScopeAllMonitors": "Tutti gli schermi",
     "WindowCloseStillOpen": "La finestra è ancora aperta. L’applicazione potrebbe richiedere una conferma o autorizzazioni aggiuntive.",
     "AltTabScopeCurrentMonitor": "Solo questo schermo",

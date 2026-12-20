@@ -122,6 +122,7 @@ impl SettingsView {
             percent_slider_range(dock_metrics::MIN_DOCK_SCALE, dock_metrics::MAX_DOCK_SCALE);
         let (icon_min, icon_steps) =
             percent_slider_range(dock_metrics::MIN_ICON_SCALE, dock_metrics::MAX_ICON_SCALE);
+        let tab_scale_pct = (self.settings.group_tab_scale * 100.0).round() as i32;
         let width_label = self.settings.dock_custom_width_dips.map_or_else(
             || loc::t("DockWidthAuto"),
             |w| {
@@ -801,6 +802,51 @@ impl SettingsView {
                             BoolSwitchBinding::Field {
                                 checked: self.settings.group_window_tabs,
                                 field: |s| &mut s.group_window_tabs,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("GroupTabStyle"),
+                        t,
+                        Some("\u{E8FD}"),
+                        loc::t("GroupTabStyle"),
+                        None,
+                        self.enum_dropdown(
+                            "group-tab-style",
+                            t,
+                            vec![
+                                (loc::t("GroupTabStyleTitle"), GroupTabStyle::IconAndTitle),
+                                (loc::t("GroupTabStyleIcon"), GroupTabStyle::IconOnly),
+                            ],
+                            self.settings.group_tab_style,
+                            |this, style, cx| {
+                                this.settings.group_tab_style = style;
+                                this.auto_save(cx);
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("GroupTabScale"),
+                        t,
+                        Some("\u{E8A3}"),
+                        loc::t("GroupTabScale"),
+                        None,
+                        self.setting_slider(
+                            "group-tab-scale",
+                            t,
+                            (tab_scale_pct - icon_min) as f32 / (icon_steps - 1) as f32,
+                            icon_steps,
+                            loc::t_fmt("Percent", &[&tab_scale_pct.to_string()]),
+                            move |this, i, _, cx| {
+                                let next = f64::from(icon_min + i as i32) / 100.0;
+                                if (this.settings.group_tab_scale - next).abs() > 0.001 {
+                                    this.settings.group_tab_scale = next;
+                                    this.live_save(cx);
+                                }
                             },
                             cx,
                         ),

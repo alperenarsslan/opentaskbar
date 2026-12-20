@@ -211,6 +211,11 @@
   "other": {
     "GroupWindowTabs": "Show open group windows as tabs",
     "GroupWindowTabsDescription": "Windows of apps in a group appear as tabs next to the group name. Works when the dock is at the bottom or top.",
+    "GroupTabStyle": "Group tab style",
+    "GroupTabStyleTitle": "Icon and title",
+    "GroupTabStyleIcon": "Icon only",
+    "GroupTabScale": "Group tab size",
+    "GroupTabScaleDescription": "At 100%, tab icons are as large as the other dock icons.",
     "AltTabScopeAllMonitors": "All screens",
     "WindowCloseStillOpen": "The window is still open. The application may require confirmation or additional permission.",
     "AltTabScopeCurrentMonitor": "This screen only",

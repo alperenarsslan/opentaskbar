@@ -305,6 +305,17 @@ pub enum MiddleClickAction {
     Unknown,
 }
 
+/// What the window tabs of an app group show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GroupTabStyle {
+    #[default]
+    IconAndTitle,
+    IconOnly,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FisheyeIntensity {
     Low,
@@ -524,6 +535,7 @@ pub mod dock_metrics {
     pub const MIN_DOCK_SCALE: f64 = 0.5;
     pub const MAX_DOCK_SCALE: f64 = 1.5;
     /// User range of `DockIconScale`: icon artwork size relative to the preset.
+    /// `GroupTabScale` shares it, relative to the resulting icon size.
     pub const MIN_ICON_SCALE: f64 = 0.7;
     pub const MAX_ICON_SCALE: f64 = 1.2;
     /// Smallest shelf, cell and icon any preset/scale combination can produce.
@@ -1156,6 +1168,9 @@ pub struct DockSettings {
     pub show_desktop_all_monitors: bool,
     /// Show the open windows of an app group as tabs next to the group's name.
     pub group_window_tabs: bool,
+    pub group_tab_style: GroupTabStyle,
+    /// Size of the group tabs relative to the dock's app icons.
+    pub group_tab_scale: f64,
     pub dock_custom_width_dips: Option<f32>,
     pub reveal_dock_on_win_key: bool,
     pub current_desktop_only: bool,
@@ -1537,6 +1552,8 @@ impl Default for DockSettings {
             show_desktop_button: true,
             show_desktop_all_monitors: false,
             group_window_tabs: true,
+            group_tab_style: GroupTabStyle::IconAndTitle,
+            group_tab_scale: 1.0,
             dock_custom_width_dips: None,
             reveal_dock_on_win_key: true,
             current_desktop_only: false,

@@ -613,6 +613,8 @@ pub fn catalog(
                 "",
                 "group tabs open windows chrome sekme grup",
             ),
+            ("GroupTabStyle", "", "group tabs icon only title style"),
+            ("GroupTabScale", "", "group tabs icon size scale percentage"),
             (
                 "SettingShowDesktopAllMonitors",
                 "",

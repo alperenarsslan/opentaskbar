@@ -18,7 +18,6 @@ pub(crate) struct StripPaint {
     pub(crate) unread: bool,
     pub(crate) tabs: Vec<StripTabPaint>,
     pub(crate) strip: GroupStrip,
-    pub(crate) height: f32,
     pub(crate) dpi: f32,
     pub(crate) is_dark: bool,
     pub(crate) ink: design::Rgb,
@@ -54,7 +53,7 @@ impl DcompEngine {
         paint: &StripPaint,
     ) -> Result<IDCompositionSurface> {
         let width_px = (paint.strip.width() * paint.dpi).ceil().max(1.0) as u32;
-        let height_px = (paint.height * paint.dpi).ceil().max(1.0) as u32;
+        let height_px = (paint.strip.rows.height * paint.dpi).ceil().max(1.0) as u32;
         self.draw_surface(width_px, height_px, |dc, _, _| unsafe {
             let previous = set_dpi_transform(dc, paint.dpi);
             let drawn = self.paint_group_strip(dc, paint);
@@ -69,14 +68,14 @@ impl DcompEngine {
         let ink = Ink::new(self, dc, (0.0, 0.0), paint.is_dark)?;
         let strip = &paint.strip;
         let k = strip.scale;
-        let line = 2.5 * k;
-        let bottom = paint.height - line - 2.5 * k;
+        let rows = strip.rows;
+        let bottom = rows.tab_height;
         let radius = 7.0 * k;
         let text_size = STRIP_TEXT_DIPS * k;
         unsafe {
             ink.fill(
-                (0.0, paint.height - line, strip.width(), paint.height),
-                line * 0.5,
+                (0.0, rows.line_top, strip.width(), rows.height),
+                (rows.height - rows.line_top) * 0.5,
                 paint.color,
                 1.0,
             )?;
@@ -131,9 +130,9 @@ impl DcompEngine {
                     0.07
                 };
                 ink.fill((left, 0.0, right, bottom), radius, paint.ink, fill)?;
-                let size = (20.0 * k).min(bottom - 4.0);
+                let size = rows.icon;
                 let icon_left = if strip.titled {
-                    left + 7.0 * k
+                    left + 5.0 * k
                 } else {
                     left + (strip.tab_width - size) * 0.5
                 };

@@ -211,6 +211,11 @@
   "other": {
     "GroupWindowTabs": "Pokaż otwarte okna grupy jako karty",
     "GroupWindowTabsDescription": "Okna aplikacji z grupy pojawiają się jako karty obok nazwy grupy. Działa, gdy dok jest na dole lub u góry.",
+    "GroupTabStyle": "Styl kart grupy",
+    "GroupTabStyleTitle": "Ikona i tytuł",
+    "GroupTabStyleIcon": "Tylko ikona",
+    "GroupTabScale": "Rozmiar kart grupy",
+    "GroupTabScaleDescription": "Przy 100% ikony kart są tak duże jak pozostałe ikony doku.",
     "AltTabScopeAllMonitors": "Wszystkie ekrany",
     "WindowCloseStillOpen": "Okno jest nadal otwarte. Aplikacja może wymagać potwierdzenia lub dodatkowych uprawnień.",
     "AltTabScopeCurrentMonitor": "Tylko ten ekran",
