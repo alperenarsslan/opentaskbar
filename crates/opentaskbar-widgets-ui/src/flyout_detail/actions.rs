@@ -184,9 +184,12 @@ impl WidgetRuntime {
 /// Flyout click ID of the first row in the Keyboard Layout widget flyout.
 const KEYBOARD_ROW_BASE: u32 = 100;
 
-/// Cached Wi-Fi/Bluetooth lists are reused for this long before a silent
-/// background refresh. Reopening the picker inside the window is instant.
-const QUICK_NETWORK_CACHE_TTL: Duration = Duration::from_secs(60);
+/// A cached Bluetooth list is reused for this long before a silent background
+/// refresh. The Wi-Fi list is rescanned on every opening instead: networks such
+/// as a phone hotspot come and go within seconds.
+const QUICK_BLUETOOTH_CACHE_TTL: Duration = Duration::from_secs(60);
+/// While the picker stays open, the Wi-Fi list is rescanned this often.
+const QUICK_WIFI_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct QuickBluetoothRow {
@@ -371,6 +374,86 @@ fn note_quick_bluetooth_limit() {
     }
 }
 
+/// Rescans Wi-Fi on a worker thread unless a scan is already running, and
+/// repaints the picker when the list changed (or always, for a first scan).
+fn start_quick_wifi_scan(wifi_on: bool, bluetooth_on: bool, wifi_silent: bool) {
+    if QUICK_NETWORK_SCANNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("opentaskbar-quick-network".to_owned())
+        .spawn(move || {
+            let scan = quick_network::scan_wifi();
+            let (handle, changed) = {
+                let mut state = quick_network_snapshot()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let changed = state.wifi != scan.networks
+                    || state.wifi_access_denied
+                        != (scan.access == quick_network::WifiAccess::Denied);
+                state.wifi = scan.networks;
+                state.wifi_access_denied = scan.access == quick_network::WifiAccess::Denied;
+                state.loading = false;
+                state.scanned = true;
+                state.refreshed = Some(Instant::now());
+                state.radios = (wifi_on, bluetooth_on);
+                (state.update.clone(), changed)
+            };
+            QUICK_NETWORK_SCANNING.store(false, Ordering::SeqCst);
+            if let Some(update) = handle
+                && (changed || !wifi_silent)
+            {
+                update.notify();
+            }
+        });
+    if spawned.is_err() {
+        QUICK_NETWORK_SCANNING.store(false, Ordering::SeqCst);
+        let mut state = quick_network_snapshot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.loading = false;
+        if !wifi_silent {
+            state.message = Some(loc::t("QuickUnavailable"));
+        }
+    }
+}
+
+/// Keeps the Wi-Fi list fresh while it is on screen: one quiet rescan every
+/// [`QUICK_WIFI_REFRESH_INTERVAL`]. Ends when the flyout closes or when `view`
+/// moves past `generation`, which a flyout bumps as its Wi-Fi list leaves the screen.
+fn keep_quick_wifi_fresh(
+    update: flyout::LiveUpdateHandle,
+    view: Arc<AtomicU64>,
+    generation: u64,
+    wifi_on: bool,
+    bluetooth_on: bool,
+) {
+    const CLOSE_CHECK: Duration = Duration::from_millis(250);
+    let on_screen = move || !update.is_closed() && view.load(Ordering::SeqCst) == generation;
+    let spawned = std::thread::Builder::new()
+        .name("opentaskbar-quick-wifi-refresh".to_owned())
+        .spawn(move || {
+            loop {
+                let due = Instant::now() + QUICK_WIFI_REFRESH_INTERVAL;
+                while Instant::now() < due {
+                    if !on_screen() {
+                        return;
+                    }
+                    std::thread::sleep(CLOSE_CHECK);
+                }
+                if !on_screen() {
+                    return;
+                }
+                start_quick_wifi_scan(wifi_on, bluetooth_on, true);
+            }
+        });
+    if let Err(error) = spawned {
+        opentaskbar_core::log::warn(format!(
+            "Quick Wi-Fi: could not start the periodic refresh: {error}"
+        ));
+    }
+}
+
 fn start_quick_network_scan(
     update: flyout::LiveUpdateHandle,
     wifi_on: bool,
@@ -380,72 +463,31 @@ fn start_quick_network_scan(
     // Wi-Fi and Bluetooth scans run on separate supervised threads: a hung
     // Bluetooth enumeration must not block the Wi-Fi list (or wedge the
     // scanning flag) forever.
-    let (start_wifi, start_bluetooth, wifi_silent, bluetooth_silent) = {
+    let (start_bluetooth, wifi_silent, bluetooth_silent) = {
         let mut state = quick_network_snapshot()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let radios_changed = state.radios != (wifi_on, bluetooth_on);
-        let wifi_stale = state
-            .refreshed
-            .is_none_or(|at| at.elapsed() >= QUICK_NETWORK_CACHE_TTL);
         let bluetooth_stale = state
             .bluetooth_refreshed
-            .is_none_or(|at| at.elapsed() >= QUICK_NETWORK_CACHE_TTL);
+            .is_none_or(|at| at.elapsed() >= QUICK_BLUETOOTH_CACHE_TTL);
         state.update = Some(update);
         state.message = None;
-        let start_wifi = radios_changed || wifi_stale;
         let start_bluetooth = radios_changed || bluetooth_stale;
-        if start_wifi && state.refreshed.is_none() {
+        if state.refreshed.is_none() {
             state.loading = true;
         }
         if start_bluetooth && state.bluetooth_refreshed.is_none() {
             state.bluetooth_loading = true;
         }
         (
-            start_wifi,
             start_bluetooth,
             state.refreshed.is_some(),
             state.bluetooth_refreshed.is_some(),
         )
     };
-    if start_wifi && !QUICK_NETWORK_SCANNING.swap(true, Ordering::SeqCst) {
-        let spawned = std::thread::Builder::new()
-            .name("opentaskbar-quick-network".to_owned())
-            .spawn(move || {
-                let scan = quick_network::scan_wifi();
-                let (handle, changed) = {
-                    let mut state = quick_network_snapshot()
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let changed = state.wifi != scan.networks
-                        || state.wifi_access_denied
-                            != (scan.access == quick_network::WifiAccess::Denied);
-                    state.wifi = scan.networks;
-                    state.wifi_access_denied = scan.access == quick_network::WifiAccess::Denied;
-                    state.loading = false;
-                    state.scanned = true;
-                    state.refreshed = Some(Instant::now());
-                    state.radios = (wifi_on, bluetooth_on);
-                    (state.update.clone(), changed)
-                };
-                QUICK_NETWORK_SCANNING.store(false, Ordering::SeqCst);
-                if let Some(update) = handle
-                    && (changed || !wifi_silent)
-                {
-                    update.notify();
-                }
-            });
-        if spawned.is_err() {
-            QUICK_NETWORK_SCANNING.store(false, Ordering::SeqCst);
-            let mut state = quick_network_snapshot()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.loading = false;
-            if !wifi_silent {
-                state.message = Some(loc::t("QuickUnavailable"));
-            }
-        }
-    }
+    // The cached Wi-Fi list shows at once; this rescan replaces it when done.
+    start_quick_wifi_scan(wifi_on, bluetooth_on, wifi_silent);
     if start_bluetooth && !QUICK_BLUETOOTH_SCANNING.swap(true, Ordering::SeqCst) {
         let spawned = std::thread::Builder::new()
             .name("opentaskbar-quick-bluetooth".to_owned())
@@ -3960,6 +4002,14 @@ impl WidgetRuntime {
                     self.bluetooth_on,
                     bt_live_battery,
                 );
+                // The picker shows its Wi-Fi list for as long as it is open.
+                keep_quick_wifi_fresh(
+                    update.clone(),
+                    Arc::new(AtomicU64::new(0)),
+                    0,
+                    self.wifi_on,
+                    self.bluetooth_on,
+                );
                 let init = self.build_quick_network_spec(is_dark, focus, false);
                 let connect_update = update.clone();
                 show_live!(id, init, |ev| match ev {
@@ -4331,6 +4381,8 @@ impl WidgetRuntime {
                     }
                 };
                 let mut mode = QsView::Home;
+                // Bumped on every entry to and exit from the Wi-Fi view.
+                let wifi_view = Arc::new(AtomicU64::new(0));
                 let mut audio_picker: Option<bool> = None;
                 let init = build_qs_home(self, settings);
                 let qs_options = options.with_wheel_any_slider(0.05).with_background_events();
@@ -4392,6 +4444,14 @@ impl WidgetRuntime {
                                 self.wifi_on,
                                 self.bluetooth_on,
                                 bt_live,
+                            );
+                            let generation = wifi_view.fetch_add(1, Ordering::SeqCst) + 1;
+                            keep_quick_wifi_fresh(
+                                connect_update.clone(),
+                                Arc::clone(&wifi_view),
+                                generation,
+                                self.wifi_on,
+                                self.bluetooth_on,
                             );
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
@@ -4502,6 +4562,9 @@ impl WidgetRuntime {
                         }
                         // Wi-Fi / Bluetooth detail view actions
                         (QsView::Wifi | QsView::Bluetooth, LiveEvent::Click(10)) => {
+                            if mode == QsView::Wifi {
+                                wifi_view.fetch_add(1, Ordering::SeqCst);
+                            }
                             mode = QsView::Home;
                             LiveOutcome::Update(build_qs_home(self, settings))
                         }
