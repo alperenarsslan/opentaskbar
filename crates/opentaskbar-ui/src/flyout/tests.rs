@@ -2962,3 +2962,148 @@ mod tray_grid {
         ));
     }
 }
+
+mod password_field {
+    use super::super::render::offscreen_state;
+    use super::super::{FlyoutButton, delete_last_word, is_password_field, password_submit_button};
+    use super::*;
+
+    const PASSWORD_ID: u32 = 400;
+    const CANCEL_ID: u32 = 304;
+    const CONNECT_ID: u32 = 303;
+
+    fn connect_form(password: bool) -> FlyoutSpec {
+        FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 300.0,
+            blocks: vec![
+                FlyoutBlock::TextInput {
+                    id: PASSWORD_ID,
+                    label: String::new(),
+                    value: String::new(),
+                    numeric: false,
+                    password,
+                    min: 0.0,
+                    max: 0.0,
+                },
+                FlyoutBlock::ButtonBar(vec![
+                    FlyoutButton::new(CANCEL_ID, "Cancel", false),
+                    FlyoutButton::new(CONNECT_ID, "Connect", true),
+                ]),
+            ],
+        }
+    }
+
+    #[test]
+    fn enter_presses_the_primary_button_after_a_password_field_only() {
+        assert_eq!(
+            password_submit_button(&connect_form(true), PASSWORD_ID),
+            Some(CONNECT_ID)
+        );
+        assert_eq!(
+            password_submit_button(&connect_form(false), PASSWORD_ID),
+            None
+        );
+        let mut disabled = connect_form(true);
+        if let FlyoutBlock::ButtonBar(buttons) = &mut disabled.blocks[1] {
+            buttons[1].disabled = true;
+        }
+        assert_eq!(password_submit_button(&disabled, PASSWORD_ID), None);
+    }
+
+    #[test]
+    fn enter_commits_the_password_then_connects() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut on_live = |event| {
+            events.borrow_mut().push(format!("{event:?}"));
+            LiveOutcome::KeepOpen
+        };
+        let mut state = offscreen_state(&connect_form(true), true, 1.0, None, None);
+        state.on_live = Some(&mut on_live);
+        state.begin_editing(PASSWORD_ID);
+        for ch in "pa ss".chars() {
+            state.editing_char(ch);
+        }
+        state.submit_editing();
+        drop(state);
+        assert_eq!(
+            events.into_inner(),
+            [
+                format!("TextCommit {{ id: {PASSWORD_ID}, text: \"pa ss\" }}"),
+                format!("Click({CONNECT_ID})"),
+            ]
+        );
+    }
+
+    #[test]
+    fn ctrl_backspace_clears_a_password_and_deletes_a_word_elsewhere() {
+        let text = |state: &super::super::render::FlyoutState<'_>| {
+            state.editing.as_ref().map(|(_, text)| text.clone())
+        };
+        let mut state = offscreen_state(&connect_form(true), true, 1.0, None, None);
+        state.begin_editing(PASSWORD_ID);
+        for ch in "two words".chars() {
+            state.editing_char(ch);
+        }
+        state.editing_delete_word();
+        assert_eq!(text(&state).as_deref(), Some(""));
+
+        let mut state = offscreen_state(&connect_form(false), true, 1.0, None, None);
+        state.begin_editing(PASSWORD_ID);
+        for ch in "two words".chars() {
+            state.editing_char(ch);
+        }
+        state.editing_delete_word();
+        assert_eq!(text(&state).as_deref(), Some("two "));
+    }
+
+    #[test]
+    fn delete_last_word_takes_the_word_and_its_trailing_spaces() {
+        let cases = [
+            ("", "", false),
+            ("one", "", true),
+            ("one two", "one ", true),
+            ("one two  ", "one ", true),
+            ("çay şeker", "çay ", true),
+            ("   ", "", true),
+        ];
+        for (before, after, changed) in cases {
+            let mut buffer = before.to_owned();
+            assert_eq!(delete_last_word(&mut buffer), changed, "{before:?}");
+            assert_eq!(buffer, after, "{before:?}");
+        }
+    }
+
+    #[test]
+    fn the_eye_reveals_until_the_password_field_goes_away() {
+        let mut state = offscreen_state(&connect_form(true), true, 1.0, None, None);
+        assert!(is_password_field(&state.spec, PASSWORD_ID));
+        let field = state
+            .targets
+            .iter()
+            .find(|target| target.id == PASSWORD_ID)
+            .copied()
+            .expect("password field target");
+        let y = field.rect.top.midpoint(field.rect.bottom);
+        // A click in the text area only starts editing.
+        state.handle_lbutton_down(field.rect.left + 4, y);
+        assert!(state.editing.is_some());
+        assert_eq!(state.revealed_password, None);
+        // The eye button at the right end toggles the text, keeping what was typed.
+        state.editing_char('x');
+        state.handle_lbutton_down(field.rect.right - 4, y);
+        assert_eq!(state.revealed_password, Some(PASSWORD_ID));
+        assert_eq!(
+            state.editing.as_ref().map(|(_, text)| text.as_str()),
+            Some("x")
+        );
+        state.handle_lbutton_down(field.rect.right - 4, y);
+        assert_eq!(state.revealed_password, None);
+        // Shown, then the form closes: a later password field starts hidden.
+        state.toggle_password_reveal(PASSWORD_ID);
+        state.apply_live_spec(connect_form(false));
+        assert_eq!(state.revealed_password, None);
+    }
+}

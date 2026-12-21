@@ -8,10 +8,35 @@ use crate::touch::win32::DecodedTouch;
 use crate::touch::{TouchEvent, TouchGesture};
 use std::cell::RefCell;
 use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CAPITAL, VK_F8, VK_V};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     KillTimer, PM_REMOVE, PeekMessageW, PostMessageW, SWP_NOCOPYBITS, SetTimer, WM_CLOSE,
-    WM_CONTEXTMENU, WM_TOUCH,
+    WM_CONTEXTMENU, WM_SYSKEYDOWN, WM_TOUCH,
 };
+
+fn caps_lock_on() -> bool {
+    // SAFETY: GetKeyState only reads this thread's keyboard state.
+    let state = unsafe { GetKeyState(VK_CAPITAL as i32) };
+    state & 1 != 0
+}
+
+/// Ctrl is held without Alt, so the key is an editing shortcut (Ctrl+Alt is AltGr).
+fn ctrl_shortcut() -> bool {
+    // SAFETY: GetKeyState only reads this thread's keyboard state.
+    unsafe { GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_MENU as i32) >= 0 }
+}
+
+/// Removes the word before the end of `buffer` with the spaces after it, as
+/// Ctrl+Backspace does. Returns whether anything was removed.
+pub(crate) fn delete_last_word(buffer: &mut String) -> bool {
+    let trimmed = buffer.trim_end();
+    let word_start = trimmed.rfind(char::is_whitespace).map_or(0, |index| {
+        index + trimmed[index..].chars().next().map_or(1, char::len_utf8)
+    });
+    let changed = word_start < buffer.len();
+    buffer.truncate(word_start);
+    changed
+}
 
 /// Focus-loss close delay; long enough for a capture overlay to take over.
 const BLUR_CLOSE_DELAY_MS: u32 = 180;
@@ -510,6 +535,13 @@ impl FlyoutState<'_> {
     }
 
     pub(crate) fn apply_live_spec(&mut self, next: FlyoutSpec) {
+        if self
+            .revealed_password
+            .is_some_and(|id| !is_password_field(&next, id))
+        {
+            // A password field shown again later starts hidden.
+            self.revealed_password = None;
+        }
         self.tray_click.remap_rows(&self.spec, &next);
         let view_switched = is_tray_manage_view(&self.spec) != is_tray_manage_view(&next);
         if view_switched {
@@ -766,6 +798,24 @@ impl FlyoutState<'_> {
         if let Some(value) = initial {
             self.editing = Some((id, value));
             self.editing_all_selected = false;
+            if self.revealed_password != Some(id) {
+                self.revealed_password = None;
+            }
+            self.caps_lock_on = caps_lock_on();
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+        }
+    }
+
+    /// The eye button (or Alt+F8) shows or hides password field `id`'s text.
+    pub(crate) fn toggle_password_reveal(&mut self, id: u32) {
+        self.revealed_password = (self.revealed_password != Some(id)).then_some(id);
+        unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+    }
+
+    /// Caps Lock was pressed: a password field shows or drops its warning.
+    pub(crate) fn refresh_caps_lock(&mut self) {
+        let on = caps_lock_on();
+        if std::mem::replace(&mut self.caps_lock_on, on) != on {
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
         }
     }
@@ -797,9 +847,27 @@ impl FlyoutState<'_> {
 
     /// Enter a printable character into the active C2 `TextInput` editor.
     pub(crate) fn editing_char(&mut self, ch: char) {
-        let Some(id) = self.editing.as_ref().map(|(id, _)| *id) else {
+        self.editing_insert(ch.encode_utf8(&mut [0; 4]));
+    }
+
+    /// Ctrl+V: inserts the clipboard's text as if it were typed, so the field's
+    /// character rules and limit still apply.
+    pub(crate) fn editing_paste(&mut self) {
+        let Some((_, _, max_chars)) = self.editing_rules() else {
             return;
         };
+        // SAFETY: `self.hwnd` is this thread's live flyout window.
+        let text = unsafe {
+            opentaskbar_platform::clipboard_history::read_clipboard_text(self.hwnd, max_chars)
+        };
+        if let Some(text) = text {
+            self.editing_insert(&text);
+        }
+    }
+
+    /// `(digits only, numeric, character limit)` of the field being edited.
+    fn editing_rules(&self) -> Option<(bool, bool, usize)> {
+        let id = self.editing.as_ref().map(|(id, _)| *id)?;
         let is_number = self.spec.blocks.iter().any(|block| {
             matches!(
                 block,
@@ -841,25 +909,35 @@ impl FlyoutState<'_> {
                 })
                 .unwrap_or(MAX_TEXT_CHARS)
         };
-        let replace = self.editing_all_selected && !ch.is_control();
+        Some((is_number, numeric, max_chars))
+    }
+
+    /// Types `text` at the end of the field, or in place of its Ctrl+A selection.
+    /// Characters the field does not accept are skipped.
+    fn editing_insert(&mut self, text: &str) {
+        let Some((is_number, numeric, max_chars)) = self.editing_rules() else {
+            return;
+        };
+        let replace = self.editing_all_selected;
         let changed = self.editing.as_mut().is_some_and(|(_, buf)| {
-            if replace {
-                let mut typed = String::new();
-                let accepted = push_char(&mut typed, ch, numeric, max_chars);
-                if accepted {
-                    *buf = typed;
-                }
-                accepted
-            } else if is_number {
-                if ch.is_ascii_digit() && buf.chars().count() < 6 {
-                    buf.push(ch);
-                    true
+            let mut replacement = String::new();
+            let typed = if replace { &mut replacement } else { &mut *buf };
+            let mut accepted = false;
+            for ch in text.chars() {
+                accepted |= if is_number {
+                    let fits = ch.is_ascii_digit() && typed.chars().count() < max_chars;
+                    if fits {
+                        typed.push(ch);
+                    }
+                    fits
                 } else {
-                    false
-                }
-            } else {
-                push_char(buf, ch, numeric, max_chars)
+                    push_char(typed, ch, numeric, max_chars)
+                };
             }
+            if replace && accepted {
+                *buf = replacement;
+            }
+            accepted
         });
         if changed {
             self.editing_all_selected = false;
@@ -945,6 +1023,41 @@ impl FlyoutState<'_> {
         {
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
             self.notify_editable_change();
+        }
+    }
+
+    /// Ctrl+Backspace: deletes the word before the caret. A password field is
+    /// cleared instead, so its words are never told apart.
+    pub(crate) fn editing_delete_word(&mut self) {
+        let password = self
+            .editing
+            .as_ref()
+            .is_some_and(|(id, _)| is_password_field(&self.spec, *id));
+        if self.editing_all_selected || password {
+            self.editing_delete();
+            return;
+        }
+        if let Some((_, buf)) = self.editing.as_mut()
+            && delete_last_word(buf)
+        {
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            self.notify_editable_change();
+        }
+    }
+
+    /// Enter in a single-line field: commits it, and in a password field also
+    /// presses the primary button below it (such as Connect).
+    pub(crate) fn submit_editing(&mut self) {
+        let submit = self
+            .editing
+            .as_ref()
+            .and_then(|(id, _)| Some((*id, password_submit_button(&self.spec, *id)?)));
+        self.commit_editing();
+        if let Some((field, button)) = submit
+            && !self.closing
+            && password_submit_button(&self.spec, field) == Some(button)
+        {
+            self.dispatch_live(LiveEvent::Click(button));
         }
     }
 
@@ -1378,11 +1491,17 @@ impl FlyoutState<'_> {
         }
         if let Some(target) = self.hit_at(x, y) {
             if target.is_text {
-                // C2 TextInput: clicking the field starts in-place editing.
+                // C2 TextInput: clicking the field starts in-place editing; a click
+                // in the field being edited keeps what was typed.
                 if self.editing.as_ref().is_none_or(|(id, _)| *id != target.id) {
                     self.commit_editing();
+                    self.begin_editing(target.id);
                 }
-                self.begin_editing(target.id);
+                let reveal_left =
+                    target.rect.right - (PASSWORD_REVEAL_DIPS * self.dpi).round() as i32;
+                if x >= reveal_left && is_password_field(&self.spec, target.id) {
+                    self.toggle_password_reveal(target.id);
+                }
             } else if (target.is_slider || target.is_seek) && self.on_live.is_some() {
                 // SAFETY: the flyout HWND belongs to this thread.
                 unsafe {
@@ -2241,14 +2360,13 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 {
                     state.editing_newline();
                 }
-                VK_RETURN => state.commit_editing(),
+                VK_RETURN => state.submit_editing(),
                 VK_ESCAPE => state.cancel_editing(),
+                VK_BACK if ctrl_shortcut() => state.editing_delete_word(),
                 VK_BACK => state.editing_backspace(),
-                VK_A if unsafe { GetKeyState(VK_CONTROL as i32) } < 0
-                    && unsafe { GetKeyState(VK_MENU as i32) } >= 0 =>
-                {
-                    state.editing_select_all();
-                }
+                VK_A if ctrl_shortcut() => state.editing_select_all(),
+                VK_V if ctrl_shortcut() => state.editing_paste(),
+                VK_CAPITAL => state.refresh_caps_lock(),
                 VK_LEFT | VK_RIGHT => state.clear_selection(),
                 VK_DELETE => state.editing_delete(),
                 VK_TAB => {
@@ -2257,6 +2375,16 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 }
                 _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
             }
+            0
+        }
+        WM_SYSKEYDOWN
+            if wparam == VK_F8 as usize
+                && !state.closing
+                && let Some(id) = state.editing.as_ref().map(|(id, _)| *id)
+                && is_password_field(&state.spec, id) =>
+        {
+            // Alt+F8 shows or hides the password, as in Windows sign-in fields.
+            state.toggle_password_reveal(id);
             0
         }
         WM_CHAR if state.editing.is_some() && !state.closing => {

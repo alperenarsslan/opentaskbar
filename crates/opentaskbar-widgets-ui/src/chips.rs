@@ -17,6 +17,22 @@ pub const STOPWATCH_TEXT_GAP_DIPS: f32 = 2.0;
 pub const TIMED_CHIP_BUTTON_MAX_DIPS: f32 = 25.0;
 pub const TIMED_CHIP_BUTTON_INSET_DIPS: f32 = 7.0;
 
+/// Where a click on the Quick Settings chip goes. With radio clicks set not to toggle,
+/// the Wi-Fi and Bluetooth icons open their list, as their chevron does.
+fn radio_click_target(
+    target: Option<QuickSettingsTarget>,
+    settings: &DockSettings,
+) -> Option<QuickSettingsTarget> {
+    match target {
+        Some(QuickSettingsTarget::Toggle(
+            module @ (QuickSettingsModule::Wifi | QuickSettingsModule::Bluetooth),
+        )) if !settings.quick_settings_radio_click_toggles() => {
+            Some(QuickSettingsTarget::Picker(module))
+        }
+        other => other,
+    }
+}
+
 fn weather_tooltip(
     cache: &Mutex<telemetry::WeatherCache>,
     settings: &DockSettings,
@@ -1726,9 +1742,12 @@ impl WidgetRuntime {
                     }
                 }
             }
-            "quicksettings" => match sub
-                .and_then(|zone| quick_settings_target(self.quick_settings_modules(settings), zone))
-            {
+            "quicksettings" => match radio_click_target(
+                sub.and_then(|zone| {
+                    quick_settings_target(self.quick_settings_modules(settings), zone)
+                }),
+                settings,
+            ) {
                 Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Wifi)) => loc::t_fmt(
                     "RadioWifiStatus",
                     &[&radio_label(self.wifi_on, self.radio_loading)],
@@ -2426,7 +2445,7 @@ impl WidgetRuntime {
             "quicksettings" => {
                 let modules = self.quick_settings_modules(settings);
                 let zone = quick_settings_zone(modules.iter().copied(), rel_x_dips, width_dips);
-                match quick_settings_target(modules, zone) {
+                match radio_click_target(quick_settings_target(modules, zone), settings) {
                     Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Wifi)) => {
                         self.toggle_radio("wifi");
                         DirectClickOutcome::Handled
@@ -2820,6 +2839,26 @@ mod chip_behavior_tests {
         assert_eq!(full_rows.len(), 2);
         assert!(full_rows[0].1.contains(" / "));
         assert!(full_rows[1].1.contains(" / "));
+    }
+
+    #[test]
+    fn radio_icons_open_their_list_when_clicks_must_not_toggle() {
+        use QuickSettingsModule::{Bluetooth, NightLight, Wifi};
+        let mut settings = DockSettings::default();
+        let toggle = |module| Some(QuickSettingsTarget::Toggle(module));
+        assert_eq!(radio_click_target(toggle(Wifi), &settings), toggle(Wifi));
+        settings.set_quick_settings_radio_click_toggles(false);
+        for module in [Wifi, Bluetooth] {
+            assert_eq!(
+                radio_click_target(toggle(module), &settings),
+                Some(QuickSettingsTarget::Picker(module))
+            );
+        }
+        assert_eq!(
+            radio_click_target(toggle(NightLight), &settings),
+            toggle(NightLight)
+        );
+        assert_eq!(radio_click_target(None, &settings), None);
     }
 
     #[test]

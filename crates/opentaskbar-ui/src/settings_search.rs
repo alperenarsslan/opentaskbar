@@ -1122,6 +1122,13 @@ pub fn catalog(
             "quick settings toggles order wi-fi wifi ethernet cable bluetooth night light notifications bell",
         ),
         (
+            "quicksettings",
+            "QuickSettingsRadioClickToggles",
+            "WidgetQuickSettings",
+            "QuickSettingsRadioClickToggles",
+            "quick settings wi-fi wifi bluetooth click turn off toggle accidental network list",
+        ),
+        (
             "brightness",
             "BrightnessUnison",
             "WidgetBrightness",

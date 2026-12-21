@@ -72,6 +72,8 @@ impl FlyoutState<'_> {
         let row_drag = self.row_drag;
         let editing_state = &self.editing;
         let all_selected = self.editing_all_selected;
+        let revealed_password = self.revealed_password;
+        let caps_lock_on = self.caps_lock_on;
         let keyboard_index = self.keyboard_index;
         let targets = &self.targets;
         let spec = &self.spec;
@@ -4681,18 +4683,19 @@ impl FlyoutState<'_> {
                             border_col,
                             1.0,
                         );
+                        let masked = *password && revealed_password != Some(*id);
                         let shown = if editing {
                             let buf = editing_state
                                 .as_ref()
                                 .map(|(_, b)| b.as_str())
                                 .unwrap_or("");
                             let caret = if all_selected { "" } else { "|" };
-                            if *password {
+                            if masked {
                                 format!("{}{caret}", "•".repeat(buf.chars().count()))
                             } else {
                                 format!("{buf}{caret}")
                             }
-                        } else if *password {
+                        } else if masked {
                             "•".repeat(value.chars().count())
                         } else if value.is_empty()
                             && let Some(ph) = inline_placeholder
@@ -4709,7 +4712,14 @@ impl FlyoutState<'_> {
                         let text_rect = d2d_rect(
                             pad_f + text_left_pad,
                             box_top,
-                            pad_f + content_wf - if *numeric { sf(28.0) } else { sf(10.0) },
+                            pad_f + content_wf
+                                - if *password {
+                                    sf(PASSWORD_REVEAL_DIPS)
+                                } else if *numeric {
+                                    sf(28.0)
+                                } else {
+                                    sf(10.0)
+                                },
                             box_top + box_h,
                         );
                         let input_fg = if editing { text_fg } else { muted_fg };
@@ -4782,6 +4792,48 @@ impl FlyoutState<'_> {
                                 input_fg,
                                 *numeric,
                             );
+                        }
+                        if *password {
+                            // Eye button: View while hidden, Hide while the text shows.
+                            d2d.draw_glyph(
+                                if masked { '\u{E890}' } else { '\u{ED1A}' },
+                                d2d_rect(
+                                    pad_f + content_wf - sf(PASSWORD_REVEAL_DIPS),
+                                    box_top,
+                                    pad_f + content_wf,
+                                    box_top + box_h,
+                                ),
+                                sf(13.0),
+                                if masked { muted_fg } else { text_fg },
+                            );
+                            if editing && caps_lock_on {
+                                // Below an unlabeled box, else at the right of its label row.
+                                let (warning_rect, align) = if label.is_empty() {
+                                    (
+                                        d2d_rect(
+                                            pad_f,
+                                            box_top + box_h + sf(3.0),
+                                            pad_f + content_wf,
+                                            box_top + box_h + sf(19.0),
+                                        ),
+                                        TextAlign::Left,
+                                    )
+                                } else {
+                                    (
+                                        d2d_rect(pad_f, yf, pad_f + content_wf, yf + sf(16.0)),
+                                        TextAlign::Right,
+                                    )
+                                };
+                                d2d.draw_text(
+                                    &loc::t("PasswordCapsLockOn"),
+                                    warning_rect,
+                                    sf(11.0),
+                                    DWRITE_FONT_WEIGHT_MEDIUM,
+                                    align,
+                                    d2d_rgba(pal.warning, 1.0),
+                                    false,
+                                );
+                            }
                         }
                         if *numeric {
                             d2d.draw_glyph(
@@ -7702,6 +7754,8 @@ pub fn render_flyout_spec_offscreen(
         dragging_slider: None,
         editing: None,
         editing_all_selected: false,
+        revealed_password: None,
+        caps_lock_on: false,
         keyboard_index: None,
         keyboard_navigation: false,
         tracking: false,
@@ -8031,6 +8085,8 @@ pub(crate) fn offscreen_state<'a>(
         dragging_slider: None,
         editing: None,
         editing_all_selected: false,
+        revealed_password: None,
+        caps_lock_on: false,
         keyboard_index: None,
         keyboard_navigation: false,
         tracking: false,

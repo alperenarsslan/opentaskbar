@@ -290,6 +290,8 @@ pub fn show_flyout_impl<'a>(
         dragging_slider: None,
         editing: None,
         editing_all_selected: false,
+        revealed_password: None,
+        caps_lock_on: false,
         keyboard_index: None,
         keyboard_navigation: true,
         tracking: false,

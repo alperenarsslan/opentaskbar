@@ -15,9 +15,11 @@ use opentaskbar_core::local_widget_data::{
 };
 use windows_sys::Win32::Foundation::{GlobalFree, HWND};
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
-use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 
 /// Maximum accepted DIB payload size when writing clipboard images.
 pub const MAX_DIB_BYTES: usize = 16 * 1024 * 1024;
@@ -25,6 +27,46 @@ pub const MAX_DIB_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_IMAGE_SIDE: u32 = 2_048;
 const CF_UNICODETEXT: u32 = 13;
 const CF_DIBV5: u32 = 17;
+
+/// The clipboard's plain text, for pasting into a text field: at most
+/// `max_chars` characters, invalid UTF-16 dropped. `None` when the clipboard
+/// holds no text or cannot be opened.
+///
+/// # Safety
+/// `owner` must be a live window handle owned by the calling thread (or null).
+pub unsafe fn read_clipboard_text(owner: HWND, max_chars: usize) -> Option<String> {
+    // SAFETY: the caller guarantees `owner`; the clipboard is closed below.
+    if unsafe { OpenClipboard(owner) } == 0 {
+        return None;
+    }
+    // SAFETY: the clipboard is open on this thread.
+    let memory = unsafe { GetClipboardData(CF_UNICODETEXT) };
+    let text = (!memory.is_null()).then(|| {
+        // SAFETY: `memory` is the clipboard's CF_UNICODETEXT global block.
+        let size = unsafe { GlobalSize(memory) };
+        // SAFETY: as above; unlocked before the clipboard closes.
+        let pointer = unsafe { GlobalLock(memory) };
+        if pointer.is_null() {
+            return None;
+        }
+        // SAFETY: GlobalSize reports the locked block's length in bytes.
+        let units = unsafe { std::slice::from_raw_parts(pointer.cast::<u16>(), size / 2) };
+        let end = units
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(units.len());
+        let text = char::decode_utf16(units[..end].iter().copied())
+            .filter_map(Result::ok)
+            .take(max_chars)
+            .collect();
+        // SAFETY: this closure took exactly one lock on `memory`.
+        unsafe { GlobalUnlock(memory) };
+        Some(text)
+    });
+    // SAFETY: opened above on this thread.
+    unsafe { CloseClipboard() };
+    text.flatten()
+}
 
 /// Writes `content` to the clipboard owned by `owner` (any top-level window
 /// handle usable with `OpenClipboard`).

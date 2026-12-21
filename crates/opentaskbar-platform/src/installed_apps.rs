@@ -644,19 +644,40 @@ fn installed_app_pin(app: &InstalledApp) -> PinnedApp {
     }
 }
 
+/// Whether two entries are one app. Shell app-list entries with different
+/// parsing names are separate Start items even when they run the same program:
+/// Vivado and its license manager both start through Xilinx's `vvgl.exe`, and
+/// Tcl shells through `cmd.exe`. Those merge only on the same launch spec or AUMID.
+fn same_installed_app(a: &InstalledApp, b: &InstalledApp) -> bool {
+    let (a_pin, b_pin) = (installed_app_pin(a), installed_app_pin(b));
+    if !pins::pins_share_identity(&a_pin, &b_pin) {
+        return false;
+    }
+    match (
+        &a.identity.apps_folder_parsing_name,
+        &b.identity.apps_folder_parsing_name,
+    ) {
+        (Some(a_name), Some(b_name)) if a_name != b_name => {
+            pins::eq_ignore_unicode_case(a.launch_spec.trim(), b.launch_spec.trim())
+                || pins::pin_normalized_aumid(&a_pin)
+                    .is_some_and(|id| pins::pin_normalized_aumid(&b_pin) == Some(id))
+        }
+        _ => true,
+    }
+}
+
 /// Collapses entries that share an app identity, keeping the entry with the
 /// better display name (first-seen wins ties), then sorts by folded name.
 fn finalize_installed_apps(apps: Vec<InstalledApp>) -> Vec<InstalledApp> {
     let mut deduped: Vec<InstalledApp> = Vec::with_capacity(apps.len());
     for app in apps {
-        let pin = installed_app_pin(&app);
         let rank = |app: &InstalledApp| {
             display_name_rank(&app.name, app.identity.apps_folder_parsing_name.as_deref())
         };
         let candidate_rank = rank(&app);
         let existing = deduped
             .iter_mut()
-            .find(|existing| pins::pins_share_identity(&installed_app_pin(existing), &pin));
+            .find(|existing| same_installed_app(existing, &app));
         match existing {
             Some(existing) => {
                 if candidate_rank > rank(existing) {

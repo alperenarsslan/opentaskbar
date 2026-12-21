@@ -124,6 +124,8 @@ fn wifi_security_from_auth(auth: NetworkAuthenticationType) -> WifiSecurity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+// Each flag is an independent fact Windows reports about the network.
+#[allow(clippy::struct_excessive_bools)]
 pub struct WifiNetwork {
     pub ssid: String,
     pub signal_bars: u8,
@@ -137,6 +139,8 @@ pub struct WifiNetwork {
     pub band: Option<WifiBand>,
     /// Coarse security class from the network authentication type.
     pub security: WifiSecurity,
+    /// Windows keeps a profile for it, so it connects without asking for the password.
+    pub saved: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,7 +319,7 @@ fn scan_wifi_wlanapi() -> Vec<WifiNetwork> {
     use std::collections::HashMap;
     use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
     use windows_sys::Win32::NetworkManagement::WiFi::{
-        WLAN_AVAILABLE_NETWORK_CONNECTED,
+        WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
         WLAN_AVAILABLE_NETWORK_INCLUDE_ALL_MANUAL_HIDDEN_PROFILES, WLAN_AVAILABLE_NETWORK_LIST,
         WLAN_INTERFACE_INFO_LIST, WlanEnumInterfaces, WlanGetAvailableNetworkList, WlanOpenHandle,
     };
@@ -387,6 +391,7 @@ fn scan_wifi_wlanapi() -> Vec<WifiNetwork> {
             let security = wifi_security_from_dot11_auth(network.dot11DefaultAuthAlgorithm);
             let secured = network.bSecurityEnabled != 0 || security != WifiSecurity::Open;
             let connected = (network.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED) != 0;
+            let saved = (network.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE) != 0;
 
             if hidden {
                 if saw_hidden {
@@ -401,6 +406,7 @@ fn scan_wifi_wlanapi() -> Vec<WifiNetwork> {
                     hidden: true,
                     band: None,
                     security,
+                    saved,
                 });
                 continue;
             }
@@ -408,6 +414,7 @@ fn scan_wifi_wlanapi() -> Vec<WifiNetwork> {
             if let Some(&idx) = ssid_index.get(&ssid) {
                 let existing = &mut rows[idx];
                 existing.connected |= connected;
+                existing.saved |= saved;
                 existing.signal_bars = existing.signal_bars.max(signal_bars);
                 continue;
             }
@@ -422,6 +429,7 @@ fn scan_wifi_wlanapi() -> Vec<WifiNetwork> {
                 hidden: false,
                 band: None,
                 security,
+                saved,
             });
         }
     }
@@ -503,6 +511,8 @@ fn scan_wifi_winrt() -> WifiScan {
                     hidden,
                     band,
                     security,
+                    // Filled from the WLAN list in `scan_wifi`; WinRT does not report it.
+                    saved: false,
                 });
             }
             if rows.len() == before {
@@ -517,16 +527,24 @@ fn scan_wifi_winrt() -> WifiScan {
     }
 }
 
+/// The networks Windows found in its last scan, read without scanning again, so
+/// a picker can show them at once while [`scan_wifi`] runs. Bands are unknown here.
+#[must_use]
+pub fn cached_wifi_networks() -> Vec<WifiNetwork> {
+    scan_wifi_wlanapi()
+}
+
 /// Scans every available Wi-Fi network once. Hidden networks (empty SSID)
 /// are kept as `hidden` rows, keyed by BSSID so distinct hidden APs do not
 /// collapse into one entry.
 #[must_use]
 pub fn scan_wifi() -> WifiScan {
-    let winrt = scan_wifi_winrt();
+    let mut winrt = scan_wifi_winrt();
+    let fallback = scan_wifi_wlanapi();
     if winrt.access == WifiAccess::Denied || !winrt.networks.is_empty() {
+        mark_saved_networks(&mut winrt.networks, &fallback);
         return winrt;
     }
-    let fallback = scan_wifi_wlanapi();
     if !fallback.is_empty() {
         return WifiScan {
             access: WifiAccess::Allowed,
@@ -534,6 +552,15 @@ pub fn scan_wifi() -> WifiScan {
         };
     }
     winrt
+}
+
+/// Copies the WLAN list's saved-profile flags onto `networks` by SSID.
+fn mark_saved_networks(networks: &mut [WifiNetwork], wlan: &[WifiNetwork]) {
+    for network in networks.iter_mut().filter(|network| !network.hidden) {
+        network.saved = wlan
+            .iter()
+            .any(|known| known.saved && known.ssid == network.ssid);
+    }
 }
 
 /// Attempts to join one visible network, supplying `password` through
@@ -559,12 +586,20 @@ pub fn connect_wifi_with_password(ssid: &str, password: Option<&str>) -> bool {
         return false;
     };
     for adapter in &adapters {
-        // Cold scans can miss the target SSID; one retry covers the warm-up.
-        for _cycle in 0..2 {
-            if let Ok(scan) = adapter.ScanAsync() {
+        // The picker just listed the network, so the adapter's last report usually
+        // holds it: connect at once and scan only when it does not. Cold scans can
+        // miss the target SSID; a second scan covers the warm-up.
+        for cycle in 0..3 {
+            if cycle > 0
+                && let Ok(scan) = adapter.ScanAsync()
+            {
                 let _ = wait_action(scan, WIFI_TIMEOUT);
             }
-            let networks = wait_for_available_networks(adapter);
+            let networks = if cycle == 0 {
+                collect_available_networks(adapter)
+            } else {
+                wait_for_available_networks(adapter)
+            };
             for network in networks {
                 if network.Ssid().is_ok_and(|value| value == ssid) {
                     let operation = match &credential {

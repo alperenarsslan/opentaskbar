@@ -70,6 +70,20 @@ impl DockSettings {
     pub const QUICK_SETTINGS_ORDER_SETTING: &str = "QuickSettingsOrder";
     /// Holds the disabled modules, so one added by a later version starts out enabled.
     pub const QUICK_SETTINGS_HIDDEN_SETTING: &str = "QuickSettingsHidden";
+    /// Whether clicking the Wi-Fi or Bluetooth icon switches the radio.
+    pub const QUICK_SETTINGS_RADIO_CLICK_SETTING: &str = "QuickSettingsRadioClickToggles";
+
+    /// `true` (the default): clicking the Wi-Fi or Bluetooth icon switches the radio.
+    /// `false`: the click opens its network or device list instead, so a stray click
+    /// never drops the connection.
+    #[must_use]
+    pub fn quick_settings_radio_click_toggles(&self) -> bool {
+        self.extra_bool(Self::QUICK_SETTINGS_RADIO_CLICK_SETTING, true)
+    }
+
+    pub fn set_quick_settings_radio_click_toggles(&mut self, toggles: bool) {
+        self.set_extra_bool(Self::QUICK_SETTINGS_RADIO_CLICK_SETTING, toggles);
+    }
 
     /// Every module in the user's order. Unknown ids are skipped and missing modules follow
     /// in default order.
@@ -198,6 +212,16 @@ mod tests {
             loaded.set_quick_settings_module_enabled(module, false);
         }
         assert_eq!(loaded.visible_quick_settings_modules(true), []);
+    }
+
+    #[test]
+    fn radio_clicks_toggle_until_turned_off_and_the_choice_is_saved() {
+        let mut settings = DockSettings::default();
+        assert!(settings.quick_settings_radio_click_toggles());
+        settings.set_quick_settings_radio_click_toggles(false);
+        let json = serde_json::to_string(&settings).expect("serialize");
+        let loaded: DockSettings = serde_json::from_str(&json).expect("deserialize");
+        assert!(!loaded.quick_settings_radio_click_toggles());
     }
 
     #[test]

@@ -2401,6 +2401,28 @@ impl SettingsView {
                 ),
             );
         }
+        let radio_click_switch = self.bool_switch(
+            SharedString::from("sw-quick-settings-radio-click"),
+            t,
+            BoolSwitchBinding::Custom {
+                checked: self.settings.quick_settings_radio_click_toggles(),
+                on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                    let next = !this.settings.quick_settings_radio_click_toggles();
+                    this.settings.set_quick_settings_radio_click_toggles(next);
+                    this.auto_save(cx);
+                }),
+            },
+            cx,
+        );
+        rows.push(self.setting_row(
+            Some("QuickSettingsRadioClickToggles"),
+            t,
+            None,
+            loc::t("QuickSettingsRadioClickToggles"),
+            Some(loc::t("QuickSettingsRadioClickTogglesDescription").into()),
+            radio_click_switch,
+            SettingRowLayout::Inline,
+        ));
         rows
     }
 
