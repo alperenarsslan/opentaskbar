@@ -2846,8 +2846,7 @@ mod chip_behavior_tests {
         use QuickSettingsModule::{Bluetooth, NightLight, Wifi};
         let mut settings = DockSettings::default();
         let toggle = |module| Some(QuickSettingsTarget::Toggle(module));
-        assert_eq!(radio_click_target(toggle(Wifi), &settings), toggle(Wifi));
-        settings.set_quick_settings_radio_click_toggles(false);
+        // By default a radio icon opens its list.
         for module in [Wifi, Bluetooth] {
             assert_eq!(
                 radio_click_target(toggle(module), &settings),
@@ -2859,6 +2858,8 @@ mod chip_behavior_tests {
             toggle(NightLight)
         );
         assert_eq!(radio_click_target(None, &settings), None);
+        settings.set_quick_settings_radio_click_toggles(true);
+        assert_eq!(radio_click_target(toggle(Wifi), &settings), toggle(Wifi));
     }
 
     #[test]

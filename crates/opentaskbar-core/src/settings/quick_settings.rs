@@ -73,12 +73,12 @@ impl DockSettings {
     /// Whether clicking the Wi-Fi or Bluetooth icon switches the radio.
     pub const QUICK_SETTINGS_RADIO_CLICK_SETTING: &str = "QuickSettingsRadioClickToggles";
 
-    /// `true` (the default): clicking the Wi-Fi or Bluetooth icon switches the radio.
-    /// `false`: the click opens its network or device list instead, so a stray click
-    /// never drops the connection.
+    /// `false` (the default): clicking the Wi-Fi or Bluetooth icon opens its network or
+    /// device list, so a stray click never drops the connection. `true`: the click
+    /// switches the radio.
     #[must_use]
     pub fn quick_settings_radio_click_toggles(&self) -> bool {
-        self.extra_bool(Self::QUICK_SETTINGS_RADIO_CLICK_SETTING, true)
+        self.extra_bool(Self::QUICK_SETTINGS_RADIO_CLICK_SETTING, false)
     }
 
     pub fn set_quick_settings_radio_click_toggles(&mut self, toggles: bool) {
@@ -215,13 +215,13 @@ mod tests {
     }
 
     #[test]
-    fn radio_clicks_toggle_until_turned_off_and_the_choice_is_saved() {
+    fn radio_clicks_open_the_list_until_turned_on_and_the_choice_is_saved() {
         let mut settings = DockSettings::default();
-        assert!(settings.quick_settings_radio_click_toggles());
-        settings.set_quick_settings_radio_click_toggles(false);
+        assert!(!settings.quick_settings_radio_click_toggles());
+        settings.set_quick_settings_radio_click_toggles(true);
         let json = serde_json::to_string(&settings).expect("serialize");
         let loaded: DockSettings = serde_json::from_str(&json).expect("deserialize");
-        assert!(!loaded.quick_settings_radio_click_toggles());
+        assert!(loaded.quick_settings_radio_click_toggles());
     }
 
     #[test]

@@ -656,6 +656,11 @@ impl MediaSessionSnapshot {
             && (preserve_transient_error || preserve_rejected_zero)
             && self.timeline_status == TimelineStatus::Ready
             && self.effective_duration_secs_f64() > 0.0;
+        // Browsers drop the live position now and then; a confirmed live stream keeps
+        // its badge through those inconclusive readings for the same bounded period.
+        let preserve_live_stream = same_track
+            && preserve_transient_error
+            && self.timeline_status == TimelineStatus::LiveStream;
 
         let same_timeline = same_track
             && (preserve_previous_timeline
@@ -703,6 +708,8 @@ impl MediaSessionSnapshot {
             if unconfirmed_midtrack_zero {
                 self.pending_zero_confirm_at.get_or_insert(now);
             }
+        } else if preserve_live_stream {
+            self.can_seek = next.can_seek;
         } else {
             self.position_secs = next.position_secs;
             self.duration_secs = next.duration_secs;
@@ -729,7 +736,9 @@ impl MediaSessionSnapshot {
             } else if !had_session || self.timeline_status == TimelineStatus::LiveStream {
                 TIMELINE_RETRY_GEN.fetch_add(1, Ordering::AcqRel);
                 self.last_valid_timeline_at = None;
-                self.timeline_retry_count = 0;
+                // A confirmed live stream keeps its exhausted retry budget so the next poll of
+                // the same track classifies it as live again instead of restarting as `Pending`.
+                self.timeline_retry_count = if had_session { MAX_TIMELINE_RETRIES } else { 0 };
                 self.timeline_retry_scheduled = false;
                 self.timeline_needs_recovery = false;
             }
@@ -2561,6 +2570,66 @@ mod smtc_policy_tests {
         });
         assert!(!snap.playing);
         assert!(snap.optimistic_playing.is_none());
+    }
+
+    #[test]
+    fn confirmed_live_stream_stays_live_on_the_next_poll() {
+        let t0 = Instant::now();
+        let live_reading = || {
+            Ok(RawTimelineReading {
+                position_secs: Some(120.0),
+                ..RawTimelineReading::default()
+            })
+        };
+        let poll = |snap: &MediaSessionSnapshot| MediaSessionSnapshot {
+            title: "Live Stream".into(),
+            artist: "Channel".into(),
+            source_app_id: "chrome.exe".into(),
+            session_id: "chrome.exe#1".into(),
+            playing: true,
+            timeline_status: classify_timeline_reading(
+                live_reading(),
+                snap.timeline_retry_count,
+                false,
+            )
+            .status,
+            ..Default::default()
+        };
+        let mut snap = MediaSessionSnapshot::default();
+        snap.publish_at(poll(&snap), t0);
+        assert_eq!(snap.timeline_status, TimelineStatus::Pending);
+        snap.timeline_retry_count = MAX_TIMELINE_RETRIES;
+        snap.publish_at(poll(&snap), t0 + Duration::from_secs(2));
+        assert_eq!(snap.timeline_status, TimelineStatus::LiveStream);
+
+        // Later polls of the same stream must not drop back to `Pending` and hide the badge.
+        for second in 3..6 {
+            snap.publish_at(poll(&snap), t0 + Duration::from_secs(second));
+            assert_eq!(snap.timeline_status, TimelineStatus::LiveStream);
+        }
+
+        // A reading without a position is inconclusive: the badge stays while it is brief...
+        let blank = |snap: &MediaSessionSnapshot| MediaSessionSnapshot {
+            timeline_status: classify_timeline_reading(
+                Ok(RawTimelineReading::default()),
+                snap.timeline_retry_count,
+                false,
+            )
+            .status,
+            ..poll(snap)
+        };
+        snap.publish_at(blank(&snap), t0 + Duration::from_secs(6));
+        assert_eq!(snap.timeline_status, TimelineStatus::LiveStream);
+        snap.publish_at(poll(&snap), t0 + Duration::from_secs(7));
+        assert_eq!(snap.timeline_status, TimelineStatus::LiveStream);
+
+        // ...but not when the stream stops reporting a position for longer than the grace period.
+        snap.publish_at(blank(&snap), t0 + Duration::from_secs(8));
+        snap.publish_at(
+            blank(&snap),
+            t0 + Duration::from_secs(9) + TIMELINE_PRESERVE_TTL,
+        );
+        assert_eq!(snap.timeline_status, TimelineStatus::Unknown);
     }
 
     #[test]
