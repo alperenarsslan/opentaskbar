@@ -1423,13 +1423,13 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         // synthetic Win down when a chord follows, and its keyup passes to
         // pair with that replay.
         let mut buffered_state = BUFFERED_WIN_KEY.with(std::cell::Cell::get);
-        let buffered_at_entry = buffered_state;
+        let mut buffered_at_entry = buffered_state;
         let is_win = info.vk_code == VK_LWIN as u32 || info.vk_code == VK_RWIN as u32;
         if is_win && is_key_down && !injected {
             // Auto-repeat of an already-buffered press: swallow without
             // repeating the canvas pre-position below.
-            if buffered_state.is_some_and(|b| b.vk_code == info.vk_code) {
-                let _ = win_tap_decide(
+            if let Some(buffered) = buffered_state.filter(|b| b.vk_code == info.vk_code) {
+                let action = win_tap_decide(
                     &mut buffered_state,
                     WinTapEvent {
                         vk_code: info.vk_code,
@@ -1444,7 +1444,15 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     },
                 );
                 BUFFERED_WIN_KEY.with(|slot| slot.set(buffered_state));
-                return 1;
+                if action != WinTapAction::RecoverLostKeyUp {
+                    return 1;
+                }
+                // The stale press would otherwise keep Win logically down and
+                // turn every later digit into a dock shortcut.
+                opentaskbar_core::log::warn("Win key: recovered a press whose key-up was lost.");
+                release_replayed_win_down(buffered.vk_code as u16);
+                WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
+                buffered_at_entry = None;
             }
             // A real keyboard gesture must not inherit a previous mouse press.
             // Keep injected Win-key fallback events attributed to the dock.

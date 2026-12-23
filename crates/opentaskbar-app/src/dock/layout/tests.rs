@@ -358,6 +358,29 @@ fn win_tap_buffered_key_decision_table() {
     );
     assert_eq!(state, None);
 
+    // A chord whose Win keyup never arrived (Win+L, a skipped hook call): the
+    // next press of that side recovers instead of being swallowed as a repeat,
+    // and is then buffered as a fresh press.
+    assert_eq!(
+        win_tap_decide(&mut state, event(LWIN, true, true, false, true, false)),
+        WinTapAction::SwallowDown
+    );
+    assert_eq!(
+        win_tap_decide(&mut state, event(0x4C, false, true, false, false, false)),
+        WinTapAction::InjectWinDown
+    );
+    assert_eq!(
+        win_tap_decide(&mut state, event(LWIN, true, true, false, true, false)),
+        WinTapAction::RecoverLostKeyUp
+    );
+    assert_eq!(state, None);
+    assert_eq!(
+        win_tap_decide(&mut state, event(LWIN, true, true, false, true, false)),
+        WinTapAction::SwallowDown
+    );
+    assert_eq!(state.map(|b| b.combo_seen), Some(false));
+    state = None;
+
     // The opposite Win side counts as a chord candidate, not a tap end.
     assert_eq!(
         win_tap_decide(&mut state, event(LWIN, true, true, false, true, false)),

@@ -632,6 +632,10 @@ pub enum WinTapAction {
     /// Alone tap the reveal debounce rejected: replay the Win down now and
     /// pass the keyup, so the system still sees a complete native tap.
     InjectWinDownAndPassUp,
+    /// A new press of the buffered side after a chord: its earlier keyup was
+    /// lost (secure desktop, skipped hook). Release the replayed Win down and
+    /// handle this event as a fresh press; the buffer is already cleared.
+    RecoverLostKeyUp,
 }
 
 /// Caller-supplied context for [`win_tap_decide`], consulted only on the
@@ -666,6 +670,12 @@ pub fn win_tap_decide(state: &mut Option<BufferedWinKey>, event: WinTapEvent) ->
         // The buffered side itself: repeats swallow, a keyup ends the press.
         if event.is_win && event.vk_code == buffered.vk_code {
             if event.is_key_down {
+                // Windows stops auto-repeating a held key once another key is
+                // pressed, so after a chord this can only be a new press.
+                if buffered.combo_seen {
+                    *state = None;
+                    return WinTapAction::RecoverLostKeyUp;
+                }
                 return WinTapAction::SwallowDown;
             }
             *state = None;

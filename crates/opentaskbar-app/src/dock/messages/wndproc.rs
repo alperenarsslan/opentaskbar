@@ -1324,6 +1324,13 @@ unsafe extern "system" fn dock_wnd_proc(
                 WTS_SESSION_LOGOFF | WTS_SESSION_LOCK | WTS_SESSION_UNLOCK
             ) {
                 state.reset_transient_ui();
+                if !state.is_secondary {
+                    // The Win-key hook never sees key-ups made on the secure desktop
+                    // (Win+L, Ctrl+Alt+Del). Its buffered or replayed Win press would
+                    // otherwise outlive the lock and turn plain digits into Win+digit
+                    // dock shortcuts; resyncing the hook drops that state.
+                    sync_keyboard_hook(keyboard_hook_required_for(&state.settings));
+                }
             }
             if event == WTS_SESSION_UNLOCK {
                 // A secure-desktop transition can drop key-ups and unregister
