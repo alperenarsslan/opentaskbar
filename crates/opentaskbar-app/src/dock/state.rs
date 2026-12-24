@@ -1873,6 +1873,8 @@ pub struct DockState {
     /// a different display must never hide this dock.
     pub(crate) last_fullscreen_scan: Option<Instant>,
     pub(crate) fullscreen_on_own_monitor: bool,
+    /// The last auto-hide decision kept the dock shown for the Win key or open Start.
+    pub(crate) win_key_hold: bool,
     /// Resize watch on the app holding this monitor fullscreen.
     pub(crate) fullscreen_watch: Option<crate::dock::autohide::FullscreenWatch>,
     /// Latest multi-monitor fullscreen scan. Used only to remove the HWND of an
@@ -2688,6 +2690,7 @@ impl DockState {
             last_fullscreen_scan: None,
             fullscreen_watch: None,
             fullscreen_on_own_monitor: false,
+            win_key_hold: false,
             cached_fullscreen_any_monitor: false,
             cached_anchored: None,
             last_anchor_pending: false,

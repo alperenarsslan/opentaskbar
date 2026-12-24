@@ -842,6 +842,7 @@ impl DockState {
             win_key_grace_active,
             start_menu_open_on_own_monitor,
         );
+        self.win_key_hold = win_key_hold;
         let anchor_pending = opentaskbar_shell::flyout_reposition::anchor_pending();
         if allow_cross_process
             && (anchor_pending != self.last_anchor_pending
@@ -1168,10 +1169,12 @@ impl DockState {
         }
         // A foreground app covering this monitor owns the top of the topmost
         // band. Even a non-activating promotion during its display-mode switch
-        // can minimize a launching fullscreen game, so suppress every raise.
+        // can minimize a launching fullscreen game, so only an explicit Win-key
+        // reveal may raise the dock over it.
         let foreground_fullscreen = self.fullscreen_on_own_monitor
             || win32::is_any_fullscreen_on_monitor_cached(&self.monitor, false);
-        if !topmost_promotion_allowed(self.target_hidden, foreground_fullscreen) {
+        if !topmost_promotion_allowed(self.target_hidden, foreground_fullscreen, self.win_key_hold)
+        {
             return;
         }
         // Screen capture (Win+Shift+S): the overlay owns the top of the
@@ -1393,9 +1396,14 @@ fn covers_monitor(window: (i32, i32, i32, i32), monitor: (i32, i32, i32, i32)) -
 
 /// Topmost promotion is suppressed while a foreground app owns this monitor.
 /// A fullscreen game must keep the top of the topmost band; promoting the dock
-/// during a display-mode switch can minimize it even without activation.
-fn topmost_promotion_allowed(target_hidden: bool, foreground_fullscreen: bool) -> bool {
-    !target_hidden && !foreground_fullscreen
+/// during a display-mode switch can minimize it even without activation. A
+/// Win-key reveal is the user asking for the dock over that app.
+fn topmost_promotion_allowed(
+    target_hidden: bool,
+    foreground_fullscreen: bool,
+    win_key_hold: bool,
+) -> bool {
+    !target_hidden && (!foreground_fullscreen || win_key_hold)
 }
 
 /// Updates the set of monitor-covering windows and reports whether any window
@@ -1499,10 +1507,16 @@ mod tests {
 
     #[test]
     fn topmost_promotion_yields_to_a_foreground_fullscreen_app() {
-        assert!(topmost_promotion_allowed(false, false));
-        assert!(!topmost_promotion_allowed(false, true));
-        assert!(!topmost_promotion_allowed(true, false));
-        assert!(!topmost_promotion_allowed(true, true));
+        assert!(topmost_promotion_allowed(false, false, false));
+        assert!(!topmost_promotion_allowed(false, true, false));
+        assert!(!topmost_promotion_allowed(true, false, false));
+        assert!(!topmost_promotion_allowed(true, true, false));
+    }
+
+    #[test]
+    fn a_win_key_reveal_rises_over_a_fullscreen_app() {
+        assert!(topmost_promotion_allowed(false, true, true));
+        assert!(!topmost_promotion_allowed(true, true, true));
     }
 
     #[test]

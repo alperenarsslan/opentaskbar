@@ -487,7 +487,7 @@ fn down(key: u16) -> bool {
 }
 
 fn win_down() -> bool {
-    down(VK_LWIN) || down(VK_RWIN)
+    down(VK_LWIN) || down(VK_RWIN) || super::run::win_press_buffered()
 }
 
 /// Whether the key that holds the current gesture (Alt, or Win for Win+Tab)
@@ -951,6 +951,7 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                 if post(NAVIGATE, usize::from(direction)) {
                     CONSUMED_TAB_DOWN.with(|slot| slot.set(slot.get() | tab_source));
                     mask_start_menu();
+                    super::run::claim_buffered_win_press();
                     return 1;
                 }
                 retire(owner);

@@ -14,6 +14,10 @@ gated against it by `cargo xtask gate version`.
 
 - Keep the dock usable while an app it launched waits for administrator approval, open the waiting prompt with a click on its dock icon, and apply the auto-hide delay when the pointer only touched the reveal edge.
 
+### Fullscreen apps
+
+- Show the dock over a fullscreen app again when the Windows key is pressed, and open the window switcher with `Win + Tab` even while the dock is still deciding what the Windows key press means.
+
 ### Show Desktop
 
 - `Win + D` can now minimize and restore only one monitor at a time: keep the native Windows Show Desktop (default), target the monitor under the cursor, or target the active window's monitor. Each monitor keeps its own restore session, already-minimized windows are never touched, and the native behavior stays the default.
