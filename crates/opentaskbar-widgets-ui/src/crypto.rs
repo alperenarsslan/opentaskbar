@@ -119,6 +119,8 @@ pub struct CryptoDisplay {
     pub high_price: Option<String>,
     pub low_price: Option<String>,
     pub change: Option<String>,
+    /// Unrounded value behind `change`.
+    pub change_percent: Option<f64>,
     pub change_positive: bool,
     pub stale: bool,
     pub status_key: &'static str,
@@ -262,6 +264,7 @@ fn apply_asset(display: &mut CryptoDisplay, asset: &CryptoAssetSnapshot, quote: 
         .low_price
         .map(|price| format_quote_price(price, quote));
     display.change = asset.change_percent.map(format_percent);
+    display.change_percent = asset.change_percent;
     display.change_positive = asset.change_percent.is_some_and(|change| change >= 0.0);
 }
 
@@ -302,13 +305,13 @@ fn display_status_key(status: CryptoStatus, primary: Option<&CryptoAssetSnapshot
 
 fn period_label(period_hours: u32) -> String {
     match period_hours {
-        1 => loc::t("CryptoPeriodHour"),
-        168 => loc::t("CryptoPeriodWeek"),
-        _ => loc::t("CryptoPeriodDay"),
+        1 => loc::t(loc::Key::CryptoPeriodHour).to_owned(),
+        168 => loc::t(loc::Key::CryptoPeriodWeek).to_owned(),
+        _ => loc::t(loc::Key::CryptoPeriodDay).to_owned(),
     }
 }
 
-fn format_quote_price(value: f64, quote: &str) -> String {
+pub(crate) fn format_quote_price(value: f64, quote: &str) -> String {
     if !value.is_finite() || value <= 0.0 {
         return "—".to_owned();
     }
@@ -342,7 +345,7 @@ fn format_percent(value: f64) -> String {
         return "—".to_owned();
     }
     let sign = if value >= 0.0 { "+" } else { "−" };
-    let percent = loc::t_fmt("Percent", &[&format_decimal(value.abs(), 2)]);
+    let percent = loc::t(loc::Key::Percent.arg(&format_decimal(value.abs(), 2)));
     format!("{sign}{percent}")
 }
 

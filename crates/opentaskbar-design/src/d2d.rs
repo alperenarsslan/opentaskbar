@@ -106,23 +106,22 @@ mod dc_renderer {
     };
     use windows::Win32::Graphics::Direct2D::{
         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-        D2D1_BITMAP_PROPERTIES, D2D1_DASH_STYLE_CUSTOM, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+        D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
+        D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LINE_JOIN_ROUND,
         D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
         D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget,
-        ID2D1Factory, ID2D1Factory1, ID2D1SolidColorBrush,
+        ID2D1Factory, ID2D1Factory1, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     };
     use windows::Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
         DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-        DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
-        DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-        DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
-        IDWriteTypography,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_METRICS,
+        DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
+        IDWriteFactory, IDWriteTextFormat, IDWriteTypography,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::HDC as WinHdc;
@@ -149,11 +148,17 @@ mod dc_renderer {
         }
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
     pub enum TextAlign {
+        /// Physical left edge, independent of the UI direction.
         Left,
         Center,
+        /// Physical right edge, independent of the UI direction.
         Right,
+        /// Inline start: left in LTR, right in RTL.
+        Start,
+        /// Inline end: right in LTR, left in RTL.
+        End,
     }
 
     impl TextAlign {
@@ -162,13 +167,46 @@ mod dc_renderer {
                 Self::Left => 0,
                 Self::Center => 1,
                 Self::Right => 2,
+                Self::Start => 3,
+                Self::End => 4,
+            }
+        }
+
+        /// DirectWrite alignment for this request in `direction`.
+        ///
+        /// `LEADING`/`TRAILING` follow the format's reading direction, so
+        /// `Start`/`End` map onto them directly while physical `Left`/`Right`
+        /// swap in RTL.
+        const fn dwrite(
+            self,
+            rtl: bool,
+        ) -> windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT {
+            use windows::Win32::Graphics::DirectWrite::{
+                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            };
+            match (self, rtl) {
+                (Self::Center, _) => DWRITE_TEXT_ALIGNMENT_CENTER,
+                (Self::Start, _) | (Self::Left, false) | (Self::Right, true) => {
+                    DWRITE_TEXT_ALIGNMENT_LEADING
+                }
+                (Self::End, _) | (Self::Right, false) | (Self::Left, true) => {
+                    DWRITE_TEXT_ALIGNMENT_TRAILING
+                }
             }
         }
     }
 
     static NEXT_TARGET_GEN: AtomicU64 = AtomicU64::new(1);
 
-    type FormatKey = (bool, u16, u16, u8, &'static str, &'static str);
+    type FormatKey = (
+        bool,
+        u16,
+        u16,
+        u8,
+        std::borrow::Cow<'static, str>,
+        &'static str,
+    );
 
     fn wide_text<'a>(text: &str, scratch: &'a mut [u16]) -> std::borrow::Cow<'a, [u16]> {
         // UTF-8 byte length bounds the number of UTF-16 code units.
@@ -304,9 +342,9 @@ mod dc_renderer {
             } else {
                 fonts::scaled_size(size_px).max(9.0)
             };
-            let family = match family_override {
-                Some(family) => family,
-                None if fluent => icons::icon_font_family(),
+            let family: std::borrow::Cow<'static, str> = match family_override {
+                Some(family) => std::borrow::Cow::Borrowed(family),
+                None if fluent => std::borrow::Cow::Borrowed(icons::icon_font_family()),
                 None => fonts::resolved_family(weight.0 as u16),
             };
             let locale = if fluent {
@@ -319,17 +357,18 @@ mod dc_renderer {
                 (eff_size * 2.0).round() as u16,
                 weight.0 as u16,
                 align.code(),
-                family,
+                family.clone(),
                 locale,
             );
             if let Some(fmt) = self.formats.get_mut(&key) {
                 return Some(fmt.clone());
             }
+            let rtl = opentaskbar_core::i18n::direction_for(locale).is_rtl();
             unsafe {
                 let fmt = self
                     .dwrite
                     .CreateTextFormat(
-                        &HSTRING::from(family),
+                        &HSTRING::from(family.as_ref()),
                         None,
                         weight,
                         DWRITE_FONT_STYLE_NORMAL,
@@ -338,10 +377,11 @@ mod dc_renderer {
                         &HSTRING::from(locale),
                     )
                     .ok()?;
-                let _ = fmt.SetTextAlignment(match align {
-                    TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
-                    TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-                    TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+                let _ = fmt.SetTextAlignment(align.dwrite(rtl));
+                let _ = fmt.SetReadingDirection(if rtl {
+                    windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+                } else {
+                    windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
                 });
                 let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -772,6 +812,139 @@ mod dc_renderer {
             }
         }
 
+        /// Creates a rounded cap/join stroke style, optionally with a custom dash pattern.
+        pub fn create_stroke_style(
+            &self,
+            round_caps: bool,
+            dashes: Option<&[f32]>,
+        ) -> Option<ID2D1StrokeStyle> {
+            let cap = if round_caps {
+                D2D1_CAP_STYLE_ROUND
+            } else {
+                D2D1_CAP_STYLE_FLAT
+            };
+            let props = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: cap,
+                endCap: cap,
+                dashCap: cap,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                dashStyle: if dashes.is_some() {
+                    D2D1_DASH_STYLE_CUSTOM
+                } else {
+                    D2D1_DASH_STYLE_SOLID
+                },
+                ..Default::default()
+            };
+            let factory = self._factory.cast::<ID2D1Factory>().ok()?;
+            unsafe { factory.CreateStrokeStyle(&props, dashes).ok() }
+        }
+
+        /// Paints a 24x24 outline SVG icon path with rounded caps/joins.
+        pub fn draw_svg_stroke_24(
+            &self,
+            data: &str,
+            rect: D2D_RECT_F,
+            color: (u8, u8, u8),
+            alpha: f32,
+            stroke_width_24: f32,
+        ) -> bool {
+            let style = self.create_stroke_style(true, None);
+            unsafe {
+                crate::brand_paths::draw_path_data_stroke_24(
+                    &self._factory,
+                    &self.target,
+                    data,
+                    rect,
+                    color,
+                    alpha,
+                    style.as_ref(),
+                    stroke_width_24,
+                )
+                .is_ok()
+            }
+        }
+
+        /// Paints a filled SVG icon path centered in `rect` from a square `view_box`.
+        pub fn draw_svg_fill(
+            &self,
+            data: &str,
+            view_box: f32,
+            rect: D2D_RECT_F,
+            color: (u8, u8, u8),
+            alpha: f32,
+        ) -> bool {
+            unsafe {
+                crate::brand_paths::draw_path_data_fill_viewbox(
+                    &self._factory,
+                    &self.target,
+                    data,
+                    view_box,
+                    rect,
+                    color,
+                    alpha,
+                )
+                .is_ok()
+            }
+        }
+
+        /// Draws a clockwise circular arc starting at `start_rad` (`-PI/2` = 12 o'clock).
+        #[allow(clippy::too_many_arguments)]
+        pub fn draw_ring_arc(
+            &self,
+            cx: f32,
+            cy: f32,
+            radius: f32,
+            start_rad: f32,
+            sweep_rad: f32,
+            color: D2D1_COLOR_F,
+            stroke_w: f32,
+            round_caps: bool,
+            dashes: Option<&[f32]>,
+        ) {
+            let style = self.create_stroke_style(round_caps, dashes);
+            unsafe {
+                let _ = crate::brand_paths::draw_circular_arc(
+                    &self._factory,
+                    &self.target,
+                    cx,
+                    cy,
+                    radius,
+                    start_rad,
+                    sweep_rad,
+                    color,
+                    stroke_w,
+                    style.as_ref(),
+                );
+            }
+        }
+
+        /// Draws a dashed line between two points using `dashes` (in multiples of `stroke_w`).
+        #[allow(clippy::too_many_arguments)]
+        pub fn draw_dashed_line(
+            &self,
+            x0: f32,
+            y0: f32,
+            x1: f32,
+            y1: f32,
+            color: D2D1_COLOR_F,
+            stroke_w: f32,
+            dashes: &[f32],
+        ) {
+            let Some(brush) = self.brush(color) else {
+                return;
+            };
+            let style = self.create_stroke_style(false, Some(dashes));
+            unsafe {
+                self.target.DrawLine(
+                    Vector2 { X: x0, Y: y0 },
+                    Vector2 { X: x1, Y: y1 },
+                    &brush,
+                    stroke_w,
+                    style.as_ref(),
+                );
+            }
+        }
+
         fn create_premul_bitmap(&self, w: u32, h: u32, premul: &[u8]) -> Option<ID2D1Bitmap> {
             let props = D2D1_BITMAP_PROPERTIES {
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -830,11 +1003,20 @@ mod dc_renderer {
 
         /// Draws an already-uploaded `ID2D1Bitmap` into `dst`.
         pub fn draw_bitmap(&self, bitmap: &ID2D1Bitmap, dst: D2D_RECT_F) {
+            self.draw_bitmap_alpha(bitmap, dst, 1.0);
+        }
+
+        /// Draws an already-uploaded `ID2D1Bitmap` into `dst` with an explicit opacity.
+        pub fn draw_bitmap_alpha(&self, bitmap: &ID2D1Bitmap, dst: D2D_RECT_F, alpha: f32) {
+            let alpha = alpha.clamp(0.0, 1.0);
+            if alpha <= 0.001 {
+                return;
+            }
             unsafe {
                 self.target.DrawBitmap(
                     bitmap,
                     Some(&dst),
-                    1.0,
+                    alpha,
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     None,
                 );
@@ -882,7 +1064,16 @@ mod dc_renderer {
         /// Loads an album cover from disk and premultiplies it for D2D. Returns the
         /// bitmap together with its `w * h * 4` byte size so the caller can budget it.
         fn load_cover_bitmap(&self, path: &str) -> Option<(ID2D1Bitmap, usize)> {
-            let mut img = image::open(path).ok()?.into_rgba8();
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(4096);
+            limits.max_image_height = Some(4096);
+            limits.max_alloc = Some(64 * 1024 * 1024);
+            let mut reader = image::ImageReader::open(path)
+                .ok()?
+                .with_guessed_format()
+                .ok()?;
+            reader.limits(limits);
+            let mut img = reader.decode().ok()?.into_rgba8();
             let (w, h) = (img.width(), img.height());
             if w == 0 || h == 0 {
                 return None;
@@ -958,11 +1149,11 @@ mod dc_renderer {
     /// Entry ceiling of the thread-local cover cache. The byte budget below is
     /// the primary bound; this only keeps thousands of tiny covers out of the map.
     const MAX_CACHED_COVERS: usize = 64;
-    /// Byte ceiling of the cover cache: generous enough that the visible rows of
-    /// an open music flyout never evict each other (the historic ceiling was 64
-    /// bitmaps with no byte bound at all), while a session of huge embedded art
-    /// cannot grow it without limit. Cleared entirely on flyout close.
-    const COVER_CACHE_LIMIT: usize = 32 * 1024 * 1024;
+    /// Byte ceiling of the cover cache: 12 MiB holds 12 full 512x512 (or 48 full
+    /// 256x256) album covers simultaneously so visible music flyout rows never
+    /// evict each other, while lowering peak transient cover RAM by 20 MiB from
+    /// the prior 32 MiB ceiling. Cleared entirely on flyout close.
+    const COVER_CACHE_LIMIT: usize = 12 * 1024 * 1024;
 
     /// Fast 64-bit content fingerprint for an icon BGRA buffer (`chunks_exact(8)`).
     fn bgra_content_hash(width: u32, height: u32, bgra: &[u8]) -> u64 {
@@ -1029,6 +1220,22 @@ mod dc_renderer {
             straight_bgra: &[u8],
             dst: D2D_RECT_F,
         ) {
+            self.draw_revision_icon_alpha(d2d, width, height, straight_bgra, dst, 1.0);
+        }
+
+        pub fn draw_revision_icon_alpha(
+            &mut self,
+            d2d: &DcD2d,
+            width: u32,
+            height: u32,
+            straight_bgra: &[u8],
+            dst: D2D_RECT_F,
+            alpha: f32,
+        ) {
+            let alpha = alpha.clamp(0.0, 1.0);
+            if alpha <= 0.001 {
+                return;
+            }
             let expected = match (width as usize)
                 .checked_mul(height as usize)
                 .and_then(|n| n.checked_mul(4))
@@ -1056,11 +1263,11 @@ mod dc_renderer {
             self.clock = self.clock.wrapping_add(1);
             if let Some((stamp, _, bitmap)) = self.entries.get_mut(&key) {
                 *stamp = self.clock;
-                d2d.draw_bitmap(bitmap, dst);
+                d2d.draw_bitmap_alpha(bitmap, dst, alpha);
                 return;
             }
             if let Some(bitmap) = d2d.create_bgra_bitmap(width, height, pixels) {
-                d2d.draw_bitmap(&bitmap, dst);
+                d2d.draw_bitmap_alpha(&bitmap, dst, alpha);
                 if expected > super::D2D_BITMAP_CACHE_LIMIT {
                     return;
                 }
@@ -1415,6 +1622,26 @@ mod dc_renderer {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn text_alignment_resolves_logical_edges_per_direction() {
+            use windows::Win32::Graphics::DirectWrite::{
+                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            };
+            assert_eq!(TextAlign::Left.dwrite(false), DWRITE_TEXT_ALIGNMENT_LEADING);
+            assert_eq!(TextAlign::Left.dwrite(true), DWRITE_TEXT_ALIGNMENT_TRAILING);
+            assert_eq!(
+                TextAlign::Right.dwrite(false),
+                DWRITE_TEXT_ALIGNMENT_TRAILING
+            );
+            assert_eq!(TextAlign::Right.dwrite(true), DWRITE_TEXT_ALIGNMENT_LEADING);
+            for rtl in [false, true] {
+                assert_eq!(TextAlign::Start.dwrite(rtl), DWRITE_TEXT_ALIGNMENT_LEADING);
+                assert_eq!(TextAlign::End.dwrite(rtl), DWRITE_TEXT_ALIGNMENT_TRAILING);
+                assert_eq!(TextAlign::Center.dwrite(rtl), DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+        }
 
         #[test]
         fn short_and_long_labels_preserve_utf16_units() {

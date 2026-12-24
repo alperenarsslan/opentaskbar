@@ -31,9 +31,9 @@ impl SettingsView {
             "dock-align",
             t,
             vec![
-                (loc::t("Left"), DockPosition::Left),
-                (loc::t("Center"), DockPosition::Center),
-                (loc::t("Right"), DockPosition::Right),
+                (loc::t(loc::Key::Left), DockPosition::Left),
+                (loc::t(loc::Key::Center), DockPosition::Center),
+                (loc::t(loc::Key::Right), DockPosition::Right),
             ],
             self.settings.position,
             |this, pos, cx| {
@@ -47,12 +47,12 @@ impl SettingsView {
             "dock-size",
             t,
             vec![
-                (loc::t("SizeExtraSmall"), DockSize::ExtraSmall),
-                (loc::t("SizeSmall"), DockSize::Small),
-                (loc::t("SizeCompact"), DockSize::Compact),
-                (loc::t("SizeMedium"), DockSize::Medium),
-                (loc::t("SizeLarge"), DockSize::Large),
-                (loc::t("SizeExtraLarge"), DockSize::ExtraLarge),
+                (loc::t(loc::Key::SizeExtraSmall), DockSize::ExtraSmall),
+                (loc::t(loc::Key::SizeSmall), DockSize::Small),
+                (loc::t(loc::Key::SizeCompact), DockSize::Compact),
+                (loc::t(loc::Key::SizeMedium), DockSize::Medium),
+                (loc::t(loc::Key::SizeLarge), DockSize::Large),
+                (loc::t(loc::Key::SizeExtraLarge), DockSize::ExtraLarge),
             ],
             self.settings.size,
             |this, sz, cx| {
@@ -66,9 +66,9 @@ impl SettingsView {
             "dock-autohide",
             t,
             vec![
-                (loc::t("HotkeyDisabled"), AutoHideMode::Disabled),
-                (loc::t("AutoHideSmart"), AutoHideMode::Smart),
-                (loc::t("AutoHideAlways"), AutoHideMode::Always),
+                (loc::t(loc::Key::HotkeyDisabled), AutoHideMode::Disabled),
+                (loc::t(loc::Key::AutoHideSmart), AutoHideMode::Smart),
+                (loc::t(loc::Key::AutoHideAlways), AutoHideMode::Always),
             ],
             self.settings.auto_hide,
             |this, mode, cx| {
@@ -99,11 +99,17 @@ impl SettingsView {
             "start-placement",
             t,
             vec![
-                (loc::t("PlacementStart"), StartButtonPlacement::Start),
-                (loc::t("PlacementEnd"), StartButtonPlacement::End),
-                (loc::t("PlacementHidden"), StartButtonPlacement::Hidden),
                 (
-                    loc::t("PlacementInWidgets"),
+                    loc::t(loc::Key::PlacementStart),
+                    StartButtonPlacement::Start,
+                ),
+                (loc::t(loc::Key::PlacementEnd), StartButtonPlacement::End),
+                (
+                    loc::t(loc::Key::PlacementHidden),
+                    StartButtonPlacement::Hidden,
+                ),
+                (
+                    loc::t(loc::Key::PlacementInWidgets),
                     StartButtonPlacement::InWidgets,
                 ),
             ],
@@ -124,11 +130,11 @@ impl SettingsView {
             percent_slider_range(dock_metrics::MIN_ICON_SCALE, dock_metrics::MAX_ICON_SCALE);
         let tab_scale_pct = (self.settings.group_tab_scale * 100.0).round() as i32;
         let width_label = self.settings.dock_custom_width_dips.map_or_else(
-            || loc::t("DockWidthAuto"),
+            || loc::t(loc::Key::DockWidthAuto).to_owned(),
             |w| {
-                loc::t_fmt(
-                    "DockWidthPixelsValue",
-                    &[&loc::t("DockWidthPixels"), &format!("{w:.0}")],
+                loc::t(
+                    loc::Key::DockWidthPixelsValue
+                        .args(&[loc::t(loc::Key::DockWidthPixels), &format!("{w:.0}")]),
                 )
             },
         );
@@ -139,10 +145,22 @@ impl SettingsView {
             "dock-content-align",
             t,
             vec![
-                (loc::t("ContentAlignStart"), DockContentAlignment::Left),
-                (loc::t("ContentAlignCenter"), DockContentAlignment::Center),
-                (loc::t("ContentAlignEnd"), DockContentAlignment::Right),
-                (loc::t("ContentAlignSplit"), DockContentAlignment::Split),
+                (
+                    loc::t(loc::Key::ContentAlignStart),
+                    DockContentAlignment::Left,
+                ),
+                (
+                    loc::t(loc::Key::ContentAlignCenter),
+                    DockContentAlignment::Center,
+                ),
+                (
+                    loc::t(loc::Key::ContentAlignEnd),
+                    DockContentAlignment::Right,
+                ),
+                (
+                    loc::t(loc::Key::ContentAlignSplit),
+                    DockContentAlignment::Split,
+                ),
             ],
             self.settings.content_alignment,
             |this, value, cx| {
@@ -155,10 +173,10 @@ impl SettingsView {
             "dock-width-mode",
             t,
             vec![
-                (loc::t("UnitAuto"), DockWidthMode::Auto),
-                (loc::t("UnitPixels"), DockWidthMode::Pixels),
-                (loc::t("UnitPercent"), DockWidthMode::Percent),
-                (loc::t("DockWidthFill"), DockWidthMode::Fill),
+                (loc::t(loc::Key::UnitAuto), DockWidthMode::Auto),
+                (loc::t(loc::Key::UnitPixels), DockWidthMode::Pixels),
+                (loc::t(loc::Key::UnitPercent), DockWidthMode::Percent),
+                (loc::t(loc::Key::DockWidthFill), DockWidthMode::Fill),
             ],
             self.settings.dock_width_mode,
             |this, value, cx| {
@@ -171,10 +189,10 @@ impl SettingsView {
             "dock-height-mode",
             t,
             vec![
-                (loc::t("UnitAuto"), DockHeightMode::Auto),
-                (loc::t("UnitPixels"), DockHeightMode::Pixels),
-                (loc::t("UnitPercent"), DockHeightMode::Percent),
-                (loc::t("DockHeightFill"), DockHeightMode::Fill),
+                (loc::t(loc::Key::UnitAuto), DockHeightMode::Auto),
+                (loc::t(loc::Key::UnitPixels), DockHeightMode::Pixels),
+                (loc::t(loc::Key::UnitPercent), DockHeightMode::Percent),
+                (loc::t(loc::Key::DockHeightFill), DockHeightMode::Fill),
             ],
             self.settings.dock_height_mode,
             |this, value, cx| {
@@ -187,8 +205,8 @@ impl SettingsView {
             "dock-top-gap-unit",
             t,
             vec![
-                (loc::t("UnitPixels"), DockGapUnit::Pixels),
-                (loc::t("UnitPercent"), DockGapUnit::Percent),
+                (loc::t(loc::Key::UnitPixels), DockGapUnit::Pixels),
+                (loc::t(loc::Key::UnitPercent), DockGapUnit::Percent),
             ],
             self.settings.dock_top_gap_unit,
             |this, value, cx| {
@@ -198,9 +216,9 @@ impl SettingsView {
             cx,
         );
         let width_value_label = match self.settings.dock_width_mode {
-            DockWidthMode::Pixels => loc::t("DockWidthPixels"),
-            DockWidthMode::Percent => loc::t("DockWidthPercent"),
-            _ => loc::t("DockWidthMode"),
+            DockWidthMode::Pixels => loc::t(loc::Key::DockWidthPixels),
+            DockWidthMode::Percent => loc::t(loc::Key::DockWidthPercent),
+            _ => loc::t(loc::Key::DockWidthMode),
         };
         let (width_min, width_max, width_step) =
             dock_width_stepper_bounds(self.settings.dock_width_mode);
@@ -232,9 +250,9 @@ impl SettingsView {
             cx,
         );
         let height_value_label = match self.settings.dock_height_mode {
-            DockHeightMode::Pixels => loc::t("DockHeightPixels"),
-            DockHeightMode::Percent => loc::t("DockHeightPercent"),
-            _ => loc::t("DockHeightMode"),
+            DockHeightMode::Pixels => loc::t(loc::Key::DockHeightPixels),
+            DockHeightMode::Percent => loc::t(loc::Key::DockHeightPercent),
+            _ => loc::t(loc::Key::DockHeightMode),
         };
         let (height_min, height_max, height_step) =
             dock_height_stepper_bounds(self.settings.dock_height_mode);
@@ -276,9 +294,9 @@ impl SettingsView {
             DockGapUnit::Pixels | DockGapUnit::Unknown => self.settings.dock_top_gap_pixels,
         };
         let top_gap_label = if self.settings.dock_top_gap_unit == DockGapUnit::Percent {
-            loc::t_fmt("Percent", &[&top_gap_current.to_string()])
+            loc::t(loc::Key::Percent.arg(&top_gap_current.to_string()))
         } else {
-            loc::t_fmt("PixelsValue", &[&top_gap_current.to_string()])
+            loc::t(loc::Key::PixelsValue.arg(&top_gap_current.to_string()))
         };
         let top_gap_value = self.setting_slider(
             "dock-top-gap-value",
@@ -315,7 +333,7 @@ impl SettingsView {
                 Some("DockAlignment"),
                 t,
                 Some("\u{E8E3}"),
-                loc::t("DockAlignment"),
+                loc::t(loc::Key::DockAlignment),
                 None,
                 align_dd,
                 SettingRowLayout::Inline,
@@ -324,7 +342,7 @@ impl SettingsView {
                 Some("ContentAlignment"),
                 t,
                 Some("\u{E8E3}"),
-                loc::t("ContentAlignment"),
+                loc::t(loc::Key::ContentAlignment),
                 None,
                 content_align,
                 SettingRowLayout::Inline,
@@ -333,7 +351,7 @@ impl SettingsView {
                 Some("DockWidthMode"),
                 t,
                 Some(DOCK_WIDTH_GLYPH),
-                loc::t("DockWidthMode"),
+                loc::t(loc::Key::DockWidthMode),
                 None,
                 width_mode,
                 SettingRowLayout::Inline,
@@ -354,7 +372,7 @@ impl SettingsView {
             Some("DockHeightMode"),
             t,
             Some(DOCK_HEIGHT_GLYPH),
-            loc::t("DockHeightMode"),
+            loc::t(loc::Key::DockHeightMode),
             None,
             height_mode,
             SettingRowLayout::Inline,
@@ -380,7 +398,7 @@ impl SettingsView {
                     Some("DockTopGap"),
                     t,
                     Some(DOCK_GAP_GLYPH),
-                    loc::t("DockTopGapUnit"),
+                    loc::t(loc::Key::DockTopGapUnit),
                     None,
                     top_gap_unit,
                     SettingRowLayout::Inline,
@@ -389,7 +407,7 @@ impl SettingsView {
                     Some("DockTopGapValue"),
                     t,
                     Some(DOCK_GAP_GLYPH),
-                    loc::t("DockTopGap"),
+                    loc::t(loc::Key::DockTopGap),
                     None,
                     top_gap_value,
                     SettingRowLayout::Inline,
@@ -400,7 +418,7 @@ impl SettingsView {
             Some("DockSize"),
             t,
             Some("\u{E9A6}"),
-            loc::t("DockSize"),
+            loc::t(loc::Key::DockSize),
             None,
             size_dd,
             SettingRowLayout::Inline,
@@ -410,14 +428,14 @@ impl SettingsView {
                 Some("DockScale"),
                 t,
                 Some("\u{E8A3}"),
-                loc::t("DockScale"),
+                loc::t(loc::Key::DockScale),
                 None,
                 self.setting_slider(
                     "sc",
                     t,
                     (scale_pct - scale_min) as f32 / (scale_steps - 1) as f32,
                     scale_steps,
-                    loc::t_fmt("Percent", &[&scale_pct.to_string()]),
+                    loc::t(loc::Key::Percent.arg(&scale_pct.to_string())),
                     move |this, i, _, cx| {
                         let next = f64::from(scale_min + i as i32) / 100.0;
                         if (this.settings.dock_scale - next).abs() > 0.001 {
@@ -434,14 +452,14 @@ impl SettingsView {
                 Some("DockIconScale"),
                 t,
                 Some("\u{E8A3}"),
-                loc::t("DockIconScale"),
+                loc::t(loc::Key::DockIconScale),
                 None,
                 self.setting_slider(
                     "isc",
                     t,
                     (icon_scale_pct - icon_min) as f32 / (icon_steps - 1) as f32,
                     icon_steps,
-                    loc::t_fmt("Percent", &[&icon_scale_pct.to_string()]),
+                    loc::t(loc::Key::Percent.arg(&icon_scale_pct.to_string())),
                     move |this, i, _, cx| {
                         let next = f64::from(icon_min + i as i32) / 100.0;
                         if (this.settings.dock_icon_scale - next).abs() > 0.001 {
@@ -459,16 +477,16 @@ impl SettingsView {
                 Some("DockBottomGap"),
                 t,
                 Some(DOCK_GAP_GLYPH),
-                loc::t("DockBottomGap"),
+                loc::t(loc::Key::DockBottomGap),
                 None,
                 self.setting_slider(
                     "gap",
                     t,
                     self.settings.dock_bottom_gap_pixels as f32 / 32.0,
                     17,
-                    loc::t_fmt(
-                        "PixelsValue",
-                        &[&self.settings.dock_bottom_gap_pixels.to_string()],
+                    loc::t(
+                        loc::Key::PixelsValue
+                            .arg(&self.settings.dock_bottom_gap_pixels.to_string()),
                     ),
                     |this, i, _, cx| {
                         let next = ((i as i32) * 2).clamp(0, 32);
@@ -485,7 +503,7 @@ impl SettingsView {
                 Some("DockContentEdgePad"),
                 t,
                 Some(DOCK_GAP_GLYPH),
-                loc::t("DockContentEdgePad"),
+                loc::t(loc::Key::DockContentEdgePad),
                 None,
                 self.setting_slider(
                     "edge-pad",
@@ -493,9 +511,8 @@ impl SettingsView {
                     configured_edge_pad(&self.settings) as f32
                         / layout::CONTENT_EDGE_PAD_MAX_DIPS as f32,
                     (layout::CONTENT_EDGE_PAD_MAX_DIPS / 2 + 1) as usize,
-                    loc::t_fmt(
-                        "PixelsValue",
-                        &[&configured_edge_pad(&self.settings).to_string()],
+                    loc::t(
+                        loc::Key::PixelsValue.arg(&configured_edge_pad(&self.settings).to_string()),
                     ),
                     |this, i, _, cx| {
                         let next = (i as i64 * 2).clamp(0, layout::CONTENT_EDGE_PAD_MAX_DIPS);
@@ -516,7 +533,7 @@ impl SettingsView {
                 Some("DockIconPadding"),
                 t,
                 Some("\u{E96E}"),
-                loc::t("DockIconPadding"),
+                loc::t(loc::Key::DockIconPadding),
                 None,
                 self.setting_slider(
                     "pad",
@@ -524,10 +541,7 @@ impl SettingsView {
                     (self.settings.dock_icon_padding - MIN_ICON_PADDING) as f32
                         / (MAX_ICON_PADDING - MIN_ICON_PADDING) as f32,
                     (MAX_ICON_PADDING - MIN_ICON_PADDING) as usize + 1,
-                    loc::t_fmt(
-                        "PixelsValue",
-                        &[&self.settings.dock_icon_padding.to_string()],
-                    ),
+                    loc::t(loc::Key::PixelsValue.arg(&self.settings.dock_icon_padding.to_string())),
                     |this, i, _, cx| {
                         let next =
                             (MIN_ICON_PADDING + i as i32).clamp(MIN_ICON_PADDING, MAX_ICON_PADDING);
@@ -548,8 +562,8 @@ impl SettingsView {
                 t,
                 Some("\u{E72C}"),
                 width_label,
-                Some(loc::t("SettingDescResetDockWidth").into()),
-                Button::with_id("btn-reset-width", loc::t("Reset"))
+                Some(loc::t(loc::Key::SettingDescResetDockWidth).into()),
+                Button::with_id("btn-reset-width", loc::t(loc::Key::Reset))
                     .variant(PlainButtonVariant::Secondary)
                     .size(ButtonSize::Md)
                     .style_override(crate::plainui_theme::secondary_button_override(t))
@@ -564,17 +578,17 @@ impl SettingsView {
             .into_any_element()]);
 
         vec![
-            setting_section(loc::t("SectionDockPosition"), position_rows),
-            setting_section(loc::t("SectionDockSizeScale"), size_rows),
-            setting_section(loc::t("SectionDockSpacing"), spacing_rows),
+            setting_section(loc::t(loc::Key::SectionDockPosition), position_rows),
+            setting_section(loc::t(loc::Key::SectionDockSizeScale), size_rows),
+            setting_section(loc::t(loc::Key::SectionDockSpacing), spacing_rows),
             setting_section(
-                loc::t("SectionBehavior"),
+                loc::t(loc::Key::SectionBehavior),
                 vec![
                     self.setting_row(
                         Some("AutoHide"),
                         t,
                         Some("\u{ED1A}"),
-                        loc::t("AutoHide"),
+                        loc::t(loc::Key::AutoHide),
                         None,
                         autohide_dd,
                         SettingRowLayout::Inline,
@@ -583,7 +597,7 @@ impl SettingsView {
                         SharedString::from("hint-auto-hide-delay"),
                         t,
                         self.settings.auto_hide == AutoHideMode::Disabled,
-                        loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("AutoHide")]),
+                        loc::t_fmt("DisabledReasonEnableAbove", &[loc::t("AutoHide")]),
                         |enabled, cx| {
                             self.setting_row(
                                 Some("AutoHideDelayMs"),
@@ -596,7 +610,7 @@ impl SettingsView {
                                     t,
                                     enabled,
                                     self.settings.auto_hide_delay_ms() as i32,
-                                    &loc::t("MillisecondsSuffix"),
+                                    loc::t("MillisecondsSuffix"),
                                     0,
                                     3000,
                                     100,
@@ -619,7 +633,7 @@ impl SettingsView {
                         SharedString::from("hint-windows-extend-under-dock"),
                         t,
                         self.settings.auto_hide != AutoHideMode::Disabled,
-                        loc::t_fmt("DisabledReasonTurnOffAbove", &[&loc::t("AutoHide")]),
+                        loc::t_fmt("DisabledReasonTurnOffAbove", &[loc::t("AutoHide")]),
                         |enabled, cx| {
                             self.setting_row(
                                 Some("DockWindowsExtendUnder"),
@@ -648,8 +662,8 @@ impl SettingsView {
                         Some("PreviewsEnabled"),
                         t,
                         Some("\u{E7C4}"),
-                        loc::t("PreviewsEnabled"),
-                        Some(loc::t("SettingDescPreviewsEnabled").into()),
+                        loc::t(loc::Key::PreviewsEnabled),
+                        Some(loc::t(loc::Key::SettingDescPreviewsEnabled).into()),
                         self.bool_switch(
                             "sw-previews",
                             t,
@@ -665,7 +679,7 @@ impl SettingsView {
                         Some("FocusMode"),
                         t,
                         Some("\u{E708}"),
-                        loc::t("FocusMode"),
+                        loc::t(loc::Key::FocusMode),
                         None,
                         self.bool_switch(
                             "sw-focus",
@@ -682,7 +696,7 @@ impl SettingsView {
                         Some("RevealDockOnWinKey"),
                         t,
                         Some("\u{E765}"),
-                        loc::t("RevealDockOnWinKey"),
+                        loc::t(loc::Key::RevealDockOnWinKey),
                         None,
                         self.bool_switch(
                             "sw-winkey",
@@ -697,13 +711,13 @@ impl SettingsView {
                     ),
                 ],
             ),
-            setting_section(loc::t("SectionInteractions"), {
+            setting_section(loc::t(loc::Key::SectionInteractions), {
                 let mut interactions_rows: Vec<AnyElement> = vec![
                     self.setting_row(
                         Some("ShowStartButton"),
                         t,
                         Some("\u{E8A9}"),
-                        loc::t("ShowStartButton"),
+                        loc::t(loc::Key::ShowStartButton),
                         None,
                         self.bool_switch(
                             "sw-start-btn",
@@ -720,7 +734,7 @@ impl SettingsView {
                         Some("StartPlacement"),
                         t,
                         Some("\u{E7C5}"),
-                        loc::t("StartButtonPlacement"),
+                        loc::t(loc::Key::StartButtonPlacement),
                         None,
                         start_placement_dd,
                         SettingRowLayout::Inline,
@@ -738,7 +752,7 @@ impl SettingsView {
                         Some("ShowSearchButton"),
                         t,
                         Some("\u{E721}"),
-                        loc::t("ShowSearchButton"),
+                        loc::t(loc::Key::ShowSearchButton),
                         None,
                         self.bool_switch(
                             "sw-search-btn",
@@ -755,7 +769,7 @@ impl SettingsView {
                         Some("ShowTaskViewButton"),
                         t,
                         Some("\u{E7C4}"),
-                        loc::t("ShowTaskViewButton"),
+                        loc::t(loc::Key::ShowTaskViewButton),
                         None,
                         self.bool_switch(
                             "sw-taskview-btn",
@@ -772,7 +786,7 @@ impl SettingsView {
                         Some("TrayApps"),
                         t,
                         Some("\u{E70E}"),
-                        loc::t("TrayApps"),
+                        loc::t(loc::Key::TrayApps),
                         None,
                         self.bool_switch(
                             "sw-tray",
@@ -791,8 +805,8 @@ impl SettingsView {
                         Some("TrayPinsInFlyoutOnly"),
                         t,
                         Some("\u{E718}"),
-                        loc::t("TrayPinsInFlyoutOnly"),
-                        Some(loc::t("SettingDescTrayPinsInFlyoutOnly").into()),
+                        loc::t(loc::Key::TrayPinsInFlyoutOnly),
+                        Some(loc::t(loc::Key::SettingDescTrayPinsInFlyoutOnly).into()),
                         self.bool_switch(
                             "sw-tray-pins-flyout-only",
                             t,
@@ -808,7 +822,7 @@ impl SettingsView {
                         Some("RecycleBin"),
                         t,
                         Some("\u{E74D}"),
-                        loc::t("RecycleBin"),
+                        loc::t(loc::Key::RecycleBin),
                         None,
                         self.bool_switch(
                             "sw-bin",
@@ -825,7 +839,7 @@ impl SettingsView {
                         Some("WidgetShowDesktop"),
                         t,
                         Some("\u{E7F8}"),
-                        loc::t("WidgetShowDesktop"),
+                        loc::t(loc::Key::WidgetShowDesktop),
                         None,
                         self.bool_switch(
                             "sw-sd",
@@ -842,7 +856,7 @@ impl SettingsView {
                         Some("SettingShowDesktopAllMonitors"),
                         t,
                         Some("\u{E7F4}"),
-                        loc::t("SettingShowDesktopAllMonitors"),
+                        loc::t(loc::Key::SettingShowDesktopAllMonitors),
                         None,
                         self.bool_switch(
                             "sw-sd-all-monitors",
@@ -921,15 +935,24 @@ impl SettingsView {
                         Some("MiddleClickAction"),
                         t,
                         Some("\u{E962}"),
-                        loc::t("MiddleClickAction"),
+                        loc::t(loc::Key::MiddleClickAction),
                         None,
                         self.enum_dropdown(
                             "dock-mclick",
                             t,
                             vec![
-                                (loc::t("MiddleClickNewWindow"), MiddleClickAction::NewWindow),
-                                (loc::t("MiddleClickClose"), MiddleClickAction::CloseWindow),
-                                (loc::t("MiddleClickNothing"), MiddleClickAction::Nothing),
+                                (
+                                    loc::t(loc::Key::MiddleClickNewWindow),
+                                    MiddleClickAction::NewWindow,
+                                ),
+                                (
+                                    loc::t(loc::Key::MiddleClickClose),
+                                    MiddleClickAction::CloseWindow,
+                                ),
+                                (
+                                    loc::t(loc::Key::MiddleClickNothing),
+                                    MiddleClickAction::Nothing,
+                                ),
                             ],
                             self.settings.middle_click_action,
                             |this, act, cx| {
@@ -952,7 +975,7 @@ impl SettingsView {
                             Some("StartWidgetIndex"),
                             t,
                             Some("\u{E9A6}"),
-                            loc::t("StartWidgetIndex"),
+                            loc::t(loc::Key::StartWidgetIndex),
                             None,
                             self.number_stepper(
                                 "start-widget-index",

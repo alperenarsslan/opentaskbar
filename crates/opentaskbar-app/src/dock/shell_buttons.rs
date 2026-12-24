@@ -135,7 +135,7 @@ pub fn widgets_strip_width(settings: &DockSettings, has_apps: bool) -> f32 {
 fn strip_width(
     settings: &DockSettings,
     has_apps: bool,
-    active: &[&widgets::WidgetDescriptor],
+    active: &[widgets::WidgetDescriptorHandle],
 ) -> f32 {
     strip_width_with(settings, has_apps, active, layout::size_profile(settings))
 }
@@ -143,7 +143,7 @@ fn strip_width(
 fn strip_width_with(
     settings: &DockSettings,
     has_apps: bool,
-    active: &[&widgets::WidgetDescriptor],
+    active: &[widgets::WidgetDescriptorHandle],
     profile: layout::SizeProfile,
 ) -> f32 {
     // `active_widgets` already honours the Settings toggle for every widget
@@ -338,7 +338,7 @@ pub fn widgets_section_width_with(
     settings: &DockSettings,
     slot_count: usize,
     mon_w_dips: f32,
-    active: &[&widgets::WidgetDescriptor],
+    active: &[widgets::WidgetDescriptorHandle],
     profile: layout::SizeProfile,
 ) -> f32 {
     let strip = strip_width_with(

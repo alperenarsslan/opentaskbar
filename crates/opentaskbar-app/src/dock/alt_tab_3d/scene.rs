@@ -17,6 +17,7 @@ use windows::Win32::Graphics::DirectComposition::{
     IDCompositionMatrixTransform3D, IDCompositionSurface, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -253,11 +254,11 @@ fn draw_close_button_surface(
 }
 
 fn app_display_name(window: &RunningWindow) -> String {
-    std::path::Path::new(&window.exe_path)
+    std::path::Path::new(window.exe_path.as_ref())
         .file_stem()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
-        .map_or_else(|| window.title.clone(), str::to_owned)
+        .map_or_else(|| window.title.to_string(), str::to_owned)
 }
 
 /// The mirrored card plate under a reflective card. It fades to fully
@@ -345,19 +346,26 @@ fn draw_text_surface(
     let font = engine.cached_text_format(font_size, bold, 0)?;
     let max_width = max_width.max(16.0);
     let height = height.max(12.0);
+    let reading = if opentaskbar_core::i18n::direction().is_rtl() {
+        DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+    } else {
+        DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+    };
     let mut metrics = DWRITE_TEXT_METRICS::default();
     // SAFETY: text and font outlive the synchronous DirectWrite measurement.
-    unsafe {
+    let layout = unsafe {
         let layout = engine
             .dwrite_factory
             .CreateTextLayout(&text, &font, max_width, height)?;
+        let _ = layout.SetReadingDirection(reading);
         let _ = layout.SetTextAlignment(if centered {
             DWRITE_TEXT_ALIGNMENT_CENTER
         } else {
             DWRITE_TEXT_ALIGNMENT_LEADING
         });
         layout.GetMetrics(&raw mut metrics)?;
-    }
+        layout
+    };
     let width = if centered {
         max_width.ceil()
     } else {
@@ -370,7 +378,12 @@ fn draw_text_surface(
                 std::ptr::from_ref(&color_rgba(rgb.0, rgb.1, rgb.2, alpha)),
                 None,
             )?;
-            let layout = engine.dwrite_factory.CreateTextLayout(&text, &font, w, h)?;
+            // Reuse the measured layout: constraints are re-applied to the
+            // actual surface size instead of shaping the same string twice,
+            // and the RTL reading direction/alignment are applied here.
+            let _ = layout.SetMaxWidth(w);
+            let _ = layout.SetMaxHeight(h);
+            let _ = layout.SetReadingDirection(reading);
             let _ = layout.SetTextAlignment(if centered {
                 DWRITE_TEXT_ALIGNMENT_CENTER
             } else {
@@ -745,14 +758,20 @@ impl Card {
         }
     }
 
-    fn paint_desktop(&mut self, engine: &DcompEngine, l: Layout, crossfade: bool) -> Result<()> {
+    fn paint_desktop(
+        &mut self,
+        engine: &DcompEngine,
+        l: Layout,
+        crossfade: bool,
+        monitor: Option<capture::DesktopBounds>,
+    ) -> Result<()> {
         let (sw, sh) = preview_surface_dims(l);
         self.ensure_surfaces(engine, l)?;
         let Some(surface) = self.surface.as_ref() else {
             return Ok(());
         };
         let mirror = self.reflection.as_ref().and_then(|r| r.surface.as_ref());
-        if capture::paint_desktop(surface, mirror, sw, sh)? {
+        if capture::paint_desktop(surface, mirror, sw, sh, monitor)? {
             self.show_preview_surface(engine, crossfade)?;
         }
         self.sampled = true;
@@ -810,6 +829,7 @@ pub(super) struct Scene {
     title_pill: VisualNode,
     title: VisualNode,
     title_icon: VisualNode,
+    caption_bounds: Option<(i32, i32, i32, i32)>,
     highlight: Option<VisualNode>,
     reflective_bar: Option<ReflectiveBar>,
     radial_state: Option<RadialState>,
@@ -819,6 +839,7 @@ pub(super) struct Scene {
     accent: (u8, u8, u8),
     palette: design::Palette,
     stream: Option<Capture>,
+    desktop_monitor: Option<capture::DesktopBounds>,
     stream_failed_for: Option<usize>,
     snapshots: Vec<(usize, Capture, Instant)>,
 }
@@ -940,7 +961,7 @@ impl Scene {
         let mut keys = Vec::with_capacity(windows.len());
         for window in windows {
             icons.push(icon(&engine, window, &palette)?);
-            titles.push(window.title.clone());
+            titles.push(window.title.to_string());
             closable.push(window.hwnd != 0);
             keys.push(PreviewKey::new(window.hwnd, window.pid));
         }
@@ -987,11 +1008,14 @@ impl Scene {
                 },
             )?;
             highlight = Some(child(&engine, &engine.root, Some(&active))?);
+            let dir = opentaskbar_ui::direction::direction();
+            let count = icons.len();
             for (i, surface) in icons.iter().enumerate() {
+                let vis_i = opentaskbar_ui::direction::grid_col(dir, i, count);
                 let node = child(&engine, &engine.root, Some(surface))?;
                 place_icon(
                     &node,
-                    l.strip_left + (i as f32 + 0.5) * l.slot,
+                    l.strip_left + (vis_i as f32 + 0.5) * l.slot,
                     l.strip_y,
                     l.slot * 0.68,
                 );
@@ -1110,6 +1134,17 @@ impl Scene {
         let title = child(&engine, &engine.root, None)?;
         let title_icon = child(&engine, &engine.root, None)?;
 
+        let desktop_monitor = style
+            .uses_live_capture()
+            .then(|| capture::DesktopBounds::from_overlay(hwnd))
+            .flatten();
+        if super::trace::enabled() {
+            super::trace::event(
+                super::trace::correlation(),
+                "desktop-bounds",
+                &[("monitor", format!("{desktop_monitor:?}"))],
+            );
+        }
         Ok(Self {
             engine,
             group,
@@ -1124,6 +1159,7 @@ impl Scene {
             title_pill,
             title,
             title_icon,
+            caption_bounds: None,
             highlight,
             reflective_bar,
             radial_state,
@@ -1133,6 +1169,7 @@ impl Scene {
             accent,
             palette,
             stream: None,
+            desktop_monitor,
             stream_failed_for: None,
             snapshots: Vec::new(),
         })
@@ -1180,6 +1217,10 @@ impl Scene {
                     && pose.contains_close_button(l, x, y)
             })
             .map(|p| p.0)
+    }
+
+    pub fn caption_bounds(&self) -> Option<(i32, i32, i32, i32)> {
+        self.caption_bounds
     }
 
     pub fn hit(&self, count: usize, selected: usize, x: f32, y: f32) -> Option<usize> {
@@ -1286,6 +1327,12 @@ impl Scene {
             self.palette.text_primary,
             0.24,
         )?;
+        self.caption_bounds = Some((
+            pill_left.round() as i32,
+            (caption_y - height * 0.5).round() as i32,
+            pill_w.ceil() as i32,
+            height.ceil() as i32,
+        ));
         self.title_pill.try_set_content(Some(&pill))?;
         self.title_pill.set_transform(
             1.0,
@@ -1307,10 +1354,15 @@ impl Scene {
         if l.shows_bottom_strip()
             && let Some(highlight) = &self.highlight
         {
+            let vis_i = opentaskbar_ui::direction::grid_col(
+                opentaskbar_ui::direction::direction(),
+                i,
+                self.cards.len(),
+            );
             highlight.set_transform(
                 1.0,
                 1.0,
-                l.strip_left + i as f32 * l.slot,
+                l.strip_left + vis_i as f32 * l.slot,
                 l.strip_y - l.slot * 0.5,
             );
         }
@@ -1351,6 +1403,12 @@ impl Scene {
         );
 
         let title_h = (22.0 * l.dpi).round();
+        self.caption_bounds = Some((
+            (cx - max_text_w * 0.5).round() as i32,
+            (cy + r_inner * 0.28).round() as i32,
+            max_text_w.ceil() as i32,
+            title_h.ceil() as i32,
+        ));
         let hub_subtitle = format!(
             "{}  ·  {} / {}",
             window.title,
@@ -1764,15 +1822,21 @@ impl Scene {
                     .is_err()
                 {
                     self.stream = None;
-                    drop(card.paint_desktop(&self.engine, self.layout, crossfade));
+                    drop(card.paint_desktop(
+                        &self.engine,
+                        self.layout,
+                        crossfade,
+                        self.desktop_monitor,
+                    ));
                 }
-            } else if !animating {
-                if let Some(wp_hwnd) = capture::find_live_wallpaper_hwnd()
-                    && let Ok(stream) = Capture::start_hwnd(wp_hwnd, 2)
+            } else if !animating && !card.sampled {
+                if let Some(monitor) = self.desktop_monitor
+                    && let Some(wp_hwnd) = capture::find_live_wallpaper_hwnd()
+                    && let Ok(stream) = Capture::start_desktop(wp_hwnd, monitor)
                 {
                     self.stream = Some(stream);
                 } else if !card.sampled {
-                    card.paint_desktop(&self.engine, self.layout, crossfade)?;
+                    card.paint_desktop(&self.engine, self.layout, crossfade, self.desktop_monitor)?;
                 }
             }
         } else if !capture::available(window) {
@@ -1813,7 +1877,12 @@ impl Scene {
                 card.fallback()?;
             } else if started.elapsed() > SNAPSHOT_TIMEOUT {
                 if is_desktop {
-                    drop(card.paint_desktop(&self.engine, self.layout, crossfade));
+                    drop(card.paint_desktop(
+                        &self.engine,
+                        self.layout,
+                        crossfade,
+                        self.desktop_monitor,
+                    ));
                 } else if card.has_preview {
                     // Keep the valid warm cached preview rather than reverting to an icon.
                     card.sampled = true;
@@ -1836,7 +1905,12 @@ impl Scene {
                     }
                     Err(_) => {
                         if is_desktop {
-                            drop(card.paint_desktop(&self.engine, self.layout, crossfade));
+                            drop(card.paint_desktop(
+                                &self.engine,
+                                self.layout,
+                                crossfade,
+                                self.desktop_monitor,
+                            ));
                         } else {
                             super::evict_cached_preview(key);
                             card.fallback()?;
@@ -1859,12 +1933,18 @@ impl Scene {
                 });
                 let Some(i) = next else { break };
                 if windows[i].hwnd == 0 {
-                    if let Some(wp_hwnd) = capture::find_live_wallpaper_hwnd()
-                        && let Ok(stream) = Capture::start_hwnd(wp_hwnd, 1)
+                    if let Some(monitor) = self.desktop_monitor
+                        && let Some(wp_hwnd) = capture::find_live_wallpaper_hwnd()
+                        && let Ok(stream) = Capture::start_desktop(wp_hwnd, monitor)
                     {
                         self.snapshots.push((i, stream, Instant::now()));
                     } else if let Some(card) = self.cards.get_mut(&i) {
-                        drop(card.paint_desktop(&self.engine, self.layout, crossfade));
+                        drop(card.paint_desktop(
+                            &self.engine,
+                            self.layout,
+                            crossfade,
+                            self.desktop_monitor,
+                        ));
                     }
                 } else if capture::available(&windows[i])
                     && let Ok(stream) = Capture::start_snapshot(&windows[i])
@@ -1976,8 +2056,8 @@ mod tests {
             hwnd: source.0 as usize,
             pid: std::process::id(),
             title: "Fixture".into(),
-            exe_path: String::new(),
-            aumid: String::new(),
+            exe_path: "".into(),
+            aumid: "".into(),
             is_foreground: false,
         };
         let windows: [RunningWindow; 3] = std::array::from_fn(|_| window.clone());

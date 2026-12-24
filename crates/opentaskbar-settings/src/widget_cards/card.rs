@@ -33,9 +33,9 @@ impl CustomWidgetAction {
 
     fn label(self) -> String {
         match self {
-            Self::OpenFolder => loc::t("OpenFolder"),
-            Self::Edit => loc::t("Edit"),
-            Self::Remove => loc::t("WidgetRemove"),
+            Self::OpenFolder => loc::t(loc::Key::OpenFolder).to_owned(),
+            Self::Edit => loc::t(loc::Key::Edit).to_owned(),
+            Self::Remove => loc::t(loc::Key::WidgetRemove).to_owned(),
         }
     }
 
@@ -48,9 +48,9 @@ impl CustomWidgetAction {
 
     fn error_message(self) -> String {
         match self {
-            Self::OpenFolder => loc::t("ErrorWidgetOpenFolder"),
-            Self::Edit => loc::t("ErrorWidgetOpenEditor"),
-            Self::Remove => loc::t("ErrorWidgetRemove"),
+            Self::OpenFolder => loc::t(loc::Key::ErrorWidgetOpenFolder).to_owned(),
+            Self::Edit => loc::t(loc::Key::ErrorWidgetOpenEditor).to_owned(),
+            Self::Remove => loc::t(loc::Key::ErrorWidgetRemove).to_owned(),
         }
     }
 
@@ -65,7 +65,7 @@ impl CustomWidgetAction {
 /// Drops cached custom-widget action errors for widgets that were removed externally
 /// or replaced with a different manifest under the same ID.
 pub(crate) fn prune_stale_custom_widget_errors(
-    errors: &mut HashMap<&'static str, (Option<String>, String)>,
+    errors: &mut HashMap<String, (Option<String>, String)>,
     mut current_hash: impl FnMut(&str) -> Option<String>,
 ) {
     errors.retain(|wid, (recorded_hash, _)| {
@@ -75,11 +75,11 @@ pub(crate) fn prune_stale_custom_widget_errors(
 
 #[allow(clippy::too_many_arguments)]
 fn run_custom_widget_action_with<FOpen, FEdit, FRemove, FReload>(
-    wid: &'static str,
+    wid: &str,
     action: CustomWidgetAction,
     widget_dir: Option<PathBuf>,
     manifest_hash: Option<String>,
-    errors: &mut HashMap<&'static str, (Option<String>, String)>,
+    errors: &mut HashMap<String, (Option<String>, String)>,
     open_folder: FOpen,
     open_editor: FEdit,
     remove_dir: FRemove,
@@ -97,7 +97,7 @@ where
             wid,
             action.log_name()
         ));
-        errors.insert(wid, (manifest_hash, action.error_message()));
+        errors.insert(wid.to_owned(), (manifest_hash, action.error_message()));
         return false;
     };
     let target = action.target_path(&dir);
@@ -139,7 +139,7 @@ where
                 action.log_name(),
                 target.display()
             ));
-            errors.insert(wid, (manifest_hash, action.error_message()));
+            errors.insert(wid.to_owned(), (manifest_hash, action.error_message()));
             false
         }
     }
@@ -168,7 +168,7 @@ fn is_widget_entry(entry: &str, wid: &str) -> bool {
 
 /// Drops every reference to `wid` from an in-memory settings snapshot:
 /// enabled/installed membership, dock and island ordering, density and island
-/// placement maps, pinned order and the recorded consent hash. The widget card
+/// placement maps, pinned order, chip look and the recorded consent hash. The widget card
 /// is gone after a removal, so none of these could be cleared by the user any
 /// more; leaving them would resurrect a widget whose folder no longer exists.
 pub(crate) fn purge_custom_widget(settings: &mut DockSettings, wid: &str) {
@@ -196,6 +196,9 @@ pub(crate) fn purge_custom_widget(settings: &mut DockSettings, wid: &str) {
     if let Some(pin_order) = &mut settings.pin_order {
         pin_order.retain(|entry| !is_widget_entry(entry, wid));
     }
+    settings
+        .chip_looks
+        .retain(|entry, _| !is_widget_entry(entry, wid));
     // Consent hash and icon override are keyed by widget id; the card that
     // could clear them is gone after the removal.
     for key_name in ["CustomWidgetConsent", "CustomWidgetIcons"] {
@@ -228,7 +231,7 @@ fn purge_custom_widget_from_disk(wid: &str) -> std::io::Result<()> {
 impl SettingsView {
     pub(crate) fn custom_widget_controls(
         &self,
-        wid: &'static str,
+        wid: &str,
         t: &UiTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -238,19 +241,21 @@ impl SettingsView {
             let approved = widgets::custom_widgets::is_approved(wid, &self.settings);
             let mut row = div().flex().flex_wrap().items_center().gap(px(spacing::MD));
             if !approved && widgets_trusted {
+                let wid = wid.to_owned();
                 row = row.child(compact_card_button(
                     SharedString::from(format!("wapprove-{wid}")),
                     t,
-                    loc::t("WidgetApprove"),
+                    loc::t(loc::Key::WidgetApprove),
                     ButtonVariant::Primary,
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        widgets::custom_widgets::approve(&mut this.settings, wid);
+                        widgets::custom_widgets::approve(&mut this.settings, &wid);
                         this.auto_save(cx);
                     }),
                 ));
             }
             for action in CustomWidgetAction::ALL {
+                let wid = wid.to_owned();
                 let suffix = action.suffix();
                 row = row.child(compact_card_button(
                     SharedString::from(format!("{suffix}-{wid}")),
@@ -260,10 +265,10 @@ impl SettingsView {
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         let succeeded = run_custom_widget_action_with(
-                            wid,
+                            &wid,
                             action,
-                            widgets::custom_widgets::widget_dir(wid),
-                            widgets::custom_widgets::manifest_hash(wid),
+                            widgets::custom_widgets::widget_dir(&wid),
+                            widgets::custom_widgets::manifest_hash(&wid),
                             &mut this.custom_widget_errors,
                             |path| spawn_command_checked("explorer.exe", path),
                             |path| spawn_command_checked("notepad.exe", path),
@@ -276,7 +281,7 @@ impl SettingsView {
                                 // Restoring the entries instead could resurrect a
                                 // half-deleted widget, so the committed cleanup is
                                 // kept on purpose.
-                                purge_custom_widget_from_disk(wid)?;
+                                purge_custom_widget_from_disk(&wid)?;
                                 std::fs::remove_dir_all(path)
                             },
                             || {
@@ -287,8 +292,8 @@ impl SettingsView {
                             // Mirror the persisted cleanup into both editor snapshots
                             // so neither a later Save nor a Cancel can write the
                             // orphaned id back.
-                            purge_custom_widget(&mut this.settings, wid);
-                            purge_custom_widget(&mut this.saved_settings, wid);
+                            purge_custom_widget(&mut this.settings, &wid);
+                            purge_custom_widget(&mut this.saved_settings, &wid);
                             this.finish_widget_editor(true, window, cx);
                             // Let every dock drop the removed widget now instead of on
                             // its next restart.
@@ -304,22 +309,24 @@ impl SettingsView {
         };
 
         let icon_button = if widgets::custom_widgets::is_custom(wid) {
+            let wid = wid.to_owned();
             Some(card_button(
                 SharedString::from(format!("wicon-{wid}")),
                 t,
                 Some("\u{E91B}"),
-                loc::t("ThemeSectionIcons"),
+                loc::t(loc::Key::ThemeSectionIcons),
                 false,
                 cx.listener(move |_this, _, _, cx| {
                     cx.stop_propagation();
                     // The icon picker is a blocking Win32 modal: defer it so its message pump
                     // never runs under the `AppCell` borrow this click listener holds.
+                    let wid = wid.clone();
                     run_modal_then(
                         cx,
                         move || {
                             opentaskbar_ui::prompt::open_file(
-                                &loc::t("ChooseWidgetIcon"),
-                                &loc::t("WidgetIconFilterName"),
+                                loc::t(loc::Key::ChooseWidgetIcon),
+                                loc::t(loc::Key::WidgetIconFilterName),
                                 "*.png",
                             )
                         },
@@ -332,7 +339,7 @@ impl SettingsView {
                                     .and_then(|v| v.as_object().cloned())
                                     .unwrap_or_default();
                             overrides
-                                .insert(wid.to_owned(), serde_json::json!(path.to_string_lossy()));
+                                .insert(wid.clone(), serde_json::json!(path.to_string_lossy()));
                             widgets::set_setting(
                                 &mut this.settings,
                                 "CustomWidgetIcons",
@@ -354,9 +361,9 @@ impl SettingsView {
         let is_action_error = action_error.is_some();
         let status = action_error.or_else(|| {
             if widgets::custom_widgets::is_custom(wid) && !widgets_trusted {
-                Some(loc::t("SystemDataUnavailable"))
+                Some(loc::t(loc::Key::SystemDataUnavailable).to_owned())
             } else if !widgets::custom_widgets::is_approved(wid, &self.settings) {
-                Some(loc::t("ApprovalRequired"))
+                Some(loc::t(loc::Key::ApprovalRequired).to_owned())
             } else {
                 widgets::custom_widgets::error(wid)
             }
@@ -392,12 +399,13 @@ impl SettingsView {
 
     pub(crate) fn widget_enable_switch(
         &self,
-        wid: &'static str,
+        wid: &str,
         in_editor: bool,
         t: &UiTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let enabled = self.settings.is_widget_enabled(wid);
+        let wid = wid.to_owned();
         self.bool_switch(
             SharedString::from(format!("wsw-{in_editor}-{wid}")),
             t,
@@ -405,23 +413,27 @@ impl SettingsView {
                 checked: enabled,
                 on_toggle: std::rc::Rc::new(move |this, _win, cx| {
                     cx.stop_propagation();
-                    let next = !this.settings.is_widget_enabled(wid);
-                    if next && !widgets::registry::hardware_install_allowed(wid) {
+                    let next = !this.settings.is_widget_enabled(&wid);
+                    if next && !widgets::registry::hardware_install_allowed(&wid) {
                         return;
                     }
                     if !next {
-                        this.settings.set_widget_enabled(wid, false);
+                        this.settings.set_widget_enabled(&wid, false);
                         this.auto_save(cx);
                         return;
                     }
                     // AI providers with a local CLI sign-in ask for consent
                     // first; declining leaves the widget off and asks again on
                     // the next activation attempt.
-                    this.with_ai_local_consent(wid, cx, move |this, cx| {
-                        if this.settings.focus_mode && wid != "clock" && wid != "focus" {
+                    let action_wid = wid.clone();
+                    this.with_ai_local_consent(&wid, cx, move |this, cx| {
+                        if this.settings.focus_mode
+                            && action_wid != "clock"
+                            && action_wid != "focus"
+                        {
                             this.settings.focus_mode = false;
                         }
-                        this.settings.set_widget_enabled(wid, true);
+                        this.settings.set_widget_enabled(&action_wid, true);
                         this.auto_save(cx);
                     });
                 }),
@@ -432,7 +444,7 @@ impl SettingsView {
 
     pub(crate) fn widget_preview_stage(
         &self,
-        wid: &'static str,
+        wid: &str,
         in_editor: bool,
         scale: f32,
         t: &UiTheme,
@@ -458,7 +470,7 @@ impl SettingsView {
 
     pub(crate) fn render_widget_card(
         &self,
-        wid: &'static str,
+        wid: &str,
         scale: f32,
         t: &UiTheme,
         cx: &mut Context<Self>,
@@ -466,7 +478,7 @@ impl SettingsView {
         let list = self.widget_list_view;
         let enabled = self.settings.is_widget_enabled(wid);
         let available = widgets::registry::hardware_install_allowed(wid);
-        let hover = t.surface_hover;
+        let hover = style_card_hover(t);
         let edge = if enabled {
             (t.accent & 0xffff_ff00) | 0x80
         } else {
@@ -503,8 +515,10 @@ impl SettingsView {
                 row.child(
                     div()
                         .text_color(rgba(t.text_secondary))
-                        .text_size(px(fonts::scaled_size(11.0)))
-                        .child(loc::t("WidgetUnavailable")),
+                        .text_size(px(fonts::scaled_role_size(
+                            opentaskbar_design::tokens::TypeRole::Metadata,
+                        )))
+                        .child(loc::t(loc::Key::WidgetUnavailable)),
                 )
             })
             .when(available || enabled, |row| {
@@ -539,8 +553,9 @@ impl SettingsView {
         if !list {
             card = card.child(self.widget_preview_stage(wid, false, scale, t));
         }
+        let open_wid = wid.to_owned();
         let open = cx.listener(move |this, (): &(), _, cx| {
-            this.open_widget_editor(WidgetEditor::Widget(wid), cx);
+            this.open_widget_editor(WidgetEditor::Widget(open_wid.clone()), cx);
         });
         widget_card_button(
             t,
@@ -629,7 +644,7 @@ mod custom_widget_action_tests {
     fn open_folder_success_clears_previous_error() {
         let dir = make_temp_widget_dir("open_ok", true);
         let mut errors = HashMap::from([(
-            "custom_demo",
+            "custom_demo".to_owned(),
             (Some("hash-v1".to_owned()), "stale".to_owned()),
         )]);
         let mut opened = None;
@@ -677,7 +692,7 @@ mod custom_widget_action_tests {
         assert!(!ok);
         assert_eq!(
             errors.get("custom_demo").map(|(_, msg)| msg.as_str()),
-            Some(loc::t("ErrorWidgetOpenFolder").as_str())
+            Some(loc::t(loc::Key::ErrorWidgetOpenFolder))
         );
     }
 
@@ -703,7 +718,7 @@ mod custom_widget_action_tests {
         assert!(!ok);
         assert_eq!(
             errors.get("custom_demo").map(|(_, msg)| msg.as_str()),
-            Some(loc::t("ErrorWidgetOpenFolder").as_str())
+            Some(loc::t(loc::Key::ErrorWidgetOpenFolder))
         );
     }
 
@@ -711,7 +726,7 @@ mod custom_widget_action_tests {
     fn edit_success_targets_widget_json_and_clears_previous_error() {
         let dir = make_temp_widget_dir("edit_ok", true);
         let mut errors = HashMap::from([(
-            "custom_demo",
+            "custom_demo".to_owned(),
             (Some("hash-v1".to_owned()), "stale".to_owned()),
         )]);
         let mut edited = None;
@@ -754,7 +769,7 @@ mod custom_widget_action_tests {
         assert!(!ok);
         assert_eq!(
             errors.get("custom_demo").map(|(_, msg)| msg.as_str()),
-            Some(loc::t("ErrorWidgetOpenEditor").as_str())
+            Some(loc::t(loc::Key::ErrorWidgetOpenEditor))
         );
     }
 
@@ -782,7 +797,7 @@ mod custom_widget_action_tests {
         assert!(!ok);
         assert_eq!(
             errors.get("custom_demo").map(|(_, msg)| msg.as_str()),
-            Some(loc::t("ErrorWidgetOpenEditor").as_str())
+            Some(loc::t(loc::Key::ErrorWidgetOpenEditor))
         );
     }
 
@@ -790,7 +805,7 @@ mod custom_widget_action_tests {
     fn remove_success_reloads_widgets_and_clears_error() {
         let dir = make_temp_widget_dir("remove_ok", true);
         let mut errors = HashMap::from([(
-            "custom_demo",
+            "custom_demo".to_owned(),
             (Some("hash-v1".to_owned()), "stale".to_owned()),
         )]);
         let reloads = AtomicUsize::new(0);
@@ -843,7 +858,7 @@ mod custom_widget_action_tests {
         assert_eq!(reloads.load(Ordering::Relaxed), 0);
         assert_eq!(
             errors.get("custom_demo").map(|(_, msg)| msg.as_str()),
-            Some(loc::t("ErrorWidgetRemove").as_str())
+            Some(loc::t(loc::Key::ErrorWidgetRemove))
         );
     }
 
@@ -883,17 +898,17 @@ mod custom_widget_action_tests {
             .next()
             .unwrap();
         let enable_gate = card
-            .find("with_ai_local_consent(wid, cx")
+            .find("with_ai_local_consent(&wid, cx")
             .expect("card switch must route activation through the consent gate");
         let enable = card
-            .find("set_widget_enabled(wid, true)")
+            .find("set_widget_enabled(&action_wid, true)")
             .expect("card switch must enable the widget after consent");
         assert!(
             enable_gate < enable,
             "consent must be requested before the widget is enabled"
         );
         let disable = card
-            .find("set_widget_enabled(wid, false)")
+            .find("set_widget_enabled(&wid, false)")
             .expect("disabling must stay ungated");
         assert!(
             disable < enable_gate,
@@ -914,7 +929,7 @@ mod custom_widget_action_tests {
             .find("if accepted {")
             .expect("the consent helper must branch on the dialog answer");
         let record = helpers[accepted..]
-            .find("record_ai_local_consent(&mut this.settings, wid)")
+            .find("record_ai_local_consent(&mut this.settings, &wid)")
             .map(|offset| accepted + offset)
             .expect("accepting must record the consent");
         let then = helpers[accepted..]
@@ -928,14 +943,17 @@ mod custom_widget_action_tests {
     fn prune_removes_error_when_widget_is_removed_externally() {
         let mut errors = HashMap::from([
             (
-                "custom_removed",
-                (Some("hash-v1".to_owned()), loc::t("ErrorWidgetRemove")),
+                "custom_removed".to_owned(),
+                (
+                    Some("hash-v1".to_owned()),
+                    loc::t(loc::Key::ErrorWidgetRemove).to_owned(),
+                ),
             ),
             (
-                "custom_kept",
+                "custom_kept".to_owned(),
                 (
                     Some("hash-keep".to_owned()),
-                    loc::t("ErrorWidgetOpenFolder"),
+                    loc::t(loc::Key::ErrorWidgetOpenFolder).to_owned(),
                 ),
             ),
         ]);
@@ -950,8 +968,11 @@ mod custom_widget_action_tests {
     #[test]
     fn prune_removes_error_when_widget_id_is_recreated_with_new_manifest_hash() {
         let mut errors = HashMap::from([(
-            "custom_demo",
-            (Some("hash-v1".to_owned()), loc::t("ErrorWidgetRemove")),
+            "custom_demo".to_owned(),
+            (
+                Some("hash-v1".to_owned()),
+                loc::t(loc::Key::ErrorWidgetRemove).to_owned(),
+            ),
         )]);
         prune_stale_custom_widget_errors(&mut errors, |_| Some("hash-v2".to_owned()));
         assert!(!errors.contains_key("custom_demo"));
@@ -960,13 +981,28 @@ mod custom_widget_action_tests {
     #[test]
     fn prune_retains_error_while_same_widget_instance_is_present() {
         let mut errors = HashMap::from([(
-            "custom_demo",
-            (Some("hash-v1".to_owned()), loc::t("ErrorWidgetOpenEditor")),
+            "custom_demo".to_owned(),
+            (
+                Some("hash-v1".to_owned()),
+                loc::t(loc::Key::ErrorWidgetOpenEditor).to_owned(),
+            ),
         )]);
         prune_stale_custom_widget_errors(&mut errors, |_| Some("hash-v1".to_owned()));
         assert_eq!(
             errors.get("custom_demo").map(|(_, msg)| msg.as_str()),
-            Some(loc::t("ErrorWidgetOpenEditor").as_str())
+            Some(loc::t(loc::Key::ErrorWidgetOpenEditor))
         );
+    }
+
+    #[test]
+    fn removing_a_custom_widget_drops_only_its_own_chip_look() {
+        use opentaskbar_core::settings::ChipLook;
+        let mut settings = DockSettings::default();
+        settings.set_chip_look("custom:foobar", ChipLook::Stripe);
+        settings.set_chip_look("email", ChipLook::Badge);
+        let expected = settings.clone();
+        settings.set_chip_look("custom:foo", ChipLook::Ring);
+        purge_custom_widget(&mut settings, "custom:foo");
+        assert_eq!(settings, expected);
     }
 }

@@ -49,7 +49,7 @@ fn source_windows<'a>(windows: &'a [RunningWindow], source: &str) -> Vec<&'a Run
     let mut matches: Vec<_> = windows
         .iter()
         .filter_map(|window| {
-            let aumid = (!window.aumid.is_empty()).then_some(window.aumid.as_str());
+            let aumid = (!window.aumid.is_empty()).then_some(&*window.aumid);
             let score = core_audio::match_score(&window.exe_path, aumid, source, None);
             (score > 0).then_some((score, window))
         })
@@ -74,9 +74,9 @@ mod tests {
         RunningWindow {
             hwnd,
             pid: 1,
-            title: String::new(),
-            exe_path: exe_path.to_owned(),
-            aumid: aumid.to_owned(),
+            title: "".into(),
+            exe_path: exe_path.into(),
+            aumid: aumid.into(),
             is_foreground: false,
         }
     }

@@ -24,7 +24,7 @@ const BIN_EMPTY: &str = DELETE;
 const BIN_FULL: &str = DELETE;
 
 /// One `(Fluent, MDL2)` pair per icon, indexed by `AppIcon` discriminant.
-const GLYPHS: [(&str, &str); 30] = [
+const GLYPHS: [(&str, &str); 33] = [
     ("\u{E721}", "\u{E721}"),     // Search
     ("\u{E7C4}", "\u{E7C4}"),     // TaskView
     (CHEVRON_DOWN, CHEVRON_DOWN), // TrayChevron
@@ -55,6 +55,9 @@ const GLYPHS: [(&str, &str); 30] = [
     ("\u{E790}", "\u{E790}"),     // NavThemes
     ("\u{E946}", "\u{E946}"),     // NavAbout
     ("\u{E8FE}", "\u{E8FE}"),     // Scan
+    ("\u{ECA5}", "\u{ECA5}"),     // Group
+    ("\u{E8CB}", "\u{E8CB}"),     // Sort
+    (CHECK, CHECK),               // Check
 ];
 
 /// Unified icon catalog backed by Windows 11's native `Segoe Fluent Icons` font.
@@ -96,6 +99,10 @@ pub enum AppIcon {
     NavAbout,
     // Screenshot / capture widget
     Scan,
+    // Group Editor and selection controls
+    Group,
+    Sort,
+    Check,
 }
 
 /// Official Windows 11 `Segoe Fluent Icons` Unicode codepoint for each icon.
@@ -144,10 +151,12 @@ pub const fn mdl2_glyph(icon: AppIcon) -> &'static str {
 
 /// `true` when Windows 11's `Segoe Fluent Icons` family is installed. On Windows 10
 /// the renderer switches to the MDL2 fallback list with the same semantic glyphs.
+///
+/// The installed font set is fixed for the process lifetime, so the linear scan of
+/// the system collection runs once instead of on every menu/chip format creation.
 pub fn fluent_font_installed() -> bool {
-    super::fonts::installed_fonts()
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case("Segoe Fluent Icons"))
+    static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *INSTALLED.get_or_init(|| super::fonts::font_family_installed("Segoe Fluent Icons"))
 }
 
 /// Font family to use for shell glyphs on this machine.

@@ -41,8 +41,9 @@ pub(super) fn is_chromium_launcher(exe: &str) -> bool {
 /// (e.g. `Vivaldi._crx_<id>`, `Chrome._crx_<id>`, `MSEdge._crx_<id>`).
 #[must_use]
 pub fn is_chromium_pwa_aumid(aumid: &str) -> bool {
-    let lower = aumid.trim().to_ascii_lowercase();
-    lower.contains("._crx_") || lower.starts_with("crx_")
+    let bytes = aumid.trim().as_bytes();
+    (bytes.len() >= 4 && bytes[..4].eq_ignore_ascii_case(b"crx_"))
+        || bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"._crx_"))
 }
 
 /// Whether `aumid` is the one windows of `exe`'s default profile carry.

@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn elevation_layers_preserve_the_settings_surface_geometry() {
+    let geometry = |layer: ShadowLayer| (layer.offset_y, layer.blur);
+    assert_eq!(geometry(ElevationTokens::PREVIEW), (2.0, 4.0));
+    assert_eq!(geometry(ElevationTokens::POPOVER), (10.0, 28.0));
+    assert_eq!(geometry(ElevationTokens::DIALOG_CONTACT), (3.0, 12.0));
+    assert_eq!(geometry(ElevationTokens::DIALOG_LIFT), (26.0, 80.0));
+}
+
+#[test]
 fn parses_argb_and_rrggbb_hex() {
     assert_eq!(
         Rgba::from_hex("#FF112233"),
@@ -110,10 +119,13 @@ fn gradient_angle_convention_has_one_source() {
 #[test]
 fn typography_roles_match_the_figma_foundation_metrics() {
     let metrics = [
+        (TypeRole::Display, 30.0, 40.0, 600),
         (TypeRole::PageTitle, 24.0, 32.0, 600),
         (TypeRole::SectionTitle, 18.0, 26.0, 600),
+        (TypeRole::Subheading, 16.0, 24.0, 600),
         (TypeRole::Body, 14.0, 20.0, 400),
         (TypeRole::Control, 13.0, 18.0, 500),
+        (TypeRole::ControlNumeric, 11.5, 16.0, 600),
         (TypeRole::Compact, 12.0, 16.0, 500),
         (TypeRole::Caption, 12.0, 16.0, 400),
         (TypeRole::Metadata, 11.0, 16.0, 400),
@@ -134,6 +146,20 @@ fn typography_roles_match_the_figma_foundation_metrics() {
                 weight,
             }
         );
+    }
+}
+
+#[test]
+fn tabular_figures_are_limited_to_numeric_roles() {
+    assert!(TypeRole::ControlNumeric.tabular_figures());
+    assert!(TypeRole::ChipNumeric.tabular_figures());
+    for role in [
+        TypeRole::Body,
+        TypeRole::Control,
+        TypeRole::Metadata,
+        TypeRole::ChipPrimary,
+    ] {
+        assert!(!role.tabular_figures());
     }
 }
 
@@ -213,6 +239,23 @@ fn corner_radius_forms() {
 }
 
 #[test]
+fn interaction_overlay_alphas_keep_hover_below_pressed() {
+    for dark in [true, false] {
+        let hover = InteractionTokens::hover_overlay_alpha(dark);
+        let pressed = InteractionTokens::pressed_overlay_alpha(dark);
+        assert!(hover > 0 && hover < pressed, "dark={dark}");
+    }
+    assert!(
+        InteractionTokens::hover_overlay_alpha(true)
+            > InteractionTokens::hover_overlay_alpha(false)
+    );
+    assert!(
+        InteractionTokens::pressed_overlay_alpha(true)
+            > InteractionTokens::pressed_overlay_alpha(false)
+    );
+}
+
+#[test]
 fn layered_lookup_orders_packs_above_windows() {
     let mut base = TokenMap::new();
     base.insert(
@@ -226,4 +269,16 @@ fn layered_lookup_orders_packs_above_windows() {
     );
     let value = resolve_layered(&[&base, &pack], "AccentBrush");
     assert_eq!(value, Some(&TokenValue::Solid(Rgba::from_rgb(9, 9, 9))));
+}
+
+#[test]
+fn shared_f32_easing_curves_clamp_and_handle_nan() {
+    assert_eq!(cubic_ease_out(-1.0), 0.0);
+    assert_eq!(cubic_ease_out(2.0), 1.0);
+    assert_eq!(cubic_ease_out(f32::NAN), 0.0);
+    assert!(cubic_ease_out(0.5) > 0.5);
+    assert_eq!(ease_in_out_f32(-1.0), 0.0);
+    assert_eq!(ease_in_out_f32(2.0), 1.0);
+    assert_eq!(ease_in_out_f32(f32::NAN), 0.0);
+    assert!((ease_in_out_f32(0.5) - 0.5).abs() < 1e-6);
 }

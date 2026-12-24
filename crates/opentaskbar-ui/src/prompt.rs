@@ -17,15 +17,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use opentaskbar_design::fonts;
+use opentaskbar_design::tokens::TypeRole;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
-    DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetMonitorInfoW, GetTextExtentPoint32W,
-    HBRUSH, HDC, HFONT, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, PAINTSTRUCT,
-    PS_SOLID, ReleaseDC, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DT_CENTER, DT_RTLREADING, DT_SINGLELINE,
+    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetMonitorInfoW,
+    GetTextExtentPoint32W, HBRUSH, HDC, HFONT, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint, PAINTSTRUCT, PS_SOLID, ReleaseDC, RoundRect, SelectObject, SetBkColor,
+    SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
@@ -199,12 +201,20 @@ unsafe extern "system" fn prompt_wnd_proc(
                 let mut trc = dis.rcItem;
                 SetBkMode(dis.hDC, TRANSPARENT as i32);
                 SetTextColor(dis.hDC, colorref(fg_rgb));
+                let dt_flags = DT_CENTER
+                    | DT_VCENTER
+                    | DT_SINGLELINE
+                    | if crate::direction::direction().is_rtl() {
+                        DT_RTLREADING
+                    } else {
+                        0
+                    };
                 DrawTextW(
                     dis.hDC,
                     wtxt.as_mut_ptr(),
                     (wtxt.len() - 1) as i32,
                     &mut trc,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    dt_flags,
                 );
             }
             1
@@ -436,7 +446,12 @@ impl PromptLayout {
 }
 
 fn prompt_ex_style(owner_style: Option<u32>) -> WINDOW_EX_STYLE {
-    WS_EX_DLGMODALFRAME | (owner_style.unwrap_or(WS_EX_TOPMOST) & WS_EX_TOPMOST)
+    let base = WS_EX_DLGMODALFRAME | (owner_style.unwrap_or(WS_EX_TOPMOST) & WS_EX_TOPMOST);
+    if crate::direction::direction().is_rtl() {
+        base | windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_LAYOUTRTL
+    } else {
+        base
+    }
 }
 
 /// Shows a compact, DPI-aware themed modal text input dialog and returns the trimmed non-empty
@@ -461,7 +476,7 @@ pub fn ask_name(
     let s = |dips: f32| -> i32 { (dips * dpi).round() as i32 };
 
     // The font is created first: the button/label layout below is measured with it.
-    let font_px = s(fonts::scaled_size(13.0)).max(1);
+    let font_px = s(fonts::scaled_role_size(TypeRole::Control)).max(1);
     let font_face = wide(fonts::native_ui_face());
     let font: HFONT = unsafe {
         CreateFontW(
@@ -482,10 +497,10 @@ pub fn ask_name(
         )
     };
 
-    let save_text = loc::t("ThemeSaveChanges");
-    let cancel_text = loc::t("Cancel");
-    let save_w = prompt_button_width(measure_text_width(font, &save_text, font_px), dpi);
-    let cancel_w = prompt_button_width(measure_text_width(font, &cancel_text, font_px), dpi);
+    let save_text = loc::t(loc::Key::ThemeSaveChanges);
+    let cancel_text = loc::t(loc::Key::Cancel);
+    let save_w = prompt_button_width(measure_text_width(font, save_text, font_px), dpi);
+    let cancel_w = prompt_button_width(measure_text_width(font, cancel_text, font_px), dpi);
     let label_w = measure_text_width(font, label, font_px);
     let mut layout = PromptLayout::compute(dpi, font_px, label_w, save_w, cancel_w, 0);
 
@@ -662,7 +677,7 @@ pub fn ask_name(
         CreateWindowExW(
             0,
             wide("BUTTON").as_ptr(),
-            wide(&save_text).as_ptr(),
+            wide(save_text).as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
             layout.save_x,
             layout.btn_y,
@@ -678,7 +693,7 @@ pub fn ask_name(
         CreateWindowExW(
             0,
             wide("BUTTON").as_ptr(),
-            wide(&cancel_text).as_ptr(),
+            wide(cancel_text).as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
             layout.cancel_x,
             layout.btn_y,

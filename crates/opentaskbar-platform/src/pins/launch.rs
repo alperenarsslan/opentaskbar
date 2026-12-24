@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::w;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_CANCELLED, GetLastError, HWND as RawHwnd, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_CANCELLED, GetLastError, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
@@ -73,39 +73,14 @@ pub fn launch_app_on_monitor(
     source: String,
     window: Option<usize>,
     elevated: bool,
-    dock: usize,
     monitor: crate::monitors::MonitorInfo,
 ) {
     launch_impl(
         move || resolve_app_target(source, window),
         elevated,
         None,
-        Some(LaunchOrigin { dock, monitor }),
+        Some(monitor),
     );
-}
-
-struct LaunchOrigin {
-    dock: usize,
-    monitor: crate::monitors::MonitorInfo,
-}
-
-impl LaunchOrigin {
-    fn owner_on(&self, target: HMONITOR) -> RawHwnd {
-        let owner = self.dock as RawHwnd;
-        let mut pid = 0;
-        // SAFETY: the dock can be rebuilt during target resolution. Only
-        // supply a live window of this process on the requested display.
-        unsafe {
-            if !target.is_null()
-                && GetWindowThreadProcessId(owner, &raw mut pid) != 0
-                && pid == std::process::id()
-                && MonitorFromWindow(owner, MONITOR_DEFAULTTONULL) == target
-            {
-                return owner;
-            }
-        }
-        std::ptr::null_mut()
-    }
 }
 
 /// Windows Settings URI used when `cleanmgr.exe` is absent (e.g. Server/LTSC SKUs).
@@ -481,33 +456,31 @@ fn launch_impl(
     target: impl FnOnce() -> String + Send + 'static,
     elevated: bool,
     args: Option<String>,
-    origin: Option<LaunchOrigin>,
+    monitor: Option<crate::monitors::MonitorInfo>,
 ) {
-    let worker = std::thread::Builder::new()
-        .name("opentaskbar-launch".into())
-        .spawn(move || {
-            // This dedicated thread owns the COM apartment; the guard releases
-            // it after shell execution (no-op if the thread was already in one).
-            let Some(_com) = crate::com::ComApartment::sta() else {
-                log::warn("App launch COM initialization failed");
-                return;
-            };
-            let target = target();
-            if target.trim().is_empty() {
-                // Resolve-to-helper failures are reported by `resolve_app_target`.
-                // Never hand an empty/unresolved helper back to the shell.
-                log::warn("Launch skipped: no launchable app target could be resolved");
-                return;
-            }
-            if let Err(error) =
-                execute_shell_target(&target, elevated, args.as_deref(), origin.as_ref())
-                && error != ERROR_CANCELLED
-            {
-                log::warn(format!(
-                    "Windows Shell could not launch the target (Win32 {error})"
-                ));
-            }
-        });
+    let worker = opentaskbar_core::threads::spawn_shared(move || {
+        // The executing worker owns the COM apartment for this launch; the guard
+        // releases it after shell execution (no-op if the thread was already in one).
+        let Some(_com) = crate::com::ComApartment::sta() else {
+            log::warn("App launch COM initialization failed");
+            return;
+        };
+        let target = target();
+        if target.trim().is_empty() {
+            // Resolve-to-helper failures are reported by `resolve_app_target`.
+            // Never hand an empty/unresolved helper back to the shell.
+            log::warn("Launch skipped: no launchable app target could be resolved");
+            return;
+        }
+        if let Err(error) =
+            execute_shell_target(&target, elevated, args.as_deref(), monitor.as_ref())
+            && error != ERROR_CANCELLED
+        {
+            log::warn(format!(
+                "Windows Shell could not launch the target (Win32 {error})"
+            ));
+        }
+    });
     if let Err(error) = worker {
         log::warn(format!(
             "App launch worker could not start ({:?})",
@@ -520,9 +493,8 @@ fn execute_shell_target(
     target: &str,
     elevated: bool,
     args: Option<&str>,
-    origin: Option<&LaunchOrigin>,
+    monitor: Option<&crate::monitors::MonitorInfo>,
 ) -> Result<(), u32> {
-    let monitor = origin.map(|origin| &origin.monitor);
     let monitor_handle = monitor
         .and_then(resolve_launch_monitor)
         .unwrap_or(std::ptr::null_mut());
@@ -560,9 +532,9 @@ fn execute_shell_target(
         });
     // Resolve at launch time because display handles can change after a topology event.
     let mut info = SHELLEXECUTEINFOW {
-        hwnd: origin.map_or(std::ptr::null_mut(), |origin| {
-            origin.owner_on(monitor_handle)
-        }),
+        // Never the dock: an elevation prompt disables its owner until it is answered,
+        // which froze the dock while the prompt waited in the background.
+        hwnd: std::ptr::null_mut(),
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // The worker has no message loop and exits as soon as the shell hands off the launch.
         fMask: SEE_MASK_NOASYNC

@@ -79,9 +79,14 @@ pub struct FlyoutState<'a> {
     pub(crate) strip_viewport: Option<RECT>,
     pub(crate) strip_content_w_px: i32,
     pub(crate) strip_scroll_x: i32,
+    /// Internally scrolling `ProcessTable` body: fixed row window, all-row
+    /// height and the current vertical offset (only that area scrolls).
+    pub(crate) process_bounds: Option<ProcessTableBounds>,
+    pub(crate) process_scroll_y: i32,
     pub(crate) targets: Vec<HitTarget>,
     pub(crate) tray_click: TrayClickState,
     pub(crate) hovered_id: Option<u32>,
+    pub(crate) pressed_id: Option<u32>,
     /// Last pointer position inside the flyout client area (physical px) for interactive charts.
     pub(crate) hover_pt: Option<(f32, f32)>,
     /// Animated `0..=1` hover intensity per target id, stepped by the existing animation timer
@@ -91,6 +96,14 @@ pub struct FlyoutState<'a> {
     /// (stopped once every value settles; no continuous timer while idle).
     pub(crate) hover_anim: bool,
     pub(crate) hover_frame: Instant,
+    /// Spring-driven motion channels for [`FlyoutBlock::ScreenTimePanel`].
+    pub(crate) screen_time_anim: Option<Box<ScreenTimeMotion>>,
+    pub(crate) screen_time_frame: Instant,
+    /// Animated springs/crossfades for `FlyoutBlock::PowerModePanel` (parked when settled).
+    pub(crate) power_mode_anim: Option<PowerModeAnimState>,
+    /// Spring-driven motion channels for [`FlyoutBlock::WirelessBatteryPanel`].
+    pub(crate) wireless_battery_anim: Option<Box<WirelessBatteryMotion>>,
+    pub(crate) wireless_battery_frame: Instant,
     /// A pressed row of a drag group, until the button is released.
     pub(crate) row_drag: Option<RowDrag>,
     /// `(id, track rect, is_seek)` — the third field selects `Seek` vs `Slider` events.
@@ -104,6 +117,7 @@ pub struct FlyoutState<'a> {
     /// Caps Lock is on: read when editing starts and on every Caps Lock press, so a
     /// password field can warn about it.
     pub(crate) caps_lock_on: bool,
+    pub(crate) pending_surrogate: Option<u16>,
     pub(crate) keyboard_index: Option<usize>,
     pub(crate) keyboard_navigation: bool,
     pub(crate) tracking: bool,
@@ -124,7 +138,9 @@ mod gallery;
 mod helpers;
 mod methods;
 mod paint;
+mod screen_time;
 mod team_b;
+mod wireless_battery;
 
 pub use self::charts::*;
 pub use self::helpers::*;

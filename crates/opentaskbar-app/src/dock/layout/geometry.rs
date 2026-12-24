@@ -1,6 +1,8 @@
 #![allow(clippy::redundant_closure_for_method_calls)]
 use crate::dock::layout::*;
-use opentaskbar_core::settings::{MAX_ICON_PADDING, MIN_ICON_PADDING, dock_metrics};
+use opentaskbar_core::settings::{
+    MAX_ICON_PADDING, MIN_ICON_PADDING, ShowDesktopMode, dock_metrics,
+};
 
 // `DockMetrics` constants.
 pub const HEADROOM_DIPS: f32 = 24.0;
@@ -364,6 +366,51 @@ impl DockAxis {
             Self::Vertical => (rect.0, rect.2),
         }
     }
+
+    /// Involution mapping logical main <-> physical main across `container`
+    /// (`(start, end)`) for horizontal RTL docks.
+    #[inline]
+    pub(crate) fn phys_main_x(self, container: (f32, f32), x: f32) -> f32 {
+        mirror_main_x(self, container, x)
+    }
+
+    /// Involution mapping a logical main-axis span `[l, r]` <-> physical span
+    /// across `container` (`(start, end)`) for horizontal RTL docks.
+    #[inline]
+    pub(crate) fn phys_main_span(self, container: (f32, f32), l: f32, r: f32) -> (f32, f32) {
+        mirror_main_span(self, container, l, r)
+    }
+
+    /// Involution mapping a logical client `DipRect` <-> physical `DipRect`
+    /// across `container` (`(start, end)`) for horizontal RTL docks.
+    #[inline]
+    pub(crate) fn phys_rect(
+        self,
+        container: (f32, f32),
+        rect: crate::dock::DipRect,
+    ) -> crate::dock::DipRect {
+        if rtl_horizontal(self) {
+            (
+                container.0 + container.1 - rect.2,
+                rect.1,
+                container.0 + container.1 - rect.0,
+                rect.3,
+            )
+        } else {
+            rect
+        }
+    }
+
+    /// Mirrors a horizontal item starting at logical `x` with width `w` across
+    /// `container`, returning its physical left edge (no-op for LTR/vertical).
+    #[inline]
+    pub(crate) fn phys_x_from_width(self, container: (f32, f32), x: f32, w: f32) -> f32 {
+        if rtl_horizontal(self) {
+            container.0 + container.1 - (x + w)
+        } else {
+            x
+        }
+    }
 }
 
 pub fn axis_for_edge(edge: DockEdge) -> DockAxis {
@@ -371,6 +418,74 @@ pub fn axis_for_edge(edge: DockEdge) -> DockAxis {
         DockEdge::Bottom | DockEdge::Unknown => DockAxis::Horizontal,
         DockEdge::Left | DockEdge::Right => DockAxis::Vertical,
     }
+}
+
+/// True when the dock lays out horizontally in a right-to-left UI locale.
+/// Vertical docks and physical screen edges are intentionally excluded.
+#[inline]
+pub(crate) fn rtl_horizontal(axis: DockAxis) -> bool {
+    axis == DockAxis::Horizontal && opentaskbar_ui::direction::direction().is_rtl()
+}
+
+/// Pure involution mapping logical main <-> physical main across `span`
+/// (`(start, end)`) for a given `direction` on horizontal docks only.
+#[inline]
+pub(crate) fn mirror_main_x_for(
+    axis: DockAxis,
+    direction: opentaskbar_ui::direction::Direction,
+    span: (f32, f32),
+    x: f32,
+) -> f32 {
+    if axis == DockAxis::Horizontal && direction.is_rtl() {
+        span.0 + span.1 - x
+    } else {
+        x
+    }
+}
+
+/// Involution mapping logical main <-> physical main across `span` (`(start, end)`)
+/// for horizontal RTL docks. Returns `x` unchanged in LTR and on vertical docks.
+#[inline]
+pub(crate) fn mirror_main_x(axis: DockAxis, span: (f32, f32), x: f32) -> f32 {
+    mirror_main_x_for(axis, opentaskbar_ui::direction::direction(), span, x)
+}
+
+/// Pure involution mapping a logical main-axis span `[x0, x1]` <-> physical
+/// `[p0, p1]` across `container` (`(start, end)`) for a given `direction`.
+#[inline]
+pub(crate) fn mirror_main_span_for(
+    axis: DockAxis,
+    direction: opentaskbar_ui::direction::Direction,
+    container: (f32, f32),
+    x0: f32,
+    x1: f32,
+) -> (f32, f32) {
+    if axis == DockAxis::Horizontal && direction.is_rtl() {
+        (
+            container.0 + container.1 - x1,
+            container.0 + container.1 - x0,
+        )
+    } else {
+        (x0, x1)
+    }
+}
+
+/// Involution mapping a logical main-axis span `[x0, x1]` <-> physical `[p0, p1]`
+/// across `container` (`(start, end)`) for horizontal RTL docks.
+#[inline]
+pub(crate) fn mirror_main_span(
+    axis: DockAxis,
+    container: (f32, f32),
+    x0: f32,
+    x1: f32,
+) -> (f32, f32) {
+    mirror_main_span_for(
+        axis,
+        opentaskbar_ui::direction::direction(),
+        container,
+        x0,
+        x1,
+    )
 }
 
 pub fn is_vertical(edge: DockEdge) -> bool {
@@ -435,7 +550,7 @@ pub fn horizontal_dock_origin_x(
 /// `cross_dips` is its thickness (height on Bottom, width on Left/Right).
 pub fn window_rect_for_edge(
     edge: DockEdge,
-    monitor: MonitorInfo,
+    monitor: &MonitorInfo,
     position: DockPosition,
     along_dips: f32,
     cross_dips: f32,
@@ -452,7 +567,7 @@ pub fn window_rect_for_edge(
 #[allow(clippy::too_many_arguments)]
 pub fn window_rect_for_edge_with_ratio(
     edge: DockEdge,
-    monitor: MonitorInfo,
+    monitor: &MonitorInfo,
     position: DockPosition,
     horizontal_ratio: Option<f32>,
     along_dips: f32,
@@ -494,7 +609,7 @@ pub fn window_rect_for_edge_with_ratio(
         };
         let h = cross_px;
         let ratio = horizontal_ratio.unwrap_or_else(|| position.horizontal_ratio());
-        let x = horizontal_dock_origin_x(&monitor, w, margin_px, ratio);
+        let x = horizontal_dock_origin_x(monitor, w, margin_px, ratio);
         (x, monitor.bottom - h, w, h)
     }
 }
@@ -551,7 +666,7 @@ pub fn show_desktop_strip_rect(
 }
 
 /// True when a cursor (physical pixels) lies in the auto-hide edge-trigger strip.
-pub fn is_at_edge_trigger(edge: DockEdge, monitor: MonitorInfo, x: i32, y: i32, dpi: f32) -> bool {
+pub fn is_at_edge_trigger(edge: DockEdge, monitor: &MonitorInfo, x: i32, y: i32, dpi: f32) -> bool {
     let in_monitor =
         x >= monitor.left && x <= monitor.right && y >= monitor.top && y <= monitor.bottom;
     if !in_monitor {
@@ -710,6 +825,115 @@ pub fn win_tap_decide(state: &mut Option<BufferedWinKey>, event: WinTapEvent) ->
     WinTapAction::Pass
 }
 
+/// Latch bit of one digit virtual key (`0` for anything else).
+#[must_use]
+pub const fn win_slot_latch_bit(vk_code: u32) -> u16 {
+    if vk_code >= 0x30 && vk_code <= 0x39 {
+        1 << (vk_code - 0x30)
+    } else {
+        0
+    }
+}
+
+/// True when `vk_code` is an auto-repeat of a `Win+digit` press the hook
+/// already dispatched. `latch` is the bitmask of dispatched digits.
+#[must_use]
+pub const fn win_slot_is_repeat(latch: u16, vk_code: u32) -> bool {
+    latch & win_slot_latch_bit(vk_code) != 0
+}
+
+/// Phase of one `D` press seen by the hook. `Repeat` is an auto-repeat of a
+/// press the hook already owned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowDesktopKeyPhase {
+    Down,
+    Repeat,
+    Up,
+}
+
+/// One keyboard event considered by the `Win+D` interception in
+/// [`crate::dock::run::win_key_hook`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShowDesktopShortcutEvent {
+    pub mode: ShowDesktopMode,
+    pub vk: u32,
+    pub d_vk: u32,
+    pub phase: ShowDesktopKeyPhase,
+    /// The event was produced by software (`LLKHF_INJECTED`), including our own
+    /// replayed Win key and mask key.
+    pub injected: bool,
+    /// The Windows key is physically held or was swallowed by this hook.
+    pub win_held: bool,
+    /// Ctrl, Shift or Alt is held: the chord belongs to the shell or the app.
+    pub modifier: bool,
+}
+
+/// What `win_key_hook` does with one `Win+D` event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowDesktopShortcutAction {
+    /// Leave the event to Windows and to the rest of the hook.
+    Pass,
+    /// Own the event: dispatch one Show Desktop operation for the target monitor.
+    Dispatch,
+    /// Auto-repeat of an already dispatched press: swallow without dispatching.
+    SwallowRepeat,
+}
+
+/// Pure `Win+D` interception table. Only a physical `D` key-down with Win held
+/// and no other modifier is owned; key-ups, injected events and every other key
+/// pass. In the native mode nothing is ever owned, so Windows keeps handling
+/// its global Show Desktop.
+#[must_use]
+pub fn show_desktop_shortcut_decide(event: ShowDesktopShortcutEvent) -> ShowDesktopShortcutAction {
+    if event.injected || event.vk != event.d_vk || !event.mode.intercepts_win_d() {
+        return ShowDesktopShortcutAction::Pass;
+    }
+    match event.phase {
+        ShowDesktopKeyPhase::Up => ShowDesktopShortcutAction::Pass,
+        ShowDesktopKeyPhase::Repeat => ShowDesktopShortcutAction::SwallowRepeat,
+        ShowDesktopKeyPhase::Down if !event.win_held || event.modifier => {
+            ShowDesktopShortcutAction::Pass
+        }
+        ShowDesktopKeyPhase::Down => ShowDesktopShortcutAction::Dispatch,
+    }
+}
+
+/// Monitor a `Win+D` press targets. `None` means the press is not owned by
+/// OpenTaskbar (native Windows behavior). `cursor_monitor` is the monitor under
+/// the pointer; `active_window_monitor` is the monitor of the eligible
+/// foreground application window, `0` when none exists. A result of `0` lets
+/// the receiving Dock fall back to its own monitor.
+#[must_use]
+pub fn show_desktop_shortcut_target(
+    mode: ShowDesktopMode,
+    cursor_monitor: usize,
+    active_window_monitor: usize,
+) -> Option<usize> {
+    match mode {
+        ShowDesktopMode::WindowsDefault | ShowDesktopMode::Unknown => None,
+        ShowDesktopMode::MonitorUnderCursor => Some(cursor_monitor),
+        ShowDesktopMode::ActiveWindowMonitor => Some(if active_window_monitor != 0 {
+            active_window_monitor
+        } else {
+            cursor_monitor
+        }),
+    }
+}
+
+/// Whether a settings change stops `Win+D` interception. Such a transition
+/// must restore the outstanding Show Desktop sessions first: Windows' native
+/// Show Desktop keeps no record of the windows this engine minimized, so they
+/// would otherwise stay minimized behind a key that can no longer restore
+/// them. Moving between interception modes (or into interception) keeps the
+/// sessions reachable and changes nothing.
+#[must_use]
+pub fn show_desktop_mode_change_needs_restore(
+    previous: ShowDesktopMode,
+    next: ShowDesktopMode,
+) -> bool {
+    previous.intercepts_win_d() && !next.intercepts_win_d()
+}
+
 /// Single decision table for the Win-key reveal and its grace window: a Win tap
 /// reveals the dock whenever the option is on. Fullscreen apps suppress the dock
 /// in *every* `AutoHideMode` — including the default `AutoHideMode::Disabled` —
@@ -757,7 +981,7 @@ pub fn anchor_from_window_rect(
 /// Fullscreen detection used to suppress the secondary strip / island on a game.
 pub fn is_full_screen_on_monitor(
     win: (i32, i32, i32, i32),
-    monitor: MonitorInfo,
+    monitor: &MonitorInfo,
     tolerance_px: i32,
 ) -> bool {
     let (x, y, w, h) = win;
@@ -790,5 +1014,62 @@ pub fn appbar_position_flags(edge: DockEdge) -> u32 {
         DockEdge::Left => 0x0040,
         DockEdge::Right => 0x0042,
         DockEdge::Bottom | DockEdge::Unknown => 3,
+    }
+}
+
+#[cfg(test)]
+mod dock_axis_rtl_tests {
+    use super::*;
+    use opentaskbar_ui::direction::Direction;
+
+    #[test]
+    fn horizontal_rtl_involution_round_trips_points_and_spans() {
+        let span = (100.0, 900.0);
+        let p = 140.0;
+        let mirrored = mirror_main_x_for(DockAxis::Horizontal, Direction::Rtl, span, p);
+        assert_eq!(mirrored, 860.0);
+        assert_eq!(
+            mirror_main_x_for(DockAxis::Horizontal, Direction::Rtl, span, mirrored),
+            p
+        );
+        let cell = (120.0, 168.0);
+        let m_cell =
+            mirror_main_span_for(DockAxis::Horizontal, Direction::Rtl, span, cell.0, cell.1);
+        assert_eq!(m_cell, (832.0, 880.0));
+        assert_eq!(
+            mirror_main_span_for(
+                DockAxis::Horizontal,
+                Direction::Rtl,
+                span,
+                m_cell.0,
+                m_cell.1
+            ),
+            cell
+        );
+    }
+
+    #[test]
+    fn ltr_and_vertical_axes_stay_unmirrored() {
+        let span = (-1920.0, -920.0);
+        assert_eq!(
+            mirror_main_x_for(DockAxis::Horizontal, Direction::Ltr, span, -1800.0),
+            -1800.0
+        );
+        assert_eq!(
+            mirror_main_x_for(DockAxis::Vertical, Direction::Rtl, span, -1800.0),
+            -1800.0
+        );
+        assert_eq!(
+            mirror_main_span_for(DockAxis::Vertical, Direction::Rtl, span, -1800.0, -1750.0),
+            (-1800.0, -1750.0)
+        );
+        // Negative multi-monitor horizontal coordinates mirror cleanly around their span.
+        let neg_m =
+            mirror_main_span_for(DockAxis::Horizontal, Direction::Rtl, span, -1800.0, -1750.0);
+        assert_eq!(neg_m, (-1090.0, -1040.0));
+        assert_eq!(
+            mirror_main_span_for(DockAxis::Horizontal, Direction::Rtl, span, neg_m.0, neg_m.1),
+            (-1800.0, -1750.0)
+        );
     }
 }

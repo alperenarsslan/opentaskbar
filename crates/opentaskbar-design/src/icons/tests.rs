@@ -4,6 +4,21 @@ use super::{
 };
 
 #[test]
+fn group_editor_icons_keep_their_fluent_and_mdl2_glyphs() {
+    for (icon, glyph) in [
+        (AppIcon::Group, "\u{ECA5}"),
+        (AppIcon::Close, "\u{E711}"),
+        (AppIcon::Search, "\u{E721}"),
+        (AppIcon::Sort, "\u{E8CB}"),
+        (AppIcon::Check, "\u{E73E}"),
+        (AppIcon::Trash2, "\u{E74D}"),
+    ] {
+        assert_eq!(fluent_glyph(icon), glyph);
+        assert_eq!(mdl2_glyph(icon), glyph);
+    }
+}
+
+#[test]
 fn all_fluent_icons_map_to_private_use_codepoints() {
     let all = [
         AppIcon::Search,
@@ -91,6 +106,22 @@ fn mdl2_fallback_list_is_the_nine_win10_codepoints() {
         assert_eq!(mdl2_glyph(icon).chars().count(), 1);
         assert_eq!(glyph_for_icon(icon).chars().count(), 1);
     }
+}
+
+#[test]
+fn fluent_font_probe_agrees_with_the_installed_family_list() {
+    let listed = crate::fonts::installed_fonts()
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case("Segoe Fluent Icons"));
+    assert_eq!(super::fluent_font_installed(), listed);
+    let expected = if listed {
+        "Segoe Fluent Icons"
+    } else {
+        "Segoe MDL2 Assets"
+    };
+    assert_eq!(super::icon_font_family(), expected);
+    // Repeated calls must stay stable (cached boolean, not a rescanned list).
+    assert_eq!(super::fluent_font_installed(), listed);
 }
 
 #[test]

@@ -10,6 +10,7 @@ use crate::*;
 use opentaskbar_platform::bluetooth_audio::{self, BluetoothAudioCommand};
 use opentaskbar_platform::quick_network;
 use opentaskbar_ui::flyout::{FlyoutButton, QuickTile};
+use std::borrow::Cow;
 use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -223,32 +224,30 @@ const fn bluetooth_device_type_key(kind: telemetry::BluetoothDeviceKind) -> &'st
 
 /// Resolve the visible session icons once per opening, outside the event loop.
 fn load_mixer_icons(update: flyout::LiveUpdateHandle) {
-    let _ = std::thread::Builder::new()
-        .name("mixer-icons".to_owned())
-        .spawn(move || {
-            for session in media_ext::list_app_sessions().into_iter().take(6) {
-                if update.is_closed() {
-                    return;
-                }
-                if let Some(path) = session.exe_path {
-                    let _ = opentaskbar_platform::icon_cache::extract_process_icon_cached(&path);
-                }
+    let _ = opentaskbar_core::threads::spawn_shared(move || {
+        for session in media_ext::list_app_sessions().into_iter().take(6) {
+            if update.is_closed() {
+                return;
             }
-            update.notify();
-        });
+            if let Some(path) = session.exe_path {
+                let _ = opentaskbar_platform::icon_cache::extract_process_icon_cached(&path);
+            }
+        }
+        update.notify();
+    });
 }
 
 fn wifi_network_detail_label(network: &quick_network::WifiNetwork) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(3);
     if network.connected {
-        parts.push(loc::t("QuickConnected"));
+        parts.push(loc::t(loc::Key::QuickConnected).to_owned());
     }
     if let Some(band) = network.band {
         parts.push(band.label().to_owned());
     }
     match network.security.short_label() {
         Some(sec) => parts.push(sec.to_owned()),
-        None => parts.push(loc::t("QuickWifiOpen")),
+        None => parts.push(loc::t(loc::Key::QuickWifiOpen).to_owned()),
     }
     parts.join(" · ")
 }
@@ -443,7 +442,7 @@ fn start_quick_wifi_scan(wifi_silent: bool) {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.loading = false;
         if !wifi_silent {
-            state.message = Some(loc::t("QuickUnavailable"));
+            state.message = Some(loc::t("QuickUnavailable").to_owned());
         }
     }
 }
@@ -671,12 +670,12 @@ fn start_quick_wifi_connect(
                     if hidden {
                         state.wifi_hidden_ssid_value = ssid;
                     }
-                    state.message = Some(loc::t("QuickWiFiConnectFailed"));
+                    state.message = Some(loc::t("QuickWiFiConnectFailed").to_owned());
                 } else {
                     // Keep the cached list: opening the Windows network flyout must
                     // not erase the row the user just clicked.
                     open_windows_picker = true;
-                    state.message = Some(loc::t("QuickChangeFailed"));
+                    state.message = Some(loc::t("QuickChangeFailed").to_owned());
                 }
                 state.update.clone()
             };
@@ -711,7 +710,7 @@ fn start_quick_wifi_disconnect(update: flyout::LiveUpdateHandle) {
                         network.connected = false;
                     }
                 } else {
-                    state.message = Some(loc::t("QuickChangeFailed"));
+                    state.message = Some(loc::t("QuickChangeFailed").to_owned());
                 }
                 state.update.clone()
             };
@@ -766,7 +765,7 @@ fn start_quick_bluetooth_command(
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 state.bluetooth_busy = None;
                 if !confirmed {
-                    state.message = Some(loc::t("QuickChangeFailed"));
+                    state.message = Some(loc::t("QuickChangeFailed").to_owned());
                 }
                 state.update.clone()
             };
@@ -781,7 +780,7 @@ fn start_quick_bluetooth_command(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.bluetooth_busy = None;
-        state.message = Some(loc::t("QuickUnavailable"));
+        state.message = Some(loc::t("QuickUnavailable").to_owned());
     }
 }
 
@@ -812,8 +811,9 @@ fn bluetooth_row_detail(row: &QuickBluetoothRow, busy: Option<BluetoothBusy>) ->
         Some(busy) if row.audio_address == Some(busy.address) => loc::t(match busy.command {
             BluetoothAudioCommand::Connect => "QuickWiFiConnecting",
             BluetoothAudioCommand::Disconnect => "QuickWiFiDisconnecting",
-        }),
-        _ => loc::t(row.device_type_key),
+        })
+        .to_owned(),
+        _ => loc::t(row.device_type_key).to_owned(),
     }
 }
 
@@ -861,14 +861,18 @@ fn end_wifi_change_unstarted(error: &std::io::Error) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     state.wifi_busy = None;
-    state.message = Some(loc::t("QuickUnavailable"));
+    state.message = Some(loc::t("QuickUnavailable").to_owned());
 }
 
 /// The row's second line: the running change, else its band and security.
 fn wifi_row_detail(network: &quick_network::WifiNetwork, busy: Option<&WifiBusy>) -> String {
     match busy {
-        Some(WifiBusy::Connecting(row)) if *row == network.ssid => loc::t("QuickWiFiConnecting"),
-        Some(WifiBusy::Disconnecting) if network.connected => loc::t("QuickWiFiDisconnecting"),
+        Some(WifiBusy::Connecting(row)) if *row == network.ssid => {
+            loc::t("QuickWiFiConnecting").to_owned()
+        }
+        Some(WifiBusy::Disconnecting) if network.connected => {
+            loc::t("QuickWiFiDisconnecting").to_owned()
+        }
         _ => wifi_network_detail_label(network),
     }
 }
@@ -897,7 +901,7 @@ impl WidgetRuntime {
             back_id: show_back.then_some(10),
             glyph: if wifi_focus { 0xE701 } else { 0xE702 },
             glyph_color: tone_rgb,
-            title: loc::t(if wifi_focus { "WiFi" } else { "Bluetooth" }),
+            title: loc::t(if wifi_focus { "WiFi" } else { "Bluetooth" }).to_owned(),
             toggle_id: if wifi_focus { 1 } else { 2 },
             enabled: if wifi_focus {
                 self.wifi_on
@@ -911,19 +915,23 @@ impl WidgetRuntime {
             if !self.wifi_on {
                 blocks.push(FlyoutBlock::EmptyState {
                     glyph: 0xE701,
-                    label: loc::t("QuickWifiOff"),
+                    label: Cow::Borrowed(loc::t(loc::Key::QuickWifiOff)),
                     detail: None,
                 });
             } else if state.loading && state.wifi.is_empty() {
-                blocks.push(FlyoutBlock::Note(loc::t("QuickLoading")));
+                blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                    loc::Key::QuickLoading,
+                ))));
             } else if state.wifi.is_empty() {
                 if state.wifi_access_denied {
-                    blocks.push(FlyoutBlock::Note(loc::t("QuickWifiLocationRequired")));
+                    blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                        loc::Key::QuickWifiLocationRequired,
+                    ))));
                     location_button = true;
                 } else {
                     blocks.push(FlyoutBlock::EmptyState {
                         glyph: 0xE701,
-                        label: loc::t("QuickNoNetworks"),
+                        label: Cow::Borrowed(loc::t(loc::Key::QuickNoNetworks)),
                         detail: None,
                     });
                 }
@@ -956,15 +964,17 @@ impl WidgetRuntime {
                     if is_expanded {
                         blocks.push(FlyoutBlock::Spacer(8.0));
                         blocks.push(FlyoutBlock::ButtonBar(vec![
-                            FlyoutButton::new(304, loc::t("QuickCancel"), false),
-                            FlyoutButton::new(305, loc::t("QuickDisconnect"), true)
+                            FlyoutButton::new(304, loc::t(loc::Key::QuickCancel), false),
+                            FlyoutButton::new(305, loc::t(loc::Key::QuickDisconnect), true)
                                 .with_tone(super::team_a_panels::gallery_tones(is_dark).blue),
                         ]));
                     }
                 }
                 if !other_indices.is_empty() {
                     blocks.push(FlyoutBlock::Spacer(12.0));
-                    blocks.push(FlyoutBlock::Note(loc::t("QuickAvailableNetworks")));
+                    blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                        loc::Key::QuickAvailableNetworks,
+                    ))));
                     blocks.push(FlyoutBlock::Spacer(6.0));
                     let mut prompt_shown = false;
                     for index in other_indices {
@@ -975,7 +985,7 @@ impl WidgetRuntime {
                         blocks.push(FlyoutBlock::WifiNetworkRow {
                             id: 100 + index as u32,
                             ssid: if network.hidden {
-                                loc::t("QuickHiddenNetwork")
+                                loc::t(loc::Key::QuickHiddenNetwork).to_owned()
                             } else {
                                 network.ssid.clone()
                             },
@@ -990,7 +1000,7 @@ impl WidgetRuntime {
                             if network.hidden {
                                 blocks.push(FlyoutBlock::TextInput {
                                     id: 401,
-                                    label: loc::t("QuickWiFiSsidLabel"),
+                                    label: Cow::Borrowed(loc::t(loc::Key::QuickWiFiSsidLabel)),
                                     value: state.wifi_hidden_ssid_value.clone(),
                                     numeric: false,
                                     password: false,
@@ -1002,7 +1012,7 @@ impl WidgetRuntime {
                             if password_target.as_deref() == Some(row_key) {
                                 blocks.push(FlyoutBlock::TextInput {
                                     id: 400,
-                                    label: String::new(),
+                                    label: Cow::Borrowed(""),
                                     value: state.wifi_password_value.clone(),
                                     numeric: false,
                                     password: true,
@@ -1012,8 +1022,8 @@ impl WidgetRuntime {
                             }
                             blocks.push(FlyoutBlock::Spacer(8.0));
                             blocks.push(FlyoutBlock::ButtonBar(vec![
-                                FlyoutButton::new(304, loc::t("QuickCancel"), false),
-                                FlyoutButton::new(303, loc::t("QuickWiFiConnect"), true)
+                                FlyoutButton::new(304, loc::t(loc::Key::QuickCancel), false),
+                                FlyoutButton::new(303, loc::t(loc::Key::QuickWiFiConnect), true)
                                     .with_tone(super::team_a_panels::gallery_tones(is_dark).blue),
                             ]));
                         }
@@ -1023,15 +1033,17 @@ impl WidgetRuntime {
         } else if !self.bluetooth_on {
             blocks.push(FlyoutBlock::EmptyState {
                 glyph: 0xE702,
-                label: loc::t("QuickBluetoothOff"),
+                label: Cow::Borrowed(loc::t(loc::Key::QuickBluetoothOff)),
                 detail: None,
             });
         } else if state.bluetooth_loading && state.bluetooth.is_empty() {
-            blocks.push(FlyoutBlock::Note(loc::t("QuickLoading")));
+            blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                loc::Key::QuickLoading,
+            ))));
         } else if state.bluetooth.is_empty() {
             blocks.push(FlyoutBlock::EmptyState {
                 glyph: 0xE702,
-                label: loc::t("BluetoothNoDevices"),
+                label: Cow::Borrowed(loc::t(loc::Key::BluetoothNoDevices)),
                 detail: None,
             });
         } else {
@@ -1048,7 +1060,9 @@ impl WidgetRuntime {
                 .filter(|(_, p)| !p.connected)
                 .collect();
             if !connected.is_empty() {
-                blocks.push(FlyoutBlock::Note(loc::t("QuickBluetoothConnectedDevices")));
+                blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                    loc::Key::QuickBluetoothConnectedDevices,
+                ))));
                 blocks.push(FlyoutBlock::Spacer(7.0));
                 for (index, peer) in connected {
                     let is_expanded = expanded_bt.as_deref() == Some(peer.name.as_str());
@@ -1071,7 +1085,9 @@ impl WidgetRuntime {
                 if !blocks.is_empty() {
                     blocks.push(FlyoutBlock::Spacer(9.0));
                 }
-                blocks.push(FlyoutBlock::Note(loc::t("BluetoothDevices")));
+                blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                    loc::Key::BluetoothDevices,
+                ))));
                 blocks.push(FlyoutBlock::Spacer(7.0));
                 for (index, peer) in paired {
                     let is_expanded = expanded_bt.as_deref() == Some(peer.name.as_str());
@@ -1092,27 +1108,27 @@ impl WidgetRuntime {
             }
         }
         if let Some(message) = &state.message {
-            blocks.push(FlyoutBlock::Note(message.clone()));
+            blocks.push(FlyoutBlock::Note(Cow::Owned(message.clone())));
         }
         drop(state);
         if location_button {
             blocks.push(FlyoutBlock::Spacer(12.0));
             blocks.push(FlyoutBlock::FullWidthButton {
                 id: 301,
-                label: loc::t("QuickOpenLocationSettings"),
+                label: Cow::Borrowed(loc::t(loc::Key::QuickOpenLocationSettings)),
                 primary: true,
             });
         } else if !wifi_focus && self.bluetooth_on {
             blocks.push(FlyoutBlock::Spacer(12.0));
             blocks.push(FlyoutBlock::FullWidthButton {
                 id: 302,
-                label: loc::t("QuickBluetoothAddDevice"),
+                label: Cow::Borrowed(loc::t(loc::Key::QuickBluetoothAddDevice)),
                 primary: false,
             });
         }
         FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: 380.0,
             blocks,
@@ -1132,7 +1148,7 @@ impl WidgetRuntime {
             GalleryItem::Head {
                 glyph: 0xe765,
                 tone: tones.blue,
-                title: loc::t("WidgetKeyboardLayout"),
+                title: loc::t(loc::Key::WidgetKeyboardLayout).to_owned(),
                 right: None,
                 select: None,
             },
@@ -1141,7 +1157,7 @@ impl WidgetRuntime {
         if layouts.is_empty() {
             spec.blocks.push(FlyoutBlock::StateBanner {
                 kind: flyout::FlyoutStateKind::Empty,
-                title: loc::t("KeyboardNoLayouts"),
+                title: Cow::Borrowed(loc::t(loc::Key::KeyboardNoLayouts)),
                 detail: None,
                 action_id: None,
                 action_label: None,
@@ -1365,10 +1381,12 @@ impl WidgetRuntime {
         if custom_widgets::is_custom(id) {
             let init = custom_widgets::flyout(id).unwrap_or_else(|| FlyoutSpec {
                 atmosphere: None,
-                title: widget_name(id),
+                title: Cow::Owned(widget_name(id)),
                 subtitle: None,
                 width_dips: 280.0,
-                blocks: vec![FlyoutBlock::Note(loc::t("AiUsageStatusLoading"))],
+                blocks: vec![FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                    loc::Key::AiUsageStatusLoading,
+                )))],
             });
             show_live!(id, init.clone(), |ev| match ev {
                 LiveEvent::Click(action_id) => {
@@ -1451,12 +1469,18 @@ impl WidgetRuntime {
                 } else {
                     FlyoutSpec {
                         atmosphere: None,
-                        title: loc::t("WidgetQuickNotes"),
+                        title: Cow::Borrowed(loc::t(loc::Key::WidgetQuickNotes)),
                         subtitle: None,
                         width_dips: 320.0,
-                        blocks: vec![FlyoutBlock::Note(loc::t("LocalWidgetDataError"))],
+                        blocks: vec![FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                            loc::Key::LocalWidgetDataError,
+                        )))],
                     }
                 };
+                // The draft was persisted once per second while editing; the
+                // debounce writes on a pause instead, with a bounded maximum
+                // delay and a forced flush when the flyout closes.
+                let mut draft_save = local_widgets::NoteDraftSave::default();
                 show_live!("quicknotes", init.clone(), |ev| match ev {
                     LiveEvent::TextChange { id, text } => {
                         match id {
@@ -1479,6 +1503,7 @@ impl WidgetRuntime {
                             }
                             _ => {}
                         }
+                        draft_save.mark_dirty(std::time::Instant::now());
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::quick_notes_spec(&store, &view, is_dark)
                         } else {
@@ -1486,6 +1511,32 @@ impl WidgetRuntime {
                         })
                     }
                     LiveEvent::Update => {
+                        if view.dirty && draft_save.due(std::time::Instant::now()) {
+                            let saved = self
+                                .local_widget_store
+                                .lock()
+                                .map_err(|_| {
+                                    std::io::Error::other("local widget data lock poisoned")
+                                })
+                                .and_then(|mut store| {
+                                    local_widgets::persist_note_draft(&mut store, &view)
+                                });
+                            match saved {
+                                Ok(()) => draft_save.saved(),
+                                Err(error) => {
+                                    view.message_key = Some(local_widgets::error_key(&error));
+                                }
+                            }
+                        }
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::quick_notes_spec(&store, &view, is_dark)
+                        } else {
+                            init.clone()
+                        })
+                    }
+                    LiveEvent::Closing => {
+                        // Never lose the last keystrokes: flush the pending
+                        // draft when the flyout closes or loses focus.
                         if view.dirty {
                             let saved = self
                                 .local_widget_store
@@ -1496,15 +1547,14 @@ impl WidgetRuntime {
                                 .and_then(|mut store| {
                                     local_widgets::persist_note_draft(&mut store, &view)
                                 });
-                            if let Err(error) = saved {
-                                view.message_key = Some(local_widgets::error_key(&error));
+                            match saved {
+                                Ok(()) => draft_save.saved(),
+                                Err(error) => {
+                                    view.message_key = Some(local_widgets::error_key(&error));
+                                }
                             }
                         }
-                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
-                            local_widgets::quick_notes_spec(&store, &view, is_dark)
-                        } else {
-                            init.clone()
-                        })
+                        LiveOutcome::Unchanged
                     }
                     LiveEvent::Click(local_widgets::NOTE_NEW_ID) => {
                         if view.dirty {
@@ -1542,8 +1592,11 @@ impl WidgetRuntime {
                             .and_then(|mut store| {
                                 local_widgets::persist_note_draft(&mut store, &view)
                             });
-                        if let Err(error) = saved {
-                            view.message_key = Some(local_widgets::error_key(&error));
+                        match saved {
+                            Ok(()) => draft_save.saved(),
+                            Err(error) => {
+                                view.message_key = Some(local_widgets::error_key(&error));
+                            }
                         }
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::quick_notes_spec(&store, &view, is_dark)
@@ -1597,6 +1650,7 @@ impl WidgetRuntime {
                                     view.confirm_discard = false;
                                     view.confirm_delete_id = None;
                                     view.message_key = None;
+                                    draft_save.saved();
                                 }
                                 Err(error) => {
                                     view.message_key = Some(local_widgets::error_key(&error));
@@ -1648,6 +1702,7 @@ impl WidgetRuntime {
                                 view.confirm_discard = false;
                                 view.confirm_delete_id = None;
                                 view.message_key = None;
+                                draft_save.saved();
                             }
                             Err(error) => view.message_key = Some(local_widgets::error_key(&error)),
                         }
@@ -1745,6 +1800,7 @@ impl WidgetRuntime {
                         );
                         match result {
                             Ok(()) => {
+                                draft_save.saved();
                                 view = local_widgets::QuickNotesView::default();
                                 if let Ok(store) = self.local_widget_store.lock()
                                     && let Some(note_id) = local_widgets::default_note_id(&store)
@@ -1791,6 +1847,7 @@ impl WidgetRuntime {
                             });
                         match result {
                             Ok(()) => {
+                                draft_save.saved();
                                 let selected_id = view.selected_id;
                                 view = local_widgets::QuickNotesView::default();
                                 if let Some(selected_id) = selected_id
@@ -1865,10 +1922,12 @@ impl WidgetRuntime {
                 } else {
                     FlyoutSpec {
                         atmosphere: None,
-                        title: loc::t("WidgetTodo"),
+                        title: Cow::Borrowed(loc::t(loc::Key::WidgetTodo)),
                         subtitle: None,
                         width_dips: 320.0,
-                        blocks: vec![FlyoutBlock::Note(loc::t("LocalWidgetDataError"))],
+                        blocks: vec![FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                            loc::Key::LocalWidgetDataError,
+                        )))],
                     }
                 };
                 show_live!("todo", init.clone(), |ev| match ev {
@@ -2118,10 +2177,12 @@ impl WidgetRuntime {
                 let mut view = local_widgets::ClipboardHistoryView::default();
                 let unavailable = || FlyoutSpec {
                     atmosphere: None,
-                    title: loc::t("WidgetClipboard"),
+                    title: Cow::Borrowed(loc::t(loc::Key::WidgetClipboard)),
                     subtitle: None,
                     width_dips: 440.0,
-                    blocks: vec![FlyoutBlock::Note(loc::t("LocalWidgetDataError"))],
+                    blocks: vec![FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                        loc::Key::LocalWidgetDataError,
+                    )))],
                 };
                 let init = if let Ok(mut store) = self.local_widget_store.lock() {
                     local_widgets::open_clipboard_history_spec(
@@ -2497,12 +2558,10 @@ impl WidgetRuntime {
                         let delay = Duration::from_millis(1800);
                         feedback_until = Some(Instant::now() + delay);
                         let notify = update.clone();
-                        let _ = std::thread::Builder::new()
-                            .name("clipboard-feedback".into())
-                            .spawn(move || {
-                                std::thread::sleep(delay);
-                                notify.notify();
-                            });
+                        let _ = opentaskbar_core::threads::spawn_shared(move || {
+                            std::thread::sleep(delay);
+                            notify.notify();
+                        });
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::clipboard_history_spec(
                                 &store,
@@ -2548,10 +2607,12 @@ impl WidgetRuntime {
                 } else {
                     FlyoutSpec {
                         atmosphere: None,
-                        title: loc::t("WidgetFileDrop"),
+                        title: Cow::Borrowed(loc::t(loc::Key::WidgetFileDrop)),
                         subtitle: None,
                         width_dips: 320.0,
-                        blocks: vec![FlyoutBlock::Note(loc::t("LocalWidgetDataError"))],
+                        blocks: vec![FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                            loc::Key::LocalWidgetDataError,
+                        )))],
                     }
                 };
                 show_live!("filedrop", init.clone(), |ev| match ev {
@@ -2573,16 +2634,17 @@ impl WidgetRuntime {
                                 });
                             view.message = match result {
                                 Ok(summary) if summary.limit_reached => {
-                                    Some(loc::t("FileDropLimitReached"))
+                                    Some(loc::t(loc::Key::FileDropLimitReached).to_owned())
                                 }
                                 Ok(summary) if summary.added > 0 => None,
                                 Ok(summary) if summary.duplicates > 0 => {
-                                    Some(loc::t("FileDropAlreadyPresent"))
+                                    Some(loc::t(loc::Key::FileDropAlreadyPresent).to_owned())
                                 }
-                                Ok(_) => Some(loc::t("FileDropNothingToAdd")),
-                                Err(error) => {
-                                    Some(loc::t(local_widgets::file_drop_data_error_key(&error)))
-                                }
+                                Ok(_) => Some(loc::t(loc::Key::FileDropNothingToAdd).to_owned()),
+                                Err(error) => Some(
+                                    loc::t(local_widgets::file_drop_data_error_key(&error))
+                                        .to_owned(),
+                                ),
                             };
                         }
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
@@ -2608,16 +2670,16 @@ impl WidgetRuntime {
                             });
                         view.message = match result {
                             Ok(summary) if summary.limit_reached => {
-                                Some(loc::t("FileDropLimitReached"))
+                                Some(loc::t(loc::Key::FileDropLimitReached).to_owned())
                             }
                             Ok(summary) if summary.added > 0 => None,
                             Ok(summary) if summary.duplicates > 0 => {
-                                Some(loc::t("FileDropAlreadyPresent"))
+                                Some(loc::t(loc::Key::FileDropAlreadyPresent).to_owned())
                             }
-                            Ok(_) => Some(loc::t("FileDropNothingToAdd")),
-                            Err(error) => {
-                                Some(loc::t(local_widgets::file_drop_data_error_key(&error)))
-                            }
+                            Ok(_) => Some(loc::t(loc::Key::FileDropNothingToAdd).to_owned()),
+                            Err(error) => Some(
+                                loc::t(local_widgets::file_drop_data_error_key(&error)).to_owned(),
+                            ),
                         };
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::file_drop_spec(&store, &view, is_dark)
@@ -2643,8 +2705,8 @@ impl WidgetRuntime {
                                     })
                                 });
                             view.message = result.map_or_else(
-                                |error| Some(loc::t(local_widgets::error_key(&error))),
-                                |()| Some(loc::t("FileDropCleared")),
+                                |error| Some(loc::t(local_widgets::error_key(&error)).to_owned()),
+                                |()| Some(loc::t(loc::Key::FileDropCleared).to_owned()),
                             );
                         }
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
@@ -2666,8 +2728,8 @@ impl WidgetRuntime {
                             });
                         view.confirm_clear = false;
                         view.message = result.map_or_else(
-                            |error| Some(loc::t(local_widgets::error_key(&error))),
-                            |()| Some(loc::t("FileDropCleared")),
+                            |error| Some(loc::t(local_widgets::error_key(&error)).to_owned()),
+                            |()| Some(loc::t(loc::Key::FileDropCleared).to_owned()),
                         );
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::file_drop_spec(&store, &view, is_dark)
@@ -2729,8 +2791,10 @@ impl WidgetRuntime {
                                 LiveOutcome::Close
                             }
                             Err(error) => {
-                                view.message =
-                                    Some(loc::t(local_widgets::file_drop_path_error_key(&error)));
+                                view.message = Some(
+                                    loc::t(local_widgets::file_drop_path_error_key(&error))
+                                        .to_owned(),
+                                );
                                 LiveOutcome::Update(
                                     if let Ok(store) = self.local_widget_store.lock() {
                                         local_widgets::file_drop_spec(&store, &view, is_dark)
@@ -2768,7 +2832,7 @@ impl WidgetRuntime {
                                 store.transact(|data| data.delete_file_reference(file_id))
                             });
                         view.message = result.map_or_else(
-                            |error| Some(loc::t(local_widgets::error_key(&error))),
+                            |error| Some(loc::t(local_widgets::error_key(&error)).to_owned()),
                             |()| None,
                         );
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
@@ -2794,8 +2858,10 @@ impl WidgetRuntime {
                                 LiveOutcome::Close
                             }
                             Err(error) => {
-                                view.message =
-                                    Some(loc::t(local_widgets::file_drop_path_error_key(&error)));
+                                view.message = Some(
+                                    loc::t(local_widgets::file_drop_path_error_key(&error))
+                                        .to_owned(),
+                                );
                                 LiveOutcome::Update(
                                     if let Ok(store) = self.local_widget_store.lock() {
                                         local_widgets::file_drop_spec(&store, &view, is_dark)
@@ -3158,13 +3224,69 @@ impl WidgetRuntime {
                 }
                 return Self::flyout_settings_changed("brightness", settings_changed);
             }
+            // Power Mode & Power Plan switcher (event-driven, animated gauge + gliding highlight)
+            "powermode" => {
+                let _ = self.refresh_power_mode();
+                let mut session = power_mode::PowerModeFlyoutSession::default();
+                let init = {
+                    let Ok(mut ctrl) = self.power_mode.lock() else {
+                        return false;
+                    };
+                    session.last_live_source = Some(ctrl.ensure_snapshot().source);
+                    ctrl.panel(&mut session)
+                };
+                let live_handle = flyout::LiveUpdateHandle::new();
+                if let Ok(mut slot) = self.power_mode_live_update.lock() {
+                    *slot = Some(live_handle.clone());
+                }
+                flyout::set_next_live_update_handle(Some(live_handle));
+                flyout::show_flyout_live_with_options(
+                    "powermode",
+                    owner_hwnd,
+                    is_dark,
+                    anchor_x,
+                    anchor_y,
+                    init,
+                    border,
+                    options,
+                    |ev| {
+                        let outcome = self
+                            .power_mode
+                            .lock()
+                            .map(|mut ctrl| {
+                                power_mode::handle_power_mode_flyout_event(
+                                    &mut ctrl,
+                                    &mut session,
+                                    ev,
+                                    |uri| pins::launch(uri.to_owned()),
+                                )
+                            })
+                            .unwrap_or(LiveOutcome::Close);
+                        if matches!(outcome, LiveOutcome::Update(_)) {
+                            self.tooltip_text = None;
+                        }
+                        outcome
+                    },
+                );
+                if let Ok(mut slot) = self.power_mode_live_update.lock() {
+                    *slot = None;
+                }
+                self.tooltip_text = None;
+                return false;
+            }
             // Exact `AudioWidget.PopulateFlyout` (live interactive Output + Input mixer!)
             "audio" => {
                 let mut picker = None;
                 let update = flyout::LiveUpdateHandle::new();
                 flyout::set_next_live_update_handle(Some(update.clone()));
                 load_mixer_icons(update);
-                let init = self.build_audio_mixer_spec(is_dark);
+                // Session rows drive both the rendered mixer and the slider
+                // writes. A drag reuses this list (patching the dragged row),
+                // and only a release, a panel refresh or an explicit
+                // notification re-enumerates, so moving a slider never walks
+                // every audio endpoint and session.
+                let mut sessions = media_ext::list_app_sessions();
+                let init = self.build_audio_mixer_spec_with_sessions(is_dark, None, &sessions);
                 let audio_options = options.with_wheel_any_slider(0.05).with_background_events();
                 flyout::show_flyout_live_with_options(
                     "audio",
@@ -3175,130 +3297,144 @@ impl WidgetRuntime {
                     init,
                     border,
                     audio_options,
-                    |ev| match ev {
-                        LiveEvent::Update => LiveOutcome::Update(
-                            self.build_audio_mixer_spec_with_picker(is_dark, picker),
-                        ),
-                        LiveEvent::Background => {
-                            self.background_refresh(background_id, settings, is_dark, refresh_all);
-                            LiveOutcome::Unchanged
+                    |ev| {
+                        macro_rules! mixer {
+                            () => {
+                                self.build_audio_mixer_spec_with_sessions(
+                                    is_dark, picker, &sessions,
+                                )
+                            };
                         }
-                        LiveEvent::Click(1) => {
-                            toggle_audio_mute();
-                            (self.audio_vol, self.audio_muted) = get_audio_state();
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
-                            )
+                        macro_rules! refresh_mixer {
+                            () => {{
+                                sessions = media_ext::list_app_sessions();
+                                LiveOutcome::Update(mixer!())
+                            }};
                         }
-                        LiveEvent::Slider { id: 2, ratio } => {
-                            set_audio_volume((ratio * 100.0).round() as u32);
-                            (self.audio_vol, self.audio_muted) = get_audio_state();
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
-                            )
-                        }
-                        LiveEvent::SliderEnd { id: 2 } => {
-                            play_volume_feedback();
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
-                            )
-                        }
-                        LiveEvent::Click(3) => {
-                            telemetry::toggle_mic_mute();
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
-                            )
-                        }
-                        LiveEvent::Slider { id: 4, ratio } => {
-                            telemetry::set_mic_volume((ratio * 100.0).round() as u32);
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
-                            )
-                        }
-                        LiveEvent::Wheel { id, step, delta } => {
-                            if id == 2 {
-                                let (volume, _) = get_audio_state();
-                                if let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
-                                    volume as f32 / 100.0,
-                                    step,
-                                    delta,
-                                ) {
-                                    set_audio_volume((next * 100.0).round() as u32);
-                                    (self.audio_vol, self.audio_muted) = get_audio_state();
-                                }
-                            } else if id == 4 {
-                                if let Some((volume, _)) = telemetry::get_mic_state()
-                                    && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
+                        match ev {
+                            LiveEvent::Update => refresh_mixer!(),
+                            LiveEvent::Background => {
+                                self.background_refresh(
+                                    background_id,
+                                    settings,
+                                    is_dark,
+                                    refresh_all,
+                                );
+                                LiveOutcome::Unchanged
+                            }
+                            LiveEvent::Click(1) => {
+                                toggle_audio_mute();
+                                (self.audio_vol, self.audio_muted) = get_audio_state();
+                                LiveOutcome::Update(mixer!())
+                            }
+                            LiveEvent::Slider { id: 2, ratio } => {
+                                set_audio_volume((ratio * 100.0).round() as u32);
+                                (self.audio_vol, self.audio_muted) = get_audio_state();
+                                LiveOutcome::Update(mixer!())
+                            }
+                            LiveEvent::SliderEnd { id: 2 } => {
+                                play_volume_feedback();
+                                refresh_mixer!()
+                            }
+                            LiveEvent::Click(3) => {
+                                telemetry::toggle_mic_mute();
+                                LiveOutcome::Update(mixer!())
+                            }
+                            LiveEvent::Slider { id: 4, ratio } => {
+                                telemetry::set_mic_volume((ratio * 100.0).round() as u32);
+                                LiveOutcome::Update(mixer!())
+                            }
+                            LiveEvent::Wheel { id, step, delta } => {
+                                if id == 2 {
+                                    let (volume, _) = get_audio_state();
+                                    if let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
                                         volume as f32 / 100.0,
                                         step,
                                         delta,
-                                    )
-                                {
-                                    telemetry::set_mic_volume((next * 100.0).round() as u32);
+                                    ) {
+                                        set_audio_volume((next * 100.0).round() as u32);
+                                        (self.audio_vol, self.audio_muted) = get_audio_state();
+                                    }
+                                } else if id == 4 {
+                                    if let Some((volume, _)) = telemetry::get_mic_state()
+                                        && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
+                                            volume as f32 / 100.0,
+                                            step,
+                                            delta,
+                                        )
+                                    {
+                                        telemetry::set_mic_volume((next * 100.0).round() as u32);
+                                    }
+                                } else if is_app_slider(id, 101..200) {
+                                    let idx = ((id - 101) / 2) as usize;
+                                    if let Some(session) = sessions.get_mut(idx)
+                                        && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
+                                            session.volume as f32 / 100.0,
+                                            step,
+                                            delta,
+                                        )
+                                    {
+                                        let _ = media_ext::apply_app_volume(
+                                            session,
+                                            next,
+                                            media_ext::set_app_volume,
+                                        );
+                                    }
                                 }
-                            } else if is_app_slider(id, 101..200) {
+                                refresh_mixer!()
+                            }
+                            LiveEvent::Click(id @ (6 | 7)) => {
+                                let input = id == 7;
+                                picker = if picker == Some(input) {
+                                    None
+                                } else {
+                                    Some(input)
+                                };
+                                LiveOutcome::Update(mixer!())
+                            }
+                            LiveEvent::Click(5) => {
+                                pins::launch("ms-settings:sound".to_owned());
+                                LiveOutcome::Close
+                            }
+                            // Per-app mixers from diagnostics (ids 100..199).
+                            LiveEvent::Click(id) if (100..200).contains(&id) && id % 2 == 0 => {
+                                toggle_app_mute(((id - 100) / 2) as usize);
+                                refresh_mixer!()
+                            }
+                            LiveEvent::Slider { id, ratio } if is_app_slider(id, 101..200) => {
                                 let idx = ((id - 101) / 2) as usize;
-                                if let Some(session) = media_ext::list_app_sessions().get(idx)
-                                    && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
-                                        session.volume as f32 / 100.0,
-                                        step,
-                                        delta,
-                                    )
-                                {
-                                    set_app_vol(idx, next);
+                                if let Some(session) = sessions.get_mut(idx) {
+                                    let _ = media_ext::apply_app_volume(
+                                        session,
+                                        ratio,
+                                        media_ext::set_app_volume,
+                                    );
                                 }
+                                LiveOutcome::Update(mixer!())
                             }
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
-                            )
-                        }
-                        LiveEvent::Click(id @ (6 | 7)) => {
-                            let input = id == 7;
-                            picker = if picker == Some(input) {
-                                None
-                            } else {
-                                Some(input)
-                            };
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
-                            )
-                        }
-                        LiveEvent::Click(5) => {
-                            pins::launch("ms-settings:sound".to_owned());
-                            LiveOutcome::Close
-                        }
-                        // Per-app mixers from diagnostics (ids 100..199).
-                        LiveEvent::Click(id) if (100..200).contains(&id) && id % 2 == 0 => {
-                            toggle_app_mute(((id - 100) / 2) as usize);
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
-                            )
-                        }
-                        LiveEvent::Slider { id, ratio } if is_app_slider(id, 101..200) => {
-                            set_app_vol(((id - 101) / 2) as usize, ratio);
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
-                            )
-                        }
-                        LiveEvent::SliderEnd { id } if id == 4 || is_app_slider(id, 101..200) => {
-                            LiveOutcome::KeepOpen
-                        }
-                        // C4 `platform::core_audio::set_default_device` — output (200..=299) & input (300..=399).
-                        LiveEvent::Click(id @ 200..=399) => {
-                            let (devices, base) = if id < 300 {
-                                (audio_output_devices(), 200)
-                            } else {
-                                (audio_input_devices(), 300)
-                            };
-                            if let Some((device_id, _)) = devices.get((id - base) as usize) {
-                                opentaskbar_platform::core_audio::set_default_device(device_id);
+                            LiveEvent::SliderEnd { id }
+                                if id == 4 || is_app_slider(id, 101..200) =>
+                            {
+                                // Re-read the mixer once the drag is over so the
+                                // rows settle on the exact written values.
+                                sessions = media_ext::list_app_sessions();
+                                LiveOutcome::KeepOpen
                             }
-                            picker = None;
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
-                            )
+                            // C4 `platform::core_audio::set_default_device` — output (200..=299) & input (300..=399).
+                            LiveEvent::Click(id @ 200..=399) => {
+                                let (devices, base) = if id < 300 {
+                                    (audio_output_devices(), 200)
+                                } else {
+                                    (audio_input_devices(), 300)
+                                };
+                                if let Some((device_id, _)) = devices.get((id - base) as usize) {
+                                    opentaskbar_platform::core_audio::set_default_device(device_id);
+                                }
+                                picker = None;
+                                refresh_mixer!()
+                            }
+                            _ => LiveOutcome::Close,
                         }
-                        _ => LiveOutcome::Close,
                     },
                 );
                 (self.audio_vol, self.audio_muted) = get_audio_state();
@@ -3851,7 +3987,7 @@ impl WidgetRuntime {
             }
             // `StorageWidget` expanded drives flyout with inline safe Disk Cleanup workflow.
             "storage" => {
-                let drives = self.poll_snapshot.fixed_drives().to_vec();
+                let drives = self.poll_snapshot().fixed_drives().to_vec();
                 let letters: Vec<char> = drives.iter().map(|d| d.letter).collect();
                 let live_handle = flyout::LiveUpdateHandle::new();
                 flyout::set_next_live_update_handle(Some(live_handle.clone()));
@@ -3896,6 +4032,7 @@ impl WidgetRuntime {
                                     letter,
                                     kinds,
                                     live_handle.clone(),
+                                    Arc::clone(&self.poll_snapshot),
                                 );
                                 LiveOutcome::Update(next_spec)
                             }
@@ -3987,6 +4124,262 @@ impl WidgetRuntime {
                     LiveOutcome::Update(build(self, settings, menu_open))
                 });
                 return Self::flyout_settings_changed("awake", settings_changed);
+            }
+            "screentime" => {
+                self.ensure_screen_time_loaded();
+                let tracking_enabled = settings.screen_time_tracking_enabled();
+                if tracking_enabled {
+                    self.observe_screen_time_now();
+                }
+                let live_handle = flyout::LiveUpdateHandle::new();
+                if let Ok(mut slot) = self.screen_time_live_update.lock() {
+                    *slot = Some(live_handle.clone());
+                }
+                flyout::set_next_live_update_handle(Some(live_handle));
+                let mut selected_day = 6usize;
+                let build = |runtime: &Self, day: usize, tracking: bool| {
+                    let today = opentaskbar_widgets::screen_time::local_now().0;
+                    let guard = runtime
+                        .screen_time
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(tracker) = guard.as_ref() {
+                        screen_time::build_screen_time_flyout(tracker.store(), today, day, tracking)
+                    } else {
+                        screen_time::build_screen_time_flyout(
+                            &opentaskbar_widgets::screen_time::ScreenTimeStore::default(),
+                            today,
+                            day,
+                            tracking,
+                        )
+                    }
+                };
+                let today = opentaskbar_widgets::screen_time::local_now().0;
+                self.prefetch_screen_time_icons(today, 5);
+                let init = build(self, selected_day, tracking_enabled);
+                show_live!("screentime", init, |ev| match ev {
+                    LiveEvent::Click(id)
+                        if (flyout::SCREEN_TIME_DAY_BASE..flyout::SCREEN_TIME_DAY_BASE + 7)
+                            .contains(&id) =>
+                    {
+                        let next_day = (id - flyout::SCREEN_TIME_DAY_BASE) as usize;
+                        selected_day = next_day.min(6);
+                        let now_today = opentaskbar_widgets::screen_time::local_now().0;
+                        let target_date = now_today.add_days(selected_day as i64 - 6);
+                        self.prefetch_screen_time_icons(target_date, 5);
+                        LiveOutcome::Update(build(
+                            self,
+                            selected_day,
+                            settings.screen_time_tracking_enabled(),
+                        ))
+                    }
+                    LiveEvent::Click(id)
+                        if (flyout::SCREEN_TIME_ROW_BASE..flyout::SCREEN_TIME_ROW_BASE + 5)
+                            .contains(&id) =>
+                    {
+                        LiveOutcome::KeepOpen
+                    }
+                    LiveEvent::Update => {
+                        let tracking = settings.screen_time_tracking_enabled();
+                        if tracking {
+                            self.observe_screen_time_now();
+                        }
+                        LiveOutcome::Update(build(self, selected_day, tracking))
+                    }
+                    _ => LiveOutcome::KeepOpen,
+                });
+                if let Ok(mut slot) = self.screen_time_live_update.lock() {
+                    *slot = None;
+                }
+                return false;
+            }
+            "bluetoothbattery" => {
+                wireless_battery_flyout::ensure_wireless_history_loaded();
+                let live_handle = flyout::LiveUpdateHandle::new();
+                if let Ok(mut slot) = self.wb_live_update.lock() {
+                    *slot = Some(live_handle.clone());
+                }
+                flyout::set_next_live_update_handle(Some(live_handle));
+                let mut session = wireless_battery_flyout::WirelessFlyoutSession::default();
+                let mut settings_changed = false;
+                let build = |runtime: &Self,
+                             cur_settings: &DockSettings,
+                             cur_session: &wireless_battery_flyout::WirelessFlyoutSession|
+                 -> FlyoutSpec {
+                    let (raw, loading) = runtime
+                        .bt_battery
+                        .lock()
+                        .map(|c| (c.devices.clone(), c.loading))
+                        .unwrap_or_default();
+                    let history_slot = wireless_battery_flyout::shared_wireless_history();
+                    let guard = history_slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let now_unix = wireless_battery_flyout::now_unix_secs();
+                    if let Some(tracker) = guard.as_ref() {
+                        wireless_battery_flyout::build_wireless_battery_flyout(
+                            &raw,
+                            loading,
+                            tracker.store(),
+                            now_unix,
+                            cur_settings,
+                            cur_session,
+                        )
+                    } else {
+                        wireless_battery_flyout::build_wireless_battery_flyout(
+                            &raw,
+                            loading,
+                            &opentaskbar_widgets::wireless_history::WirelessBatteryHistoryStore::default(),
+                            now_unix,
+                            cur_settings,
+                            cur_session,
+                        )
+                    }
+                };
+                let init = build(self, settings, &session);
+                show_live!("bluetoothbattery", init, |ev| match ev {
+                    LiveEvent::Click(flyout::WIRELESS_BATTERY_BACK_ID) => {
+                        session.selected_device_key = None;
+                        session.selected_earbud_part = 0;
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(
+                        flyout::WIRELESS_BATTERY_BT_SETTINGS_ID
+                        | flyout::WIRELESS_BATTERY_EMPTY_BT_SETTINGS_ID,
+                    ) => {
+                        pins::launch("ms-settings:bluetooth".to_owned());
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(flyout::WIRELESS_BATTERY_SETTINGS_ID) => {
+                        self.open_settings_for_widget("bluetoothbattery");
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(flyout::WIRELESS_BATTERY_REFRESH_ID) => {
+                        self.refresh_bluetooth_devices_forced(settings);
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(flyout::WIRELESS_BATTERY_EMPTY_ACTION_ID) => {
+                        if !settings.ignored_wireless_devices.is_empty() {
+                            settings.ignored_wireless_devices.clear();
+                            session.last_hidden = None;
+                            settings_changed = true;
+                            self.tooltip_text = None;
+                            refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                        } else {
+                            self.refresh_bluetooth_devices_forced(settings);
+                        }
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(flyout::WIRELESS_BATTERY_UNDO_HIDE_ID) => {
+                        if let Some((_, ids)) = session.last_hidden.take() {
+                            settings
+                                .ignored_wireless_devices
+                                .retain(|entry| !ids.iter().any(|x| x.eq_ignore_ascii_case(entry)));
+                            settings_changed = true;
+                            self.tooltip_text = None;
+                            refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                        }
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(flyout::WIRELESS_BATTERY_DETAIL_HIDE_ID) => {
+                        if let Some(key) = session.selected_device_key.take() {
+                            let raw = self
+                                .bt_battery
+                                .lock()
+                                .map(|c| c.devices.clone())
+                                .unwrap_or_default();
+                            let member_ids =
+                                wireless_battery_flyout::member_ids_for_group_key(&raw, &key);
+                            let dev_name = raw
+                                .iter()
+                                .find(|d| member_ids.iter().any(|id| id == &d.id))
+                                .map_or_else(|| key.clone(), |d| d.name.clone());
+                            for mid in &member_ids {
+                                if !settings
+                                    .ignored_wireless_devices
+                                    .iter()
+                                    .any(|e| e.eq_ignore_ascii_case(mid))
+                                {
+                                    settings.ignored_wireless_devices.push(mid.clone());
+                                }
+                            }
+                            session.selected_earbud_part = 0;
+                            session.last_hidden = Some((dev_name, member_ids));
+                            settings_changed = true;
+                            self.tooltip_text = None;
+                            refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                        }
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(id)
+                        if (flyout::WIRELESS_BATTERY_BUD_TAB_BASE
+                            ..flyout::WIRELESS_BATTERY_BUD_TAB_BASE + 3)
+                            .contains(&id) =>
+                    {
+                        session.selected_earbud_part =
+                            (id - flyout::WIRELESS_BATTERY_BUD_TAB_BASE) as usize;
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(id)
+                        if (flyout::WIRELESS_BATTERY_CARD_BASE
+                            ..flyout::WIRELESS_BATTERY_CARD_BASE + 32)
+                            .contains(&id) =>
+                    {
+                        let idx = (id - flyout::WIRELESS_BATTERY_CARD_BASE) as usize;
+                        let current = build(self, settings, &session);
+                        if let Some(flyout::FlyoutBlock::WirelessBatteryPanel(panel)) =
+                            current.blocks.first()
+                            && let Some(dev) = panel.devices.get(idx)
+                        {
+                            session.selected_device_key = Some(dev.key.clone());
+                            session.selected_earbud_part = 0;
+                        }
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(id)
+                        if (flyout::WIRELESS_BATTERY_HIDE_BASE
+                            ..flyout::WIRELESS_BATTERY_HIDE_BASE + 32)
+                            .contains(&id) =>
+                    {
+                        let idx = (id - flyout::WIRELESS_BATTERY_HIDE_BASE) as usize;
+                        let current = build(self, settings, &session);
+                        if let Some(flyout::FlyoutBlock::WirelessBatteryPanel(panel)) =
+                            current.blocks.first()
+                            && let Some(dev) = panel.devices.get(idx)
+                        {
+                            let raw = self
+                                .bt_battery
+                                .lock()
+                                .map(|c| c.devices.clone())
+                                .unwrap_or_default();
+                            let member_ids =
+                                wireless_battery_flyout::member_ids_for_group_key(&raw, &dev.key);
+                            for mid in &member_ids {
+                                if !settings
+                                    .ignored_wireless_devices
+                                    .iter()
+                                    .any(|e| e.eq_ignore_ascii_case(mid))
+                                {
+                                    settings.ignored_wireless_devices.push(mid.clone());
+                                }
+                            }
+                            session.last_hidden = Some((dev.name.clone(), member_ids));
+                            settings_changed = true;
+                            self.tooltip_text = None;
+                            refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                        }
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Update => {
+                        refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    _ => LiveOutcome::KeepOpen,
+                });
+                if let Ok(mut slot) = self.wb_live_update.lock() {
+                    *slot = None;
+                }
+                return Self::flyout_settings_changed("bluetoothbattery", settings_changed);
             }
             "focus" => {
                 self.tick_timers(settings);
@@ -4445,7 +4838,7 @@ impl WidgetRuntime {
                         FlyoutBlock::PanelHeader {
                             glyph: 0xE713,
                             glyph_color: blue,
-                            title: loc::t("WidgetQuickSettings"),
+                            title: Cow::Borrowed(loc::t(loc::Key::WidgetQuickSettings)),
                             subtitle: None,
                             action_id: None,
                             action_glyph: None,
@@ -4456,63 +4849,63 @@ impl WidgetRuntime {
                                 id: 100,
                                 more_id: Some(150),
                                 glyph: 0xE701,
-                                label: loc::t("WiFi"),
+                                label: Cow::Borrowed(loc::t(loc::Key::WiFi)),
                                 active: runtime.wifi_on,
                             },
                             QuickTile {
                                 id: 101,
                                 more_id: Some(151),
                                 glyph: 0xE702,
-                                label: loc::t("Bluetooth"),
+                                label: Cow::Borrowed(loc::t(loc::Key::Bluetooth)),
                                 active: runtime.bluetooth_on,
                             },
                             QuickTile {
                                 id: 102,
                                 more_id: None,
                                 glyph: 0xE708,
-                                label: loc::t("NightLight"),
+                                label: Cow::Borrowed(loc::t(loc::Key::NightLight)),
                                 active: runtime.night_light_on,
                             },
                             QuickTile {
                                 id: 103,
                                 more_id: None,
                                 glyph: 0xE709,
-                                label: loc::t("QuickAirplaneMode"),
+                                label: Cow::Borrowed(loc::t(loc::Key::QuickAirplaneMode)),
                                 active: false,
                             },
                             QuickTile {
                                 id: 110,
                                 more_id: None,
                                 glyph: 0xE7ED,
-                                label: loc::t("Focus"),
+                                label: Cow::Borrowed(loc::t(loc::Key::Focus)),
                                 active: qs_settings.focus_mode,
                             },
                             QuickTile {
                                 id: 114,
                                 more_id: None,
                                 glyph: 0xEC58,
-                                label: loc::t("QuickMobileHotspot"),
+                                label: Cow::Borrowed(loc::t(loc::Key::QuickMobileHotspot)),
                                 active: false,
                             },
                             QuickTile {
                                 id: 113,
                                 more_id: None,
                                 glyph: 0xE7F4,
-                                label: loc::t("QuickProject"),
+                                label: Cow::Borrowed(loc::t(loc::Key::QuickProject)),
                                 active: false,
                             },
                             QuickTile {
                                 id: 115,
                                 more_id: None,
                                 glyph: 0xE776,
-                                label: loc::t("QuickAccessibility"),
+                                label: Cow::Borrowed(loc::t(loc::Key::QuickAccessibility)),
                                 active: false,
                             },
                             QuickTile {
                                 id: 120,
                                 more_id: None,
                                 glyph: 0xE720,
-                                label: loc::t("Microphone"),
+                                label: Cow::Borrowed(loc::t(loc::Key::Microphone)),
                                 active: mic_muted,
                             },
                         ]),
@@ -4520,7 +4913,7 @@ impl WidgetRuntime {
                         FlyoutBlock::InlineSlider {
                             id: 10,
                             glyph: 0xE706,
-                            label: loc::t("QuickBrightness"),
+                            label: loc::t(loc::Key::QuickBrightness).to_owned(),
                             value_text: if br_enabled {
                                 format_percent(u32::from(br_level))
                             } else {
@@ -4532,7 +4925,7 @@ impl WidgetRuntime {
                         FlyoutBlock::Spacer(10.0),
                         FlyoutBlock::FullWidthButton {
                             id: 30,
-                            label: loc::t("QuickOpenAudioMixer"),
+                            label: Cow::Borrowed(loc::t(loc::Key::QuickOpenAudioMixer)),
                             primary: false,
                         },
                     ];
@@ -4551,7 +4944,7 @@ impl WidgetRuntime {
                     }
                     FlyoutSpec {
                         atmosphere: None,
-                        title: String::new(),
+                        title: Cow::Borrowed(""),
                         subtitle: None,
                         width_dips: 380.0,
                         blocks,

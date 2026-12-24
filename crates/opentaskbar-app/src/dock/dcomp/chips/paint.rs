@@ -24,7 +24,10 @@ use windows::Win32::Graphics::Direct2D::{
 };
 
 /// Brand color for Developer & Analytics marks on Dock chrome (`dock-chips-v4.html`).
-fn island_dev_brand_color(icon: crate::widgets::IslandDevIcon, pal: &design::Palette) -> Rgb {
+pub(super) fn island_dev_brand_color(
+    icon: crate::widgets::IslandDevIcon,
+    pal: &design::Palette,
+) -> Rgb {
     use crate::widgets::IslandDevIcon as Icon;
     match icon {
         Icon::Star => (0xe3, 0xa3, 0x36),
@@ -36,6 +39,23 @@ fn island_dev_brand_color(icon: crate::widgets::IslandDevIcon, pal: &design::Pal
         Icon::DataFast => (0x3b, 0x82, 0xf6),
         Icon::Resend | Icon::Dub => pal.text_primary,
         Icon::GitHub | Icon::PullRequest | Icon::Issue => pal.text_secondary,
+        Icon::Twitch | Icon::Kick | Icon::YouTube | Icon::Instagram | Icon::X => {
+            // Text is light on a dark theme.
+            let dark = pal.text_primary.1 > 127;
+            crate::widgets::ai_provider_color_for_theme(social_icon_id(icon), dark)
+        }
+    }
+}
+
+/// Widget whose brand mark and colour a social icon shares.
+fn social_icon_id(icon: crate::widgets::IslandDevIcon) -> &'static str {
+    use crate::widgets::IslandDevIcon as Icon;
+    match icon {
+        Icon::Twitch => "social_twitch",
+        Icon::Kick => "social_kick",
+        Icon::Instagram => "social_instagram",
+        Icon::X => "social_x",
+        _ => "social_youtube",
     }
 }
 
@@ -63,6 +83,10 @@ pub(crate) fn island_dev_icon_path(icon: crate::widgets::IslandDevIcon) -> &'sta
             .unwrap_or(design::brand_paths::GITHUB_PR_PATH),
         Icon::Dub => design::brand_paths::brand_path_data("dev_dub")
             .unwrap_or(design::brand_paths::GITHUB_PR_PATH),
+        Icon::Twitch | Icon::Kick | Icon::YouTube | Icon::Instagram | Icon::X => {
+            design::brand_paths::brand_path_data(social_icon_id(icon))
+                .unwrap_or(design::brand_paths::GITHUB_PR_PATH)
+        }
     }
 }
 
@@ -213,6 +237,8 @@ fn vertical_widget_summary(
     spec: &WidgetChipSpec,
     is_dark: bool,
 ) -> (WidgetIcon, Rgb, String, String, Option<f32>) {
+    // Vertical cells keep their own compact layout, whatever the chip look is.
+    let spec = spec.unstyled();
     let pal = design::active_palette(is_dark);
     let default_icon = match id {
         "clock" => WidgetIcon::Glyph(0xE823),
@@ -253,6 +279,7 @@ fn vertical_widget_summary(
         "dev_datafast" => WidgetIcon::Glyph(0xE9F9),
         "dev_dub" => WidgetIcon::Glyph(0xE71B),
         "social_youtube" => WidgetIcon::Glyph(0xE714),
+        "powermode" => WidgetIcon::Glyph(0xEC4A),
         _ => WidgetIcon::Glyph(0xE8A5),
     };
     let (icon, mut color) = match spec {
@@ -286,6 +313,14 @@ fn vertical_widget_summary(
             default_icon.clone(),
             crate::widgets::awake::chip_icon_color(*mood, is_dark),
         ),
+        WidgetChipSpec::PowerMode { available, .. } => (
+            default_icon.clone(),
+            if *available {
+                pal.accent
+            } else {
+                pal.text_secondary
+            },
+        ),
         _ => (default_icon.clone(), pal.widget_accent),
     };
     let icon = if let Some(icon) = vertical_widget_icon(id) {
@@ -294,7 +329,7 @@ fn vertical_widget_summary(
     } else {
         icon
     };
-    let unavailable = || loc::t("SystemDataUnavailable").clone();
+    let unavailable = || loc::t(loc::Key::SystemDataUnavailable).to_owned();
     let (primary, secondary, ratio) = match spec {
         WidgetChipSpec::Clock { time, date, .. } => (time.clone(), date.clone(), None),
         WidgetChipSpec::Weather {
@@ -376,20 +411,20 @@ fn vertical_widget_summary(
         } => (
             text.clone(),
             if *running {
-                loc::t("WidgetDetailRunning").clone()
+                loc::t(loc::Key::WidgetDetailRunning).to_owned()
             } else if *is_focus {
-                loc::t("WidgetDetailPaused").clone()
+                loc::t(loc::Key::WidgetDetailPaused).to_owned()
             } else {
                 String::new()
             },
             None,
         ),
-        WidgetChipSpec::SystemStats { columns } => columns.first().map_or_else(
+        WidgetChipSpec::SystemStats { columns, .. } => columns.first().map_or_else(
             || (unavailable(), String::new(), None),
             |column| {
                 (
                     column.value_text.clone(),
-                    column.label.clone(),
+                    column.label.to_owned(),
                     Some(column.ratio),
                 )
             },
@@ -404,26 +439,63 @@ fn vertical_widget_summary(
             if *present {
                 crate::widgets::format_percent(*percent)
             } else {
-                loc::t("WidgetDetailNoBattery").clone()
+                loc::t(loc::Key::WidgetDetailNoBattery).to_owned()
             },
             if *charging {
-                loc::t("Charging").clone()
+                loc::t(loc::Key::Charging).to_owned()
             } else {
                 String::new()
             },
             (*present).then_some(*percent as f32 / 100.0),
         ),
-        WidgetChipSpec::Bluetooth { devices } => devices.first().map_or_else(
-            || (unavailable(), String::new(), None),
-            |(kind, percent, _, _, _)| {
-                (
-                    crate::widgets::format_percent(*percent),
-                    crate::widgets::telemetry::bluetooth_kind_label(*kind).clone(),
-                    Some(*percent as f32 / 100.0),
-                )
-            },
-        ),
-        WidgetChipSpec::Storage { drives } => drives.first().map_or_else(
+        WidgetChipSpec::Bluetooth { devices, .. } => {
+            let order = opentaskbar_ui::chip_spec::bluetooth_priority_order(devices);
+            order.first().and_then(|&idx| devices.get(idx)).map_or_else(
+                || (unavailable(), String::new(), None),
+                |dev| {
+                    use opentaskbar_ui::chip_spec::WirelessChipState;
+                    // Correction #1: accent for normal, emerald ONLY for charging.
+                    color = match dev.state {
+                        WirelessChipState::Charging => {
+                            super::wireless_battery::emerald_rgb(is_dark)
+                        }
+                        WirelessChipState::Low => {
+                            super::wireless_battery::warning_text_rgb(&pal, is_dark)
+                        }
+                        WirelessChipState::Critical => {
+                            super::wireless_battery::danger_text_rgb(&pal, is_dark)
+                        }
+                        WirelessChipState::Sleeping | WirelessChipState::Disconnected => {
+                            pal.text_secondary
+                        }
+                        WirelessChipState::Normal => pal.accent,
+                    };
+                    let pct = match dev.state {
+                        WirelessChipState::Disconnected => "—".to_owned(),
+                        WirelessChipState::Sleeping => {
+                            format!("~{}", crate::widgets::format_percent(dev.percent))
+                        }
+                        WirelessChipState::Low => {
+                            format!("△ {}", crate::widgets::format_percent(dev.percent))
+                        }
+                        WirelessChipState::Critical => {
+                            format!("! {}", crate::widgets::format_percent(dev.percent))
+                        }
+                        WirelessChipState::Charging => {
+                            format!("⚡ {}", crate::widgets::format_percent(dev.percent))
+                        }
+                        WirelessChipState::Normal => crate::widgets::format_percent(dev.percent),
+                    };
+                    (
+                        pct,
+                        crate::widgets::telemetry::bluetooth_kind_label(dev.kind).clone(),
+                        (dev.state != WirelessChipState::Disconnected)
+                            .then_some(dev.percent as f32 / 100.0),
+                    )
+                },
+            )
+        }
+        WidgetChipSpec::Storage { drives, .. } => drives.first().map_or_else(
             || (unavailable(), String::new(), None),
             |(drive, usage)| (usage.clone(), drive.clone(), None),
         ),
@@ -444,10 +516,36 @@ fn vertical_widget_summary(
             },
             Some(*progress),
         ),
+        WidgetChipSpec::ScreenTime {
+            style,
+            total,
+            secondary,
+            ..
+        } => {
+            if *style == opentaskbar_core::settings::ScreenTimeChipStyle::Remaining
+                && !secondary.is_empty()
+            {
+                (
+                    secondary.to_string(),
+                    loc::t(loc::Key::WidgetScreenTime).to_owned(),
+                    None,
+                )
+            } else {
+                (
+                    total.to_string(),
+                    if secondary.is_empty() {
+                        loc::t(loc::Key::WidgetScreenTime).to_owned()
+                    } else {
+                        secondary.to_string()
+                    },
+                    None,
+                )
+            }
+        }
         WidgetChipSpec::Audio { volume, muted } => (
             crate::widgets::format_percent(*volume),
             if *muted {
-                loc::t("WidgetDetailMuted").clone()
+                loc::t(loc::Key::WidgetDetailMuted).to_owned()
             } else {
                 String::new()
             },
@@ -457,8 +555,14 @@ fn vertical_widget_summary(
             || (unavailable(), String::new(), None),
             |(label, value)| (value.clone(), label.clone(), None),
         ),
-        WidgetChipSpec::Screenshot { .. } => (loc::t("WidgetScreenshot"), String::new(), None),
+        WidgetChipSpec::Screenshot { .. } => (
+            loc::t(loc::Key::WidgetScreenshot).to_owned(),
+            String::new(),
+            None,
+        ),
         WidgetChipSpec::AiDual { .. }
+        | WidgetChipSpec::AiStyled { .. }
+        | WidgetChipSpec::Styled { .. }
         | WidgetChipSpec::AiOpenCode { .. }
         | WidgetChipSpec::AiCopilot { .. }
         | WidgetChipSpec::AiBalance { .. } => spec.details_lines().first().map_or_else(
@@ -477,7 +581,7 @@ fn vertical_widget_summary(
             ..
         } => {
             if *signed_out {
-                (sign_in_label.clone(), String::new(), None)
+                ((*sign_in_label).to_owned(), String::new(), None)
             } else {
                 (address.clone(), email_count_label(*unread_count), None)
             }
@@ -518,8 +622,22 @@ fn vertical_widget_summary(
                 crate::widgets::format_percent(u32::from(p))
             });
             let ratio = percent.map(|p| f32::from(p) / 100.0);
-            (text, loc::t("WidgetBrightness"), ratio)
+            (text, loc::t(loc::Key::WidgetBrightness).to_owned(), ratio)
         }
+        WidgetChipSpec::PowerMode {
+            mode,
+            label,
+            available,
+            ..
+        } => (
+            if *available {
+                label.to_string()
+            } else {
+                unavailable()
+            },
+            loc::t(loc::Key::WidgetPowerMode).to_owned(),
+            available.then_some(mode.gauge_ratio()),
+        ),
         WidgetChipSpec::WorldClock { code, time, .. } => (time.clone(), code.clone(), None),
         WidgetChipSpec::Social {
             label,
@@ -553,8 +671,8 @@ fn vertical_widget_summary(
         WidgetChipSpec::Awake {
             label, remaining, ..
         } => match remaining {
-            Some(rem) => (rem.clone(), label.clone(), None),
-            None => (label.clone(), String::new(), None),
+            Some(rem) => (rem.clone(), (*label).to_owned(), None),
+            None => ((*label).to_owned(), String::new(), None),
         },
         WidgetChipSpec::GitHubPrIssues { prs, issues, .. } => (prs.clone(), issues.clone(), None),
         WidgetChipSpec::GitHubStars { stars, delta, .. } => {
@@ -606,10 +724,14 @@ fn vertical_widget_summary(
                 *primary_viewers,
                 *primary_followers,
             ),
-            loc::t("WidgetKick"),
+            loc::t(loc::Key::WidgetKick).to_owned(),
             None,
         ),
-        WidgetChipSpec::Twitch { label, .. } => (label.clone(), loc::t("WidgetTwitch"), None),
+        WidgetChipSpec::Twitch { label, .. } => (
+            label.clone(),
+            loc::t(loc::Key::WidgetTwitch).to_owned(),
+            None,
+        ),
     };
     (icon, color, primary, secondary, ratio)
 }
@@ -625,7 +747,7 @@ fn island_clock_date_label(date: &str, weekday: &str) -> String {
     {
         date.to_owned()
     } else {
-        loc::t_fmt_culture(loc::language(), "CalendarFullDateFormat", &[weekday, date])
+        loc::t(loc::Key::CalendarFullDateFormat.args(&[weekday, date]))
     }
 }
 
@@ -684,6 +806,98 @@ fn dock_awake_width_for(mood: crate::widgets::CaffeineMood, text_width: f32, hei
     crate::widgets::awake::chip_width_for(mood, text_width, height)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_SYSTEM_COLORS: std::cell::Cell<Option<(Rgb, Rgb)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Clears the test colours on drop, so a failed assertion cannot leave them set.
+#[cfg(test)]
+struct TestSystemColors;
+
+#[cfg(test)]
+impl TestSystemColors {
+    fn set(pair: Option<(Rgb, Rgb)>) -> Self {
+        TEST_SYSTEM_COLORS.set(pair);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestSystemColors {
+    fn drop(&mut self) {
+        TEST_SYSTEM_COLORS.set(None);
+    }
+}
+
+/// System text/background pair while high contrast is on.
+fn chip_system_colors() -> Option<(Rgb, Rgb)> {
+    #[cfg(test)]
+    if let Some(pair) = TEST_SYSTEM_COLORS.get() {
+        return Some(pair);
+    }
+    crate::platform::win32::forced_window_colors()
+}
+
+/// Cards without sky chrome whose painter takes every ink from the system pair in
+/// high contrast. `draw_card` lays the matching system background under them. The
+/// original cards of the widgets with opt-in styles keep the theme palette.
+fn inks_from_system_colors(
+    spec: &WidgetChipSpec,
+    media: Option<&crate::widgets::MediaChipHint>,
+) -> bool {
+    use opentaskbar_core::settings::{MediaChipStyle, NetSpeedAppearance, OpenCodeAppearance};
+    match spec {
+        WidgetChipSpec::PowerMode { .. }
+        | WidgetChipSpec::ScreenTime { .. }
+        | WidgetChipSpec::Styled { .. }
+        | WidgetChipSpec::AiStyled { .. } => true,
+        WidgetChipSpec::SystemStats { appearance, .. } => !appearance.is_original(),
+        WidgetChipSpec::Storage { appearance, .. } => !appearance.is_original(),
+        WidgetChipSpec::NetSpeed { appearance, .. } => {
+            appearance.resolved() != NetSpeedAppearance::Original
+        }
+        WidgetChipSpec::AiOpenCode { appearance, .. } => {
+            appearance.resolved() != OpenCodeAppearance::Bars
+        }
+        WidgetChipSpec::Media { .. } => {
+            media.is_some_and(|hint| hint.style != MediaChipStyle::Original)
+        }
+        _ => false,
+    }
+}
+
+/// Surface key of a vertical cell. It holds what the cell paints instead of the spec: the
+/// chip look decides which fields the spec key carries, and a cell shows others.
+#[allow(clippy::too_many_arguments)] // mirrors the inputs of the vertical painter
+pub(crate) fn write_vertical_surface_key(
+    out: &mut String,
+    id: &str,
+    spec: &WidgetChipSpec,
+    (width, height): (f32, f32),
+    is_dark: bool,
+    (border_rgb, border_width): (Option<Rgb>, f32),
+    interaction: WidgetInteraction,
+    chrome: ChipChrome,
+) {
+    use std::fmt::Write as _;
+    let (icon, color, primary, secondary, ratio) = vertical_widget_summary(id, spec, is_dark);
+    // The bar is at most a few hundred pixels wide.
+    let ratio = ratio.map(|ratio| (ratio.clamp(0.0, 1.0) * 200.0).round() as u32);
+    let live = spec.dock_live_ambient(true).is_some();
+    out.clear();
+    let _ = write!(
+        out,
+        "vertical|{id}|{icon:?}|{color:?}|{primary:?}|{secondary:?}|{ratio:?}|{live}",
+    );
+    opentaskbar_ui::chip_spec::write_system_colors_key(out, chip_system_colors());
+    let _ = write!(
+        out,
+        "|{width:.1}|{height:.1}|{is_dark}|{border_rgb:?}|{border_width}|{interaction:?}|{chrome:?}",
+    );
+}
+
 impl DcompEngine {
     /// Rasterizes one chip through `target`. The paint callback only uses
     /// `ID2D1RenderTarget` operations, so the same widget body can draw into a
@@ -704,6 +918,43 @@ impl DcompEngine {
         target(self, width, height, &mut paint)
     }
 
+    /// Returns a cached DirectWrite layout for `text` shaped with `fmt`.
+    ///
+    /// Entries keep their own format reference, so the address used as the key
+    /// cannot be recycled while any layout is cached. Callers re-apply max
+    /// width, height and other layout properties before measuring or drawing,
+    /// so one shaped layout serves both and survives repaints.
+    pub(crate) fn cached_chip_layout(
+        &self,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+    ) -> Option<IDWriteTextLayout> {
+        let key = fmt.as_raw() as usize;
+        let mut cache = self.chip_text_layouts.borrow_mut();
+        if cache.get_mut(&key).is_none() {
+            cache.insert(
+                key,
+                FormatLayouts {
+                    _format: fmt.clone(),
+                    layouts: opentaskbar_design::fonts::TextCache::default(),
+                },
+            );
+        }
+        let bucket = cache.get_mut(&key)?;
+        if let Some(layout) = bucket.layouts.get_mut(text) {
+            return Some(layout.clone());
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: the factory and format are live COM objects owned by this engine.
+        let layout = unsafe {
+            self.dwrite_factory
+                .CreateTextLayout(&wide, fmt, 4096.0, 64.0)
+                .ok()?
+        };
+        bucket.layouts.insert(text.to_owned(), layout.clone());
+        Some(layout)
+    }
+
     /// The same tabular DirectWrite metrics are used for chip sizing and drawing.
     pub(crate) fn measure_chip_text(
         &self,
@@ -714,18 +965,18 @@ impl DcompEngine {
         if text.is_empty() {
             return 0.0;
         }
-        let wtxt: Vec<u16> = text.encode_utf16().collect();
-        // SAFETY: the factory and typography are live COM objects owned by this engine.
-        unsafe {
-            if let Ok(layout) =
-                self.dwrite_factory
-                    .CreateTextLayout(&wtxt, fmt, 400.0, height.max(16.0))
-            {
+        // Shares shaped layouts with the draw path: measuring then drawing the
+        // same label no longer shapes it twice.
+        if let Some(layout) = self.cached_chip_layout(text, fmt) {
+            // SAFETY: the layout is a live COM object owned by this engine.
+            unsafe {
+                let _ = layout.SetMaxWidth(400.0);
+                let _ = layout.SetMaxHeight(height.max(16.0));
                 let _ = layout.SetTypography(
                     &self.tnum_typo,
                     windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE {
                         startPosition: 0,
-                        length: wtxt.len() as u32,
+                        length: text.encode_utf16().count() as u32,
                     },
                 );
                 let mut metrics = DWRITE_TEXT_METRICS::default();
@@ -766,13 +1017,15 @@ impl DcompEngine {
             mono,
             height.max(16.0).round() as u16,
         );
-        if let Some(width) = self
-            .chip_text_widths
-            .borrow_mut()
-            .get_mut(&bucket_key)
-            .and_then(|bucket| bucket.get_mut(text))
+        if let Some(width) = with_chip_text_widths(|cache| {
+            cache
+                .get_mut(&bucket_key)
+                .and_then(|bucket| bucket.get_mut(text))
+                .copied()
+        })
+        .flatten()
         {
-            return Some(*width);
+            return Some(width);
         }
         let fmt = if mono {
             self.cached_mono_text_format(size).ok()?
@@ -785,14 +1038,15 @@ impl DcompEngine {
         if text.len() > 256 {
             return Some(width);
         }
-        let mut cache = self.chip_text_widths.borrow_mut();
-        if let Some(bucket) = cache.get_mut(&bucket_key) {
-            bucket.insert(text.to_owned(), width);
-        } else {
-            let mut bucket = opentaskbar_design::fonts::TextCache::default();
-            bucket.insert(text.to_owned(), width);
-            cache.insert(bucket_key, bucket);
-        }
+        let _ = with_chip_text_widths(|cache| {
+            if let Some(bucket) = cache.get_mut(&bucket_key) {
+                bucket.insert(text.to_owned(), width);
+            } else {
+                let mut bucket = opentaskbar_design::fonts::TextCache::default();
+                bucket.insert(text.to_owned(), width);
+                cache.insert(bucket_key, bucket);
+            }
+        });
         Some(width)
     }
 
@@ -812,6 +1066,9 @@ impl DcompEngine {
 
     /// Keep at least enough width for the fonts and columns used by the dock clock.
     pub(crate) fn dock_clock_min_width(&self, spec: &WidgetChipSpec) -> Option<f32> {
+        if let Some(styled_w) = super::clock_styles::dock_clock_style_min_width(self, spec) {
+            return Some(styled_w);
+        }
         let WidgetChipSpec::Clock {
             layout,
             time,
@@ -950,9 +1207,9 @@ impl DcompEngine {
             return base_width;
         };
         let text = if mood.is_active() {
-            remaining.as_deref().unwrap_or(label.as_str())
+            remaining.as_deref().unwrap_or(*label)
         } else {
-            label.as_str()
+            *label
         };
         self.dock_awake_width_for_text(*mood, text, height, base_width)
     }
@@ -1009,40 +1266,8 @@ impl DcompEngine {
         }
     }
 
-    /// Renders the narrow portrait card used by the left and right dock strips.
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_vertical_widget_chip_surface(
-        &self,
-        id: &str,
-        spec: &WidgetChipSpec,
-        settings: &opentaskbar_core::settings::DockSettings,
-        width_dips: f32,
-        height_dips: f32,
-        dpi: f32,
-        is_dark: bool,
-        interaction: WidgetInteraction,
-        border_rgb: Option<Rgb>,
-        border_width_dips: f32,
-        chrome: ChipChrome,
-    ) -> Result<IDCompositionSurface> {
-        self.paint_vertical_widget_chip_surface(
-            id,
-            spec,
-            settings,
-            width_dips,
-            height_dips,
-            dpi,
-            is_dark,
-            interaction,
-            border_rgb,
-            border_width_dips,
-            chrome,
-            |engine, w, h, paint| engine.draw_surface(w, h, |dc, _, _| paint(dc)),
-        )
-    }
-
-    /// The body of [`Self::create_vertical_widget_chip_surface`] over an
-    /// arbitrary render target (the drag ghost paints it into a DIB).
+    /// Paints the narrow portrait card used by the left and right dock strips
+    /// over an arbitrary render target (reused `OwnedSurface` on the dock, or a DIB for the drag ghost).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn paint_vertical_widget_chip_surface<R>(
         &self,
@@ -1068,8 +1293,8 @@ impl DcompEngine {
             vertical_widget_summary(id, spec, is_dark);
         let has_figma_vertical_icon = matches!(&default_icon, WidgetIcon::Lucide { .. });
         let icon = crate::widgets::widget_icons::resolve_widget_icon(id, settings, default_icon);
-        let w_px = (width_dips * dpi).ceil().max(1.0) as u32;
-        let h_px = (height_dips * dpi).ceil().max(1.0) as u32;
+        let w_px = surface_px(width_dips, dpi);
+        let h_px = surface_px(height_dips, dpi);
         let card_style = ChipCardStyle::resolve_vertical(chrome);
         let primary_format = self.cached_text_format(
             design::fonts::scaled_size(vertical_primary_font_size(id)),
@@ -1080,6 +1305,9 @@ impl DcompEngine {
             self.cached_text_format(design::fonts::scaled_size(9.0), false, 0)?;
         let palette = design::active_palette(is_dark);
         let live = crate::widgets::LivePlatform::from_widget_id(id);
+        let live_active = spec.dock_live_ambient(true).is_some();
+        let system_colors = chip_system_colors();
+        let color = system_colors.map_or(color, |(ink, _)| ink);
         let text_primary = color_rgba(
             palette.text_primary.0,
             palette.text_primary.1,
@@ -1092,14 +1320,13 @@ impl DcompEngine {
             palette.text_secondary.2,
             1.0,
         );
-        let (text_primary, text_secondary) = if live.is_some() && spec.live_ambient().is_some() {
-            let (r, g, b) = crate::platform::win32::forced_window_colors()
-                .map_or_else(|| SurfaceAtmosphere::ink(is_dark), |(ink, _)| ink);
-            let ink = color_rgba(r, g, b, 1.0);
+        let ink = system_colors
+            .map(|(ink, _)| ink)
+            .or_else(|| (live.is_some() && live_active).then(|| SurfaceAtmosphere::ink(is_dark)));
+        let (text_primary, text_secondary) = ink.map_or((text_primary, text_secondary), |ink| {
+            let ink = color_rgba(ink.0, ink.1, ink.2, 1.0);
             (ink, ink)
-        } else {
-            (text_primary, text_secondary)
-        };
+        });
         let icon_center_x = if has_figma_vertical_icon {
             width_dips * 0.5 + VERTICAL_WIDGET_ICON_CENTER_X_OFFSET_DIPS
         } else {
@@ -1113,7 +1340,7 @@ impl DcompEngine {
 
         self.draw_chip_to(target, w_px, h_px, |dc| unsafe {
             let _prev = set_dpi_transform(dc, dpi);
-            if spec.live_ambient().is_some() {
+            if live_active {
                 draw_live_backdrop(
                     dc,
                     (width_dips, height_dips),
@@ -1134,14 +1361,27 @@ impl DcompEngine {
                     border_rgb,
                     border_width_dips,
                 )?;
+                if let Some((_, background)) = system_colors {
+                    let fill = dc.CreateSolidColorBrush(
+                        &color_rgba(background.0, background.1, background.2, 1.0),
+                        None,
+                    )?;
+                    dc.FillRoundedRectangle(
+                        &rrect(
+                            1.0,
+                            1.0,
+                            width_dips - 1.0,
+                            height_dips - 1.0,
+                            (card_style.radius(height_dips) - 1.0).max(0.0),
+                        ),
+                        &fill,
+                    );
+                }
             }
             let icon_size = 15.0_f32.min(width_dips * 0.5);
             if let Some(platform) = live {
-                let brand = crate::platform::win32::forced_window_colors().map_or_else(
-                    || {
-                        crate::widgets::live_wash(platform, spec.live_ambient().is_some(), is_dark)
-                            .accent
-                    },
+                let brand = system_colors.map_or_else(
+                    || crate::widgets::live_wash(platform, live_active, is_dark).accent,
                     |(ink, _)| ink,
                 );
                 design::brand_paths::draw_brand_logo(
@@ -1174,22 +1414,12 @@ impl DcompEngine {
                 if text.is_empty() {
                     return;
                 }
-                let utf16: Vec<u16> = text.encode_utf16().collect();
                 let line_height = (bottom - top).max(1.0);
-                if let Ok(layout) = self.dwrite_factory.CreateTextLayout(
-                    &utf16,
-                    format,
-                    (width_dips - 2.0).max(1.0),
-                    line_height,
-                ) {
-                    let trimming = DWRITE_TRIMMING {
-                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                        delimiter: 0,
-                        delimiterCount: 0,
-                    };
-                    if let Ok(sign) = self.dwrite_factory.CreateEllipsisTrimmingSign(format) {
-                        let _ = layout.SetTrimming(&trimming, Some(&sign));
-                    }
+                if let Some(layout) = self.cached_chip_layout(text, format) {
+                    let _ = layout.SetMaxWidth((width_dips - 2.0).max(1.0));
+                    let _ = layout.SetMaxHeight(line_height);
+                    // The cached format already carries character trimming with an
+                    // ellipsis sign, which the layout inherits.
                     dc.DrawTextLayout(
                         Vector2 { X: 0.0, Y: top },
                         &layout,
@@ -1205,15 +1435,8 @@ impl DcompEngine {
                 draw_line(&secondary, &secondary_format, &secondary_brush, 44.0, 56.0);
             }
             if let Some(ratio) = ratio {
-                let track = dc.CreateSolidColorBrush(
-                    &color_rgba(
-                        palette.text_secondary.0,
-                        palette.text_secondary.1,
-                        palette.text_secondary.2,
-                        0.2,
-                    ),
-                    None,
-                )?;
+                let (r, g, b) = system_colors.map_or(palette.text_secondary, |(ink, _)| ink);
+                let track = dc.CreateSolidColorBrush(&color_rgba(r, g, b, 0.2), None)?;
                 dc.FillRoundedRectangle(
                     &rrect(
                         5.0,
@@ -1239,68 +1462,6 @@ impl DcompEngine {
         })
     }
 
-    /// Renders one of the 1-to-1 reference dock widget modules at automatic `height_dips`
-    /// derived from the live dock pill height, using Slate/Aurora tokens and Windows 11 Fluent icons,
-    /// with explicit [`ChipPaintData`] (such as an active Keep Awake content crossfade).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn create_widget_chip_surface_with_data(
-        &self,
-        spec: &WidgetChipSpec,
-        width_dips: f32,
-        height_dips: f32,
-        dpi: f32,
-        is_dark: bool,
-        interaction: WidgetInteraction,
-        border_rgb: Option<Rgb>,
-        border_width_dips: f32,
-        chrome: ChipChrome,
-        data: &ChipPaintData,
-    ) -> Result<IDCompositionSurface> {
-        self.paint_widget_chip_surface(
-            spec,
-            width_dips,
-            height_dips,
-            dpi,
-            is_dark,
-            interaction,
-            border_rgb,
-            border_width_dips,
-            chrome,
-            data,
-            |engine, w, h, paint| engine.draw_surface(w, h, |dc, _, _| paint(dc)),
-        )
-    }
-
-    /// `create_widget_chip_surface` with an explicit chrome (`ChipChrome::Bare` for the
-    /// Dynamic Island, where chips sit directly inside the capsule).
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_widget_chip_surface_with_chrome(
-        &self,
-        spec: &WidgetChipSpec,
-        width_dips: f32,
-        height_dips: f32,
-        dpi: f32,
-        is_dark: bool,
-        interaction: WidgetInteraction,
-        border_rgb: Option<Rgb>,
-        border_width_dips: f32,
-        chrome: ChipChrome,
-    ) -> Result<IDCompositionSurface> {
-        self.paint_widget_chip_surface(
-            spec,
-            width_dips,
-            height_dips,
-            dpi,
-            is_dark,
-            interaction,
-            border_rgb,
-            border_width_dips,
-            chrome,
-            &ChipPaintData::Live,
-            |engine, w, h, paint| engine.draw_surface(w, h, |dc, _, _| paint(dc)),
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn paint_widget_chip_surface<R>(
         &self,
@@ -1321,6 +1482,64 @@ impl DcompEngine {
             &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>,
         ) -> Result<R>,
     ) -> Result<R> {
+        // Bare chrome belongs to the Island. Its text must match the opaque
+        // system-colour capsule even for widgets without atmospheric artwork.
+        // Media chips can ink their glyphs from the system pair even without
+        // atmospheric artwork (high-contrast readability).
+        let media_hint = matches!(spec, WidgetChipSpec::Media { .. }).then(|| match data {
+            ChipPaintData::Media(hint) => hint.clone(),
+            _ => crate::widgets::chip_media_hint(),
+        });
+        let uses_system_colors = chrome == ChipChrome::Bare
+            || spec.live_ambient().is_some()
+            || matches!(
+                spec,
+                WidgetChipSpec::Prayer { .. }
+                    | WidgetChipSpec::Clock { .. }
+                    | WidgetChipSpec::Weather { .. }
+                    | WidgetChipSpec::Kick { .. }
+                    | WidgetChipSpec::Twitch { .. }
+            )
+            || (chrome != ChipChrome::Bare && inks_from_system_colors(spec, media_hint.as_ref()));
+        let system_colors = uses_system_colors.then(chip_system_colors).flatten();
+        self.paint_widget_chip_surface_with_colors(
+            spec,
+            width_dips,
+            height_dips,
+            dpi,
+            is_dark,
+            interaction,
+            border_rgb,
+            border_width_dips,
+            chrome,
+            data,
+            system_colors,
+            target,
+        )
+    }
+
+    /// Paint with the resolved system palette when the host requires it.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::dock::dcomp) fn paint_widget_chip_surface_with_colors<R>(
+        &self,
+        spec: &WidgetChipSpec,
+        width_dips: f32,
+        height_dips: f32,
+        dpi: f32,
+        is_dark: bool,
+        interaction: WidgetInteraction,
+        border_rgb: Option<Rgb>,
+        border_width_dips: f32,
+        chrome: ChipChrome,
+        data: &ChipPaintData,
+        system_colors: Option<(Rgb, Rgb)>,
+        target: impl FnOnce(
+            &DcompEngine,
+            u32,
+            u32,
+            &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>,
+        ) -> Result<R>,
+    ) -> Result<R> {
         let pal = design::active_palette_with_border(is_dark, border_rgb);
         let card_style = ChipCardStyle::resolve(chrome);
         // A frameless island chip never paints the per-widget card border.
@@ -1329,8 +1548,8 @@ impl DcompEngine {
         } else {
             border_rgb
         };
-        let w_px = (width_dips * dpi).ceil().max(1.0) as u32;
-        let h_px = (height_dips * dpi).ceil().max(1.0) as u32;
+        let w_px = surface_px(width_dips, dpi);
+        let h_px = surface_px(height_dips, dpi);
         let live_active = spec.live_ambient().is_some();
         let sky = if live_active { None } else { spec.atmosphere() };
         let has_sky_chrome = matches!(
@@ -1341,10 +1560,14 @@ impl DcompEngine {
                 | WidgetChipSpec::Kick { .. }
                 | WidgetChipSpec::Twitch { .. }
         );
-        let system_colors = (has_sky_chrome || live_active)
-            .then(crate::platform::win32::forced_window_colors)
-            .flatten();
+        // The media hint is needed by both the ink decision and the Media arm
+        // below; the caller supplies the system pair, so it is not resolved here.
+        let media_hint = matches!(spec, WidgetChipSpec::Media { .. }).then(|| match data {
+            ChipPaintData::Media(hint) => hint.clone(),
+            _ => crate::widgets::chip_media_hint(),
+        });
         let forced_colors = system_colors.is_some();
+        let tone = super::ChipTone::new(system_colors);
         let dark_sky = is_dark || card_style.surface.background == SurfaceBackground::TrueBlack;
         let atmosphere = sky
             .filter(|scene| {
@@ -1372,7 +1595,9 @@ impl DcompEngine {
         let opaque_ink = surface_ink.map(|(r, g, b)| color_rgba(r, g, b, 1.0));
         let fg_p = opaque_ink.unwrap_or(fg_p);
         let fg_s = opaque_ink.unwrap_or(fg_s);
-        let track_c = if is_dark {
+        let track_c = if let Some(((r, g, b), _)) = system_colors {
+            color_rgba(r, g, b, 0.30)
+        } else if is_dark {
             color_rgba(0xff, 0xff, 0xff, 0.14)
         } else {
             color_rgba(0x18, 0x18, 0x1b, 0.14)
@@ -1423,7 +1648,10 @@ impl DcompEngine {
         let tnum_typo = self.tnum_typo.clone();
         let stroke = self.round_stroke.clone();
 
-        let div_c = color_rgba(pal.border_rgb.0, pal.border_rgb.1, pal.border_rgb.2, 0.85);
+        let div_c = system_colors.map_or(
+            color_rgba(pal.border_rgb.0, pal.border_rgb.1, pal.border_rgb.2, 0.85),
+            |((r, g, b), _)| color_rgba(r, g, b, 0.60),
+        );
         let surf_sel_c = if is_dark {
             color_rgba(0xff, 0xff, 0xff, 0.08)
         } else {
@@ -1443,7 +1671,19 @@ impl DcompEngine {
                 WidgetInteraction::Hovered(s) | WidgetInteraction::Pressed(s) => s,
             };
             let cy = height_dips * 0.5;
-            let draw_card = |border: Option<Rgb>| {
+            let card_radius = match chrome {
+                ChipChrome::FrostedPill => height_dips.min(width_dips) * 0.5,
+                ChipChrome::Glass => GLASS_CHIP_RADIUS_DIPS.min(height_dips * 0.5),
+                _ => card_style.radius(height_dips),
+            };
+            let card_bounds = rrect(
+                1.0,
+                1.0,
+                width_dips - 1.0,
+                height_dips - 1.0,
+                card_radius,
+            );
+            let draw_card = |border: Option<Rgb>| -> Result<()> {
                 draw_chip_card(
                     &card_style,
                     dc,
@@ -1454,14 +1694,26 @@ impl DcompEngine {
                     interaction,
                     border,
                     border_width_dips,
-                )
+                )?;
+                // System ink is only readable on the matching system background.
+                if chrome != ChipChrome::Bare
+                    && !live_active
+                    && let Some((_, (r, g, b))) = system_colors
+                {
+                    let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, 1.0), None)?;
+                    dc.FillRoundedRectangle(&card_bounds, &brush);
+                }
+                Ok(())
             };
             let draw_glyph = |glyph: &str, r: D2D_RECT_F, sz: f32, col: Rgb, a: f32| {
                 let (col, alpha) = system_colors.map_or((col, a), |(ink, _)| (ink, 1.0));
                 draw_fluent_str_d2d(self, dc, glyph, r, sz, col, alpha)
             };
             let draw_brand = |id: &str, r: D2D_RECT_F, col: Rgb| {
-                design::brand_paths::draw_brand_logo(&self.d2d_factory, dc, id, r, col, 0.98)
+                let (col, alpha) = system_colors
+                    .filter(|_| chrome == ChipChrome::Bare)
+                    .map_or((col, 0.98), |(ink, _)| (ink, 1.0));
+                design::brand_paths::draw_brand_logo(&self.d2d_factory, dc, id, r, col, alpha)
             };
             let measure_text_w = |text: &str, fmt: &IDWriteTextFormat| {
                 self.measure_chip_text(text, fmt, height_dips)
@@ -1475,26 +1727,18 @@ impl DcompEngine {
                     if text.is_empty() {
                         return;
                     }
-                    let wtxt: Vec<u16> = text.encode_utf16().collect();
                     let max_w = (rect.right - rect.left).max(1.0);
                     let max_h = (rect.bottom - rect.top).max(1.0);
-                    if let Ok(layout) = self
-                        .dwrite_factory
-                        .CreateTextLayout(&wtxt, fmt, max_w, max_h)
-                    {
-                        let trimming = DWRITE_TRIMMING {
-                            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                            delimiter: 0,
-                            delimiterCount: 0,
-                        };
-                        if let Ok(sign) = self.dwrite_factory.CreateEllipsisTrimmingSign(fmt) {
-                            let _ = layout.SetTrimming(&trimming, Some(&sign));
-                        }
+                    if let Some(layout) = self.cached_chip_layout(text, fmt) {
+                        let _ = layout.SetMaxWidth(max_w);
+                        let _ = layout.SetMaxHeight(max_h);
+                        // The cached format already carries character trimming with
+                        // an ellipsis sign, which the layout inherits.
                         let _ = layout.SetTypography(
                             &tnum_typo,
                             windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE {
                                 startPosition: 0,
-                                length: wtxt.len() as u32,
+                                length: text.encode_utf16().count() as u32,
                             },
                         );
                         let y = if center_ink {
@@ -1516,12 +1760,44 @@ impl DcompEngine {
             let draw_text = |text: &str, fmt: &IDWriteTextFormat, rect, brush: &_| {
                 draw_text_layout(text, fmt, rect, brush, false);
             };
+            let measure_mark_text = |text: &str, size: f32, bold: bool| {
+                self.measure_cached_chip_text(text, design::fonts::scaled_size(size), bold, 38.0)
+                    .unwrap_or(0.0)
+            };
+            let draw_marks = |layout: &opentaskbar_ui::chip_marks::ChipLayout, logo| {
+                self.paint_chip_marks(
+                    dc,
+                    layout,
+                    logo,
+                    (width_dips, height_dips),
+                    &super::chip_marks::ChipMarkInks {
+                        primary: &p_brush,
+                        secondary: &s_brush,
+                        track: &tr_brush,
+                        divider: &div_brush,
+                        palette: &pal,
+                        system_ink: system_colors.map(|(ink, _)| ink),
+                        is_dark,
+                        card: &card_bounds,
+                    },
+                    &|text, format, bounds, brush| draw_text(text, format, bounds, brush),
+                )
+            };
             let draw_centered_text = |text: &str, fmt: &IDWriteTextFormat, rect, brush: &_| {
                 draw_text_layout(text, fmt, rect, brush, true);
             };
+            let dir = opentaskbar_ui::direction::direction();
+            let mspan = |l: f32, r: f32| {
+                opentaskbar_ui::direction::mirror_span(dir, 0.0, width_dips, l, r)
+            };
+            let mrect = |l: f32, t: f32, r: f32, b: f32| {
+                let (ml, mr) = mspan(l, r);
+                rect(ml, t, mr, b)
+            };
             let draw_vdiv = |x: f32, h: f32| {
                 let top = cy - h * 0.5;
-                dc.FillRectangle(&rect(x, top, x + 1.0, top + h), &div_brush);
+                let (mx, _) = mspan(x, x + 1.0);
+                dc.FillRectangle(&rect(mx, top, mx + 1.0, top + h), &div_brush);
             };
             let draw_chip_ratio = |ratio: f32, color: Rgb| -> Result<()> {
                 let w = width_dips - 16.0;
@@ -1555,7 +1831,7 @@ impl DcompEngine {
             let draw_two_line_chip = |chip: TwoLine<'_>| -> Result<()> {
                 draw_card(border_rgb)?;
                 let well_sz = 24.0_f32.min(height_dips - 10.0).max(18.0);
-                let well_l = 8.0;
+                let (well_l, well_r) = mspan(8.0, 8.0 + well_sz);
                 let well_t = cy - well_sz * 0.5;
                 let well_b = dc.CreateSolidColorBrush(
                     &color_rgba(
@@ -1567,7 +1843,7 @@ impl DcompEngine {
                     None,
                 )?;
                 dc.FillRoundedRectangle(
-                    &rrect(well_l, well_t, well_l + well_sz, well_t + well_sz, 7.0),
+                    &rrect(well_l, well_t, well_r, well_t + well_sz, 7.0),
                     &well_b,
                 );
                 draw_chip_icon(
@@ -1575,23 +1851,23 @@ impl DcompEngine {
                     &self.d2d_factory,
                     dc,
                     chip.icon,
-                    well_l + well_sz * 0.5,
+                    (well_l + well_r) * 0.5,
                     cy,
                     13.5,
                     chip.color,
                 )?;
-                let tx = well_l + well_sz + 7.0;
+                let tx = 8.0 + well_sz + 7.0;
                 let mid = height_dips * 0.50;
                 draw_text(
                     chip.primary,
                     chip.primary_format,
-                    rect(tx, (mid - 13.5).max(2.0), width_dips - 8.0, mid + 1.0),
+                    mrect(tx, (mid - 13.5).max(2.0), width_dips - 8.0, mid + 1.0),
                     &p_brush,
                 );
                 draw_text(
                     chip.secondary,
                     chip.secondary_format,
-                    rect(
+                    mrect(
                         tx,
                         mid - 0.5,
                         width_dips - 8.0,
@@ -1616,7 +1892,7 @@ impl DcompEngine {
                     percent,
                     ..
                 } => {
-                    draw_brand(provider_id, rect(10.0, cy - 8.0, 26.0, cy + 8.0), brand_color.unwrap_or(pal.text_primary))?;
+                    draw_brand(provider_id, mrect(10.0, cy - 8.0, 26.0, cy + 8.0), brand_color.unwrap_or(pal.text_primary))?;
                     draw_vdiv(32.0, 18.0);
                     let rx = 38.0;
                     let (lbl_r, bl, bw, reset_span) = {
@@ -1643,12 +1919,13 @@ impl DcompEngine {
                     for (idx, (lbl, used, bar_col, reset_txt)) in rows.iter().enumerate() {
                         let y1 = start_y + idx as f32 * (row_h + row_gap);
                         let y2 = y1 + row_h;
-                        draw_text(lbl, &fmt_10_b_l, rect(rx, y1, lbl_r, y2), &s_brush);
+                        draw_text(lbl, &fmt_10_b_l, mrect(rx, y1, lbl_r, y2), &s_brush);
                         if bw >= 4.0 {
+                            let (mbl, mbr) = mspan(bl, bl + bw);
                             if let Some(used) = used {
-                                draw_bar(dc, bl, (y1 + y2) * 0.5 - 2.0, bw, 4.0, 2.0, percent.bar_ratio(*used), 1.0, &muted_tr, *bar_col, 0.98)?;
+                                draw_bar(dc, mbl, (y1 + y2) * 0.5 - 2.0, mbr - mbl, 4.0, 2.0, percent.bar_ratio(*used), 1.0, &muted_tr, *bar_col, 0.98)?;
                             } else {
-                                draw_text("—", &fmt_10_l, rect(bl, y1, bl + bw, y2), &s_brush);
+                                draw_text("—", &fmt_10_l, rect(mbl, y1, mbr, y2), &s_brush);
                             }
                         }
                         let mut reset_l_min = 0.0_f32;
@@ -1659,35 +1936,56 @@ impl DcompEngine {
                             .is_none_or(|(_, rr)| rr - (pct_l + pct_w) >= 34.0);
                         if pct_fits && let Some(value) = used.and_then(|used| percent.percent(used)) {
                             reset_l_min = pct_l + pct_w;
-                            draw_text(&crate::widgets::format_percent(value), &fmt_10_l, rect(pct_l, y1, reset_l_min, y2), &s_brush);
+                            draw_text(&crate::widgets::format_percent(value), &fmt_10_l, mrect(pct_l, y1, reset_l_min, y2), &s_brush);
                         }
                         if let Some((rl, rr)) = reset_span {
-                            draw_text(reset_txt, &fmt_10_r, rect(rl.max(reset_l_min), y1, rr, y2), &p_brush);
+                            draw_text(reset_txt, &fmt_10_r, mrect(rl.max(reset_l_min), y1, rr, y2), &p_brush);
                         }
                     }
                 }
-                WidgetChipSpec::AiOpenCode { columns } => {
-                    let brand_col = crate::widgets::ai_provider_color_for_theme("aiusage_opencode", is_dark);
-                    draw_brand("aiusage_opencode", rect(10.0, cy - 8.0, 26.0, cy + 8.0), brand_col)?;
-                    draw_vdiv(32.0, 18.0);
-                    let (start_x, col_gap) = (39.0, 7.0);
-                    let col_w = ai_opencode_column_width(width_dips);
-                    let top_y = cy - 28.0_f32.min(height_dips - 6.0) * 0.5;
-                    for (ci, (lbl, pct_txt, used, bar_col, reset_txt)) in columns.iter().take(3).enumerate() {
-                        let cx_l = start_x + ci as f32 * (col_w + col_gap);
-                        // Value first: the percentage keeps its measured width, the label
-                        // gets what is left instead of a fixed 45% split.
-                        let pct_w = measure_text_w(pct_txt, &fmt_11_b_r) + 2.0;
-                        let pct_l = (cx_l + col_w - pct_w).max(cx_l + 12.0).min(cx_l + col_w);
-                        let lbl_r = (pct_l - 1.0).max(cx_l);
-                        draw_text(lbl, &fmt_10_l, rect(cx_l, top_y, lbl_r, top_y + 12.0), &s_brush);
-                        draw_text(pct_txt, &fmt_11_b_r, rect(pct_l, top_y, cx_l + col_w, top_y + 12.0), &p_brush);
-                        let by = top_y + 13.5;
-                        if let Some(used) = used {
-                            draw_bar(dc, cx_l, by, col_w, 3.0, 1.5, design::remaining_quota_ratio(*used), 1.0, &tr_brush, *bar_col, 0.98)?;
-                        }
-                        draw_text(reset_txt, &fmt_9_l, rect(cx_l, by + 4.0, cx_l + col_w, (by + 15.0).min(height_dips - 2.0)), &s_brush);
-                    }
+                WidgetChipSpec::AiStyled {
+                    base,
+                    appearance,
+                    show_reset,
+                } => {
+                    let Some(view) = opentaskbar_ui::ai_style::AiStyleView::from_spec(base) else {
+                        return Ok(());
+                    };
+                    let layout = opentaskbar_ui::ai_style::layout(
+                        &view,
+                        *appearance,
+                        *show_reset,
+                        Some((width_dips, height_dips)),
+                        &measure_mark_text,
+                    );
+                    let brand = view.brand.unwrap_or_else(|| {
+                        crate::widgets::ai_provider_color_for_theme(view.provider_id, is_dark)
+                    });
+                    draw_marks(&layout, Some((view.provider_id, brand)))?;
+                }
+                WidgetChipSpec::AiOpenCode {
+                    columns,
+                    appearance,
+                    show_reset,
+                    compact,
+                    ..
+                } => {
+                    self.paint_opencode_chip(
+                        dc,
+                        columns,
+                        *appearance,
+                        *show_reset,
+                        *compact,
+                        width_dips,
+                        height_dips,
+                        is_dark,
+                        tone,
+                        &p_brush,
+                        &s_brush,
+                        &tr_brush,
+                        &div_brush,
+                        &tnum_typo,
+                    )?;
                 }
                 WidgetChipSpec::AiCopilot {
                     value_text,
@@ -1696,7 +1994,7 @@ impl DcompEngine {
                     bar_color,
                 } => {
                     let brand_col = crate::widgets::ai_provider_color_for_theme("aiusage_copilot", is_dark);
-                    draw_brand("aiusage_copilot", rect(10.0, cy - 8.0, 26.0, cy + 8.0), brand_col)?;
+                    draw_brand("aiusage_copilot", mrect(10.0, cy - 8.0, 26.0, cy + 8.0), brand_col)?;
                     draw_vdiv(32.0, 18.0);
                     let tx = 39.0;
                     if let Some(used) = used {
@@ -1705,14 +2003,15 @@ impl DcompEngine {
                         draw_text(
                             value_text,
                             &fmt_11_b_l,
-                            rect(tx, (mid - 12.5).max(2.0), content_r, mid + 1.0),
+                            mrect(tx, (mid - 12.5).max(2.0), content_r, mid + 1.0),
                             &p_brush,
                         );
+                        let (mbl, mbr) = mspan(tx, tx + bw);
                         draw_bar(
                             dc,
-                            tx,
+                            mbl,
                             (mid + 3.5).min(height_dips - 6.0),
-                            bw,
+                            mbr - mbl,
                             4.0,
                             2.0,
                             design::remaining_quota_ratio(*used),
@@ -1727,7 +2026,7 @@ impl DcompEngine {
                             draw_text(
                                 meta_text,
                                 &fmt_10_r,
-                                rect(rl, 0.0, rr, height_dips),
+                                mrect(rl, 0.0, rr, height_dips),
                                 &p_brush,
                             );
                         }
@@ -1741,7 +2040,7 @@ impl DcompEngine {
                         } else {
                             &fmt_9_l
                         };
-                        draw_text(status, status_fmt, rect(tx, 0.0, width_dips - 8.0, height_dips), &s_brush);
+                        draw_text(status, status_fmt, mrect(tx, 0.0, width_dips - 8.0, height_dips), &s_brush);
                     }
                 }
                 WidgetChipSpec::AiBalance {
@@ -1751,12 +2050,12 @@ impl DcompEngine {
                     brand_color,
                     value_text,
                 } => {
-                    draw_brand(provider_id, rect(10.0, cy - 8.0, 26.0, cy + 8.0), *brand_color)?;
+                    draw_brand(provider_id, mrect(10.0, cy - 8.0, 26.0, cy + 8.0), *brand_color)?;
                     draw_vdiv(32.0, 18.0);
                     let tx = 39.0;
                     let mid = height_dips * 0.49;
-                    draw_text(name, &fmt_10_b_l, rect(tx, (mid - 13.0).max(2.0), width_dips - 8.0, mid), &s_brush);
-                    draw_text(value_text, &fmt_12_b_l, rect(tx, mid - 0.5, width_dips - 8.0, (mid + 14.0).min(height_dips - 4.0)), &p_brush);
+                    draw_text(name, &fmt_10_b_l, mrect(tx, (mid - 13.0).max(2.0), width_dips - 8.0, mid), &s_brush);
+                    draw_text(value_text, &fmt_12_b_l, mrect(tx, mid - 0.5, width_dips - 8.0, (mid + 14.0).min(height_dips - 4.0)), &p_brush);
                     if let Some(credit_ratio) = *credit_ratio
                     {
                         draw_chip_ratio(credit_ratio, *brand_color)?;
@@ -1772,16 +2071,6 @@ impl DcompEngine {
                     interaction, (border_rgb, border_width_dips))?;
             } else if has_sky_chrome && chrome != ChipChrome::Bare {
                 draw_card(border_rgb)?;
-                let radius = match chrome {
-                    ChipChrome::FrostedPill => height_dips.min(width_dips) * 0.5,
-                    ChipChrome::Glass => GLASS_CHIP_RADIUS_DIPS.min(height_dips * 0.5),
-                    _ => card_style.radius(height_dips),
-                };
-                let bounds = rrect(1.0, 1.0, width_dips - 1.0, height_dips - 1.0, radius);
-                if let Some((_, (r, g, b))) = system_colors {
-                    let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, 1.0), None)?;
-                    dc.FillRoundedRectangle(&bounds, &brush);
-                }
                 if let Some((scene, sky)) = atmosphere {
                     let tint = if card_style.surface.background == SurfaceBackground::TrueBlack {
                         Some(((0, 0, 0), 1.0))
@@ -1806,9 +2095,9 @@ impl DcompEngine {
                     };
                     if let Some(((r, g, b), alpha)) = tint {
                         let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, alpha), None)?;
-                        dc.FillRoundedRectangle(&bounds, &brush);
+                        dc.FillRoundedRectangle(&card_bounds, &brush);
                     }
-                    draw_atmospheric_chip_backdrop(dc, (width_dips, height_dips), radius, sky, dark_sky, interaction, ChipBorder::resolve(border_rgb, border_width_dips))?;
+                    draw_atmospheric_chip_backdrop(dc, (width_dips, height_dips), card_radius, sky, dark_sky, interaction, ChipBorder::resolve(border_rgb, border_width_dips))?;
                 }
             } else if has_sky_chrome
                 && !matches!(spec, WidgetChipSpec::Prayer { .. })
@@ -1992,8 +2281,7 @@ impl DcompEngine {
                     }
                 }
 
-                let mut x = pad_l + logo_sz + 7.0;
-                let right = (width_dips - pad_r).max(x + 12.0);
+                let (mut x, right) = (pad_l + logo_sz + 7.0, (width_dips - pad_r).max(pad_l + logo_sz + 19.0));
                 let sym_w = measure_text_w(symbol, &fmt_12_b_l);
                 if let Some(price_str) = price {
                     let delta_str = delta.filter(|d| !d.is_empty());
@@ -2030,7 +2318,7 @@ impl DcompEngine {
                     let price_out = price_out.as_ref();
                     if show_symbol {
                         let sym_r = (x + sym_w + 1.0).min(price_r);
-                        draw_text(symbol, &fmt_12_b_l, rect(x, 0.0, sym_r, height_dips), &p_brush);
+                        draw_text(symbol, &fmt_12_b_l, mrect(x, 0.0, sym_r, height_dips), &p_brush);
                         x = (sym_r + gap).min(price_r);
                     }
                     if price_r > x + 4.0 {
@@ -2041,7 +2329,7 @@ impl DcompEngine {
                             } else {
                                 &fmt_10_l
                             },
-                            rect(x, 0.0, price_r, height_dips),
+                            mrect(x, 0.0, price_r, height_dips),
                             &p_brush,
                         );
                     }
@@ -2060,16 +2348,16 @@ impl DcompEngine {
                         draw_text(
                             d,
                             &fmt_11_b_r,
-                            rect(right - delta_w, 0.0, right, height_dips),
+                            mrect(right - delta_w, 0.0, right, height_dips),
                             &d_brush,
                         );
                     }
                 } else {
                     let sym_r = (x + sym_w + 1.0).min(right);
-                    draw_text(symbol, &fmt_12_b_l, rect(x, 0.0, sym_r, height_dips), &p_brush);
+                    draw_text(symbol, &fmt_12_b_l, mrect(x, 0.0, sym_r, height_dips), &p_brush);
                     let status_l = sym_r + 6.0;
                     if right - status_l > 16.0 {
-                        draw_text(status, &fmt_11_l, rect(status_l, 0.0, right, height_dips), &s_brush);
+                        draw_text(status, &fmt_11_l, mrect(status_l, 0.0, right, height_dips), &s_brush);
                     }
                 }
                 Ok(())
@@ -2103,7 +2391,7 @@ impl DcompEngine {
                             &self.d2d_factory,
                             dc,
                             island_dev_icon_path(icon),
-                            rect(pad, cy - mark_sz * 0.5, pad + mark_sz, cy + mark_sz * 0.5),
+                            mrect(pad, cy - mark_sz * 0.5, pad + mark_sz, cy + mark_sz * 0.5),
                             mark_col,
                             0.94,
                         );
@@ -2130,12 +2418,13 @@ impl DcompEngine {
                         if x + layout.cell > strip_right + 1.0 {
                             break;
                         }
+                        let (mx0, mx1) = mspan(x, x + layout.cell);
                         for row in 0..ROWS {
                             let idx = col * ROWS + row;
                             let level = usize::from(strip[idx].min(4));
                             let y = layout.origin_y + row as f32 * (layout.cell + layout.gap);
                             dc.FillRoundedRectangle(
-                                &rrect(x, y, x + layout.cell, y + layout.cell, layout.radius),
+                                &rrect(mx0, y, mx1, y + layout.cell, layout.radius),
                                 &brushes[level],
                             );
                         }
@@ -2143,7 +2432,7 @@ impl DcompEngine {
                     draw_text(
                         primary,
                         &fmt_11_b_r,
-                        rect(strip_right + 4.0, 0.0, right, height_dips),
+                        mrect(strip_right + 4.0, 0.0, right, height_dips),
                         &p_brush,
                     );
                 } else if let (Some(sec_icon), Some(sec)) =
@@ -2172,7 +2461,7 @@ impl DcompEngine {
                         &self.d2d_factory,
                         dc,
                         island_dev_icon_path(icon),
-                        rect(
+                        mrect(
                             layout.pri_icon_x.0,
                             cy - icon_sz * 0.5,
                             layout.pri_icon_x.1,
@@ -2189,13 +2478,13 @@ impl DcompEngine {
                     draw_text(
                         primary,
                         dual_fmt,
-                        rect(layout.pri_text_x.0, 0.0, layout.pri_text_x.1, height_dips),
+                        mrect(layout.pri_text_x.0, 0.0, layout.pri_text_x.1, height_dips),
                         pri_brush,
                     );
                     draw_text(
                         "·",
                         &fmt_10_c,
-                        rect(layout.sep_x.0, 0.0, layout.sep_x.1, height_dips),
+                        mrect(layout.sep_x.0, 0.0, layout.sep_x.1, height_dips),
                         &s_brush,
                     );
                     let sec_mark_col = if chrome == ChipChrome::Bare {
@@ -2207,7 +2496,7 @@ impl DcompEngine {
                         &self.d2d_factory,
                         dc,
                         island_dev_icon_path(sec_icon),
-                        rect(
+                        mrect(
                             layout.sec_icon_x.0,
                             cy - icon_sz * 0.5,
                             layout.sec_icon_x.1,
@@ -2224,7 +2513,7 @@ impl DcompEngine {
                     draw_text(
                         sec,
                         dual_fmt,
-                        rect(layout.sec_text_x.0, 0.0, layout.sec_text_x.1, height_dips),
+                        mrect(layout.sec_text_x.0, 0.0, layout.sec_text_x.1, height_dips),
                         sec_brush,
                     );
                 } else {
@@ -2377,6 +2666,31 @@ impl DcompEngine {
                     draw_card(border_rgb)?;
                     self.draw_productivity_chip(dc, chip, width_dips, height_dips, is_dark)?;
                 }
+                WidgetChipSpec::Styled { look, data, .. } => {
+                    draw_card(border_rgb)?;
+                    let layout = opentaskbar_ui::chip_look::layout(
+                        data,
+                        *look,
+                        Some((width_dips, height_dips)),
+                        &measure_mark_text,
+                    );
+                    if let Some((left, right)) = active_sub.and_then(|zone| {
+                        opentaskbar_ui::chip_look::control_bounds(data, *look, width_dips, zone)
+                    }) {
+                        let (ink, alpha) = match system_colors {
+                            Some((ink, _)) => (ink, 0.30),
+                            None => (pal.text_primary, 0.12),
+                        };
+                        let hover =
+                            dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, alpha), None)?;
+                        let half = ((height_dips - 8.0) * 0.5).clamp(8.0, 15.0);
+                        dc.FillRoundedRectangle(
+                            &rrect(left, cy - half, right, cy + half, 8.0),
+                            &hover,
+                        );
+                    }
+                    draw_marks(&layout, None)?;
+                }
                 WidgetChipSpec::WorldClock {
                     city,
                     time,
@@ -2404,9 +2718,9 @@ impl DcompEngine {
                     };
                     let chip = crate::widgets::island_productivity::ProductivityChip::Awake {
                         countdown: if mood.is_active() {
-                            remaining.clone().unwrap_or_else(|| label.clone())
+                            remaining.clone().unwrap_or_else(|| (*label).to_owned())
                         } else {
-                            label.clone()
+                            (*label).to_owned()
                         },
                         mood: *mood,
                     };
@@ -2419,14 +2733,195 @@ impl DcompEngine {
                         is_dark,
                     )?;
                 }
+                WidgetChipSpec::PowerMode {
+                    mode,
+                    appearance,
+                    color_emphasis,
+                    label,
+                    source_label,
+                    available,
+                } => {
+                    use opentaskbar_core::settings::PowerModeAppearance;
+                    if appearance.resolved() != PowerModeAppearance::GaugeLabel || *color_emphasis {
+                        let style_args = super::power_mode_styles::PowerModeStylePaint {
+                            mode: *mode,
+                            appearance: *appearance,
+                            color_emphasis: *color_emphasis,
+                            label: label.as_ref(),
+                            source_label: source_label.as_ref(),
+                            available: *available,
+                            width_dips,
+                            height_dips,
+                            is_dark,
+                            pal: &pal,
+                            border_rgb,
+                            system_colors,
+                        };
+                        draw_card(super::power_mode_styles::power_mode_card_border(&style_args))?;
+                        super::power_mode_styles::paint_power_mode_style(
+                            self,
+                            dc,
+                            &p_brush,
+                            &s_brush,
+                            &style_args,
+                        )?;
+                    } else {
+                    use opentaskbar_ui::chip_spec::{
+                        POWER_MODE_CHIP_GAP, POWER_MODE_CHIP_GAUGE, POWER_MODE_CHIP_PAD,
+                    };
+                    draw_card(border_rgb)?;
+                    let (needle_ratio, progress, from_label, to_label, avail) = match data {
+                        ChipPaintData::PowerModeTransition(tr) => (
+                            tr.needle_ratio,
+                            tr.progress.clamp(0.0, 1.0),
+                            tr.from_label.as_ref(),
+                            tr.to_label.as_ref(),
+                            tr.available,
+                        ),
+                        _ => (
+                            mode.gauge_ratio(),
+                            1.0_f32,
+                            label.as_ref(),
+                            label.as_ref(),
+                            *available,
+                        ),
+                    };
+                    let accent_col = system_colors.map_or(
+                        if avail { pal.accent } else { pal.text_secondary },
+                        |(ink, _)| ink,
+                    );
+                    let track_col = system_colors.map_or(pal.text_secondary, |(ink, _)| ink);
+                    let to_w = measure_text_w(to_label, &fmt_12_b_l);
+                    let from_w = if progress < 0.999 && from_label != to_label {
+                        measure_text_w(from_label, &fmt_12_b_l)
+                    } else {
+                        to_w
+                    };
+                    let text_w = from_w + (to_w - from_w) * progress;
+                    let inner_w = POWER_MODE_CHIP_GAUGE + POWER_MODE_CHIP_GAP + text_w;
+                    let start_x =
+                        ((width_dips - inner_w) * 0.5).max(POWER_MODE_CHIP_PAD - 2.0);
+                    let gauge_cx = start_x + POWER_MODE_CHIP_GAUGE * 0.5;
+                    let target_rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = dc;
+                    let _ = opentaskbar_ui::flyout::draw_power_gauge_d2d(
+                        &self.d2d_factory,
+                        target_rt,
+                        gauge_cx,
+                        cy,
+                        7.2,
+                        needle_ratio,
+                        1.55,
+                        color_rgba(
+                            track_col.0,
+                            track_col.1,
+                            track_col.2,
+                            if is_dark { 0.32 } else { 0.26 },
+                        ),
+                        color_rgba(accent_col.0, accent_col.1, accent_col.2, 0.95),
+                        color_rgba(accent_col.0, accent_col.1, accent_col.2, 1.0),
+                    );
+                    let text_l = start_x + POWER_MODE_CHIP_GAUGE + POWER_MODE_CHIP_GAP;
+                    let text_r = (width_dips - 6.0).max(text_l + 8.0);
+                    if progress < 0.999 && from_label != to_label {
+                        let base_fg = if avail { fg_p } else { fg_s };
+                        // Two-phase fade-slide keeps outgoing and incoming labels crisp
+                        // without ghosted overlap or transient mid-expansion ellipsis.
+                        let out_t = (progress / 0.45).clamp(0.0, 1.0);
+                        let in_t = ((progress - 0.35) / 0.65).clamp(0.0, 1.0);
+                        let out_alpha = (1.0 - out_t) * base_fg.a;
+                        let in_alpha = in_t * base_fg.a;
+                        let clip_rc = rect(text_l, 0.0, text_r, height_dips);
+                        dc.PushAxisAlignedClip(&clip_rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        if out_alpha > 0.01 {
+                            let dy = -4.5 * out_t;
+                            let b_out = dc.CreateSolidColorBrush(
+                                &D2D1_COLOR_F {
+                                    a: out_alpha,
+                                    ..base_fg
+                                },
+                                None,
+                            )?;
+                            draw_text(
+                                from_label,
+                                &fmt_12_b_l,
+                                rect(text_l, dy, text_l + from_w.max(text_r - text_l) + 4.0, height_dips + dy),
+                                &b_out,
+                            );
+                        }
+                        if in_alpha > 0.01 {
+                            let dy = 4.5 * (1.0 - in_t);
+                            let b_in = dc.CreateSolidColorBrush(
+                                &D2D1_COLOR_F {
+                                    a: in_alpha,
+                                    ..base_fg
+                                },
+                                None,
+                            )?;
+                            draw_text(
+                                to_label,
+                                &fmt_12_b_l,
+                                rect(text_l, dy, text_l + to_w.max(text_r - text_l) + 4.0, height_dips + dy),
+                                &b_in,
+                            );
+                        }
+                        dc.PopAxisAlignedClip();
+                    } else {
+                        draw_text(
+                            to_label,
+                            &fmt_12_b_l,
+                            rect(text_l, 0.0, text_r, height_dips),
+                            if avail { &p_brush } else { &s_brush },
+                        );
+                    }
+                    }
+                }
                 WidgetChipSpec::Clock {
                     layout,
+                    appearance,
                     time,
                     date,
                     weekday,
+                    hour,
+                    minute,
+                    day,
+                    month_short,
+                    weekday_full,
+                    year,
+                    tz_label,
+                    numeric_date,
                     ..
                 } => {
-                    use opentaskbar_core::settings::ClockDateLayout;
+                    use opentaskbar_core::settings::{ClockAppearance, ClockDateLayout};
+                    if chrome != ChipChrome::Bare
+                        && appearance.resolved() != ClockAppearance::Original
+                    {
+                        let style_args = super::clock_styles::ClockStylePaint {
+                            appearance: *appearance,
+                            time,
+                            date,
+                            weekday,
+                            hour: *hour,
+                            minute: *minute,
+                            day: *day,
+                            month_short,
+                            weekday_full,
+                            year: *year,
+                            tz_label,
+                            numeric_date: *numeric_date,
+                            width_dips,
+                            height_dips,
+                            is_dark,
+                            pal: &pal,
+                            system_colors,
+                        };
+                        super::clock_styles::paint_clock_style(
+                            self,
+                            dc,
+                            &p_brush,
+                            &s_brush,
+                            &style_args,
+                        )?;
+                    } else {
                     let date_first = *layout == ClockDateLayout::DateFirst;
                     let show_wd = !crate::widgets::clock_weekday_is_redundant(date, weekday);
                     // Layout is measured on the time with every digit as '0', so a
@@ -2470,7 +2965,7 @@ impl DcompEngine {
                         // Center the measured single row, keeping the date adjacent to the time.
                         let start = ((width_dips - row_w) * 0.5).max(0.0);
                         draw_clock_glyph(
-                            rect(start + 6.0, cy - 7.5, start + 21.0, cy + 7.5),
+                            mrect(start + 6.0, cy - 7.5, start + 21.0, cy + 7.5),
                             13.5,
                             pal.text_secondary,
                             0.78,
@@ -2483,12 +2978,12 @@ impl DcompEngine {
                         };
                         let right = width_dips - ISLAND_CLOCK_RIGHT_PAD;
                         let time_r = (time_l + time_w + 2.0).min(right);
-                        draw_centered_text(time, time_fmt, rect(time_l, 0.0, time_r, height_dips), &p_brush);
+                        draw_centered_text(time, time_fmt, mrect(time_l, 0.0, time_r, height_dips), &p_brush);
                         if !date_label.is_empty() && date_left < right {
                             draw_centered_text(
                                 &date_label,
                                 &fmt_date,
-                                rect(date_left, 0.0, (date_left + date_w + 2.0).min(right), height_dips),
+                                mrect(date_left, 0.0, (date_left + date_w + 2.0).min(right), height_dips),
                                 &s_brush,
                             );
                         }
@@ -2524,12 +3019,13 @@ impl DcompEngine {
                         let inset = clock_inset(width_dips, 20.0 + text_width);
                         let (l, r, t_fmt, s_fmt) = if show_icon {
                             draw_clock_glyph(
-                                rect(inset, cy - 8.0, inset + 15.0, cy + 8.0),
+                                mrect(inset, cy - 8.0, inset + 15.0, cy + 8.0),
                                 14.0,
                                 clock_icon_col,
                                 0.88,
                             )?;
-                            (inset + 20.0, width_dips - inset + 2.0, &fmt_14_b_l, &fmt_10_l)
+                            let (ml, mr) = mspan(inset + 20.0, width_dips - inset + 2.0);
+                            (ml, mr, &fmt_14_b_l, &fmt_10_l)
                         } else {
                             (6.0, width_dips - 6.0, &fmt_14_b_c, &fmt_10_c)
                         };
@@ -2553,7 +3049,7 @@ impl DcompEngine {
                         let right = available - inset + 2.0;
                         let (first_right, div_x, second_left) = (first_right + shift, div_x + shift, second_left + shift);
                         draw_clock_glyph(
-                            rect(inset, cy - 8.0, inset + 15.0, cy + 8.0),
+                            mrect(inset, cy - 8.0, inset + 15.0, cy + 8.0),
                             14.0,
                             clock_icon_col,
                             0.90,
@@ -2563,20 +3059,20 @@ impl DcompEngine {
                         } else {
                             (28.0 + shift, first_right, second_left, right)
                         };
-                        draw_centered_text(time, &fmt_14_b_l, rect(time_l, 0.0, time_r, height_dips), &p_brush);
+                        draw_centered_text(time, &fmt_14_b_l, mrect(time_l, 0.0, time_r, height_dips), &p_brush);
                         draw_vdiv(div_x, 18.0);
                         let mid = height_dips * 0.51;
                         if show_wd {
                             draw_text(
                                 date,
                                 &fmt_12_b_l,
-                                rect(date_l, (mid - 14.5).max(2.0), date_r, mid + 1.0),
+                                mrect(date_l, (mid - 14.5).max(2.0), date_r, mid + 1.0),
                                 &p_brush,
                             );
                             draw_text(
                                 weekday,
                                 &fmt_10_l,
-                                rect(
+                                mrect(
                                     date_l,
                                     mid - 0.5,
                                     date_r,
@@ -2588,10 +3084,11 @@ impl DcompEngine {
                             draw_centered_text(
                                 date,
                                 &fmt_12_b_l,
-                                rect(date_l, 0.0, date_r, height_dips),
+                                mrect(date_l, 0.0, date_r, height_dips),
                                 &p_brush,
                             );
                         }
+                    }
                     }
                     }
                 }
@@ -2604,6 +3101,7 @@ impl DcompEngine {
                     place,
                     condition,
                     today_range,
+                    style,
                     ..
                 } => {
                     if !*available {
@@ -2632,12 +3130,44 @@ impl DcompEngine {
                         .unwrap_or('\u{E753}');
                         let mut glyph_buf = [0; 4];
                         let glyph: &str = glyph.encode_utf8(&mut glyph_buf);
-                        if !*icon_only && chrome == ChipChrome::Bare && width_dips >= 180.0 {
+                        if let Some(style_data) = style.as_deref()
+                            && !style_data.appearance.is_original()
+                        {
+                            super::weather::paint_weather_styled_chip(
+                                dc,
+                                style_data,
+                                *kind,
+                                glyph,
+                                temp,
+                                place,
+                                condition,
+                                width_dips,
+                                height_dips,
+                                dark_sky,
+                                tone,
+                                &p_brush,
+                                &s_brush,
+                                &tr_brush,
+                                &fmt_15_b_l,
+                                &fmt_13_b_l,
+                                &fmt_11_b_l,
+                                &fmt_11_l,
+                                &fmt_10_b_l,
+                                &fmt_10_l,
+                                &fmt_10_b_c,
+                                &fmt_10_c,
+                                &fmt_9_l,
+                                &draw_glyph,
+                                &draw_vdiv,
+                                &measure_text_w,
+                                &draw_text,
+                            )?;
+                        } else if !*icon_only && chrome == ChipChrome::Bare && width_dips >= 180.0 {
                             // Minimized Dynamic Island single-row layout: colored icon + bold temp
                             // + single-line city/condition on the left, Hi/Lo range right-aligned.
                             draw_glyph(
                                 glyph,
-                                rect(6.0, cy - 9.0, 24.0, cy + 9.0),
+                                mrect(6.0, cy - 9.0, 24.0, cy + 9.0),
                                 16.0,
                                 *icon_color,
                                 0.98,
@@ -2647,7 +3177,7 @@ impl DcompEngine {
                             draw_text(
                                 temp,
                                 &fmt_15_b_l,
-                                rect(temp_l, 0.0, temp_l + temp_w + 2.0, height_dips),
+                                mrect(temp_l, 0.0, temp_l + temp_w + 2.0, height_dips),
                                 &p_brush,
                             );
                             let range_str = today_range.as_deref().map(|range| {
@@ -2680,14 +3210,14 @@ impl DcompEngine {
                             draw_text(
                                 &summary,
                                 &fmt_11_l,
-                                rect(info_l, 0.0, info_r, height_dips),
+                                mrect(info_l, 0.0, info_r, height_dips),
                                 &s_brush,
                             );
                             if let Some(ref rtxt) = range_str {
                                 draw_text(
                                     rtxt,
                                     &fmt_11_b_r,
-                                    rect(
+                                    mrect(
                                         (width_dips - range_w - 8.0).max(info_r + 4.0),
                                         0.0,
                                         width_dips - 6.0,
@@ -2716,7 +3246,7 @@ impl DcompEngine {
                             8.0
                         };
                         let well_t = cy - well_sz * 0.5;
-                        let well_rect = rect(well_l, well_t, well_l + well_sz, well_t + well_sz);
+                        let well_rect = mrect(well_l, well_t, well_l + well_sz, well_t + well_sz);
                         let well_b = dc.CreateSolidColorBrush(
                             &color_rgba(
                                 weather_col.0,
@@ -2740,7 +3270,7 @@ impl DcompEngine {
                         draw_text(
                             temp,
                             temp_fmt,
-                            rect(temp_l, 0.0, temp_r, height_dips),
+                            mrect(temp_l, 0.0, temp_r, height_dips),
                             &p_brush,
                         );
                         let px = temp_l + temp_w + 5.0;
@@ -2763,13 +3293,13 @@ impl DcompEngine {
                             draw_text(
                                 place,
                                 &fmt_11_b_l,
-                                rect(px, (mid - 13.5).max(2.0), pr, mid + 1.0),
+                                mrect(px, (mid - 13.5).max(2.0), pr, mid + 1.0),
                                 &p_brush,
                             );
                             draw_text(
                                 condition,
                                 &fmt_10_l,
-                                rect(px, mid - 0.5, pr, (mid + 13.0).min(height_dips - 2.0)),
+                                mrect(px, mid - 0.5, pr, (mid + 13.0).min(height_dips - 2.0)),
                                 &s_brush,
                             );
                         }
@@ -2781,7 +3311,7 @@ impl DcompEngine {
                                 draw_text(
                                     &format!("↑{hi}"),
                                     &fmt_10_b_l,
-                                    rect(sep_x + 6.0, (mid - 13.0).max(2.0), width_dips - 6.0, mid + 0.5),
+                                    mrect(sep_x + 6.0, (mid - 13.0).max(2.0), width_dips - 6.0, mid + 0.5),
                                     &p_brush,
                                 );
                                 draw_text(
@@ -2950,9 +3480,43 @@ impl DcompEngine {
                     };
                     self.draw_system_pill(dc, &pill, width_dips, height_dips, is_dark)?;
                 }
-                WidgetChipSpec::SystemStats { columns } => {
+                WidgetChipSpec::SystemStats {
+                    columns,
+                    appearance,
+                    alert_colors,
+                    temp_text,
+                    temp_alert,
+                    histories,
+                } => {
                     draw_card(border_rgb)?;
-                    if columns.is_empty() {
+                    if !appearance.is_original() {
+                        super::resources::paint_system_stats_style(
+                            self,
+                            dc,
+                            *appearance,
+                            columns,
+                            *alert_colors,
+                            temp_text.as_deref(),
+                            *temp_alert,
+                            histories,
+                            width_dips,
+                            height_dips,
+                            card_style.radius(height_dips),
+                            is_dark,
+                            tone,
+                            &pal,
+                            &p_brush,
+                            &s_brush,
+                            &tr_brush,
+                            &fmt_11_b_l,
+                            &fmt_11_b_c,
+                            &fmt_10_b_l,
+                            &fmt_10_l,
+                            &draw_glyph,
+                            &measure_text_w,
+                            &draw_text,
+                        )?;
+                    } else if columns.is_empty() {
                         draw_text("—", &fmt_11_b_c, rect(8.0, 0.0, width_dips - 8.0, height_dips), &s_brush);
                     } else {
                         let shown = columns.len().min(4);
@@ -2975,7 +3539,7 @@ impl DcompEngine {
                                 draw_vdiv(cx_l - (layout.gap + 1.0) * 0.5, row.divider_h);
                             }
                             draw_text(
-                                &col.label,
+                                col.label,
                                 &label_fmt,
                                 rect(
                                     cx_l,
@@ -3018,145 +3582,212 @@ impl DcompEngine {
                     down_history,
                     up_history,
                     compact,
+                    appearance,
+                    show_icon,
+                    down_ratio,
+                    up_ratio,
+                    down_dominant,
                 } => {
                     draw_card(border_rgb)?;
-                    // Vibrant emerald green for Download (bottom lane) and pink for Upload (top lane).
-                    let down_col: (u8, u8, u8) = (0x22, 0xc5, 0x5e);
-                    let up_col: (u8, u8, u8) = (0xec, 0x48, 0x99);
-                    let rx = if !*compact {
-                        let sx = 8.0_f32;
-                        let sw = (width_dips * 0.30).clamp(32.0, 44.0);
-                        let lane_gap = 2.5_f32;
-                        let top_pad = 5.0_f32;
-                        let lh = ((height_dips - top_pad * 2.0 - lane_gap) * 0.5).max(8.0);
-                        let draw_lane = |samples: &[f32],
-                                         ly: f32,
-                                         col: (u8, u8, u8)|
-                         -> Result<()> {
-                            let lane_rr = rrect(sx, ly, sx + sw, ly + lh, 3.0);
-                            let lane_bg = dc.CreateSolidColorBrush(
-                                &if is_dark {
-                                    color_rgba(0xff, 0xff, 0xff, 0.045)
-                                } else {
-                                    color_rgba(0x00, 0x00, 0x00, 0.04)
-                                },
-                                None,
-                            )?;
-                            dc.FillRoundedRectangle(&lane_rr, &lane_bg);
-
-                            if samples.is_empty() {
-                                return Ok(());
-                            }
-
-                            let pts: Vec<Vector2> = if samples.len() >= 2 {
-                                let n = samples.len();
-                                samples
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, &v)| Vector2 {
-                                        X: sx + 1.5 + (i as f32 / (n - 1) as f32) * (sw - 3.0),
-                                        Y: (ly + lh - 1.5) - v.clamp(0.0, 1.0) * (lh - 3.5),
-                                    })
-                                    .collect()
-                            } else {
-                                let y = (ly + lh - 1.5) - samples[0].clamp(0.0, 1.0) * (lh - 3.5);
-                                vec![Vector2 { X: sx + 1.5, Y: y }, Vector2 { X: sx + sw - 1.5, Y: y }]
-                            };
-                            let build_path = |closed: bool| -> Result<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
-                                let path = self.d2d_factory.CreatePathGeometry()?;
-                                let sink = path.Open()?;
-                                sink.BeginFigure(
-                                    pts[0],
-                                    if closed {
-                                        windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED
+                    if appearance.resolved().is_original() {
+                        // Pre-redesign default: emerald green Download (bottom lane) and pink Upload (top lane)
+                        // with sparkline lanes when non-compact.
+                        let down_col: (u8, u8, u8) = (0x22, 0xc5, 0x5e);
+                        let up_col: (u8, u8, u8) = (0xec, 0x48, 0x99);
+                        let rx = if !*compact {
+                            let sx = 8.0_f32;
+                            let sw = (width_dips * 0.30).clamp(32.0, 44.0);
+                            let lane_gap = 2.5_f32;
+                            let top_pad = 5.0_f32;
+                            let lh = ((height_dips - top_pad * 2.0 - lane_gap) * 0.5).max(8.0);
+                            let draw_lane = |samples: &[f32],
+                                             ly: f32,
+                                             col: (u8, u8, u8)|
+                             -> Result<()> {
+                                let lane_rr = rrect(sx, ly, sx + sw, ly + lh, 3.0);
+                                let lane_bg = dc.CreateSolidColorBrush(
+                                    &if is_dark {
+                                        color_rgba(0xff, 0xff, 0xff, 0.045)
                                     } else {
-                                        D2D1_FIGURE_BEGIN_HOLLOW
+                                        color_rgba(0x00, 0x00, 0x00, 0.04)
                                     },
-                                );
-                                for pair in pts.windows(2) {
-                                    let (p0, p1) = (pair[0], pair[1]);
-                                    let mx = (p0.X + p1.X) * 0.5;
-                                    sink.AddBezier(&windows::Win32::Graphics::Direct2D::Common::D2D1_BEZIER_SEGMENT {
-                                        point1: Vector2 { X: mx, Y: p0.Y },
-                                        point2: Vector2 { X: mx, Y: p1.Y },
-                                        point3: p1,
-                                    });
+                                    None,
+                                )?;
+                                dc.FillRoundedRectangle(&lane_rr, &lane_bg);
+
+                                if samples.is_empty() {
+                                    return Ok(());
                                 }
-                                if closed {
-                                    let tip = *pts.last().unwrap_or(&pts[0]);
-                                    sink.AddLine(Vector2 { X: tip.X, Y: ly + lh - 1.5 });
-                                    sink.AddLine(Vector2 { X: pts[0].X, Y: ly + lh - 1.5 });
-                                    sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED);
+
+                                let pts: Vec<Vector2> = if samples.len() >= 2 {
+                                    let n = samples.len();
+                                    samples
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, &v)| Vector2 {
+                                            X: sx + 1.5 + (i as f32 / (n - 1) as f32) * (sw - 3.0),
+                                            Y: (ly + lh - 1.5) - v.clamp(0.0, 1.0) * (lh - 3.5),
+                                        })
+                                        .collect()
                                 } else {
-                                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                                    let y = (ly + lh - 1.5) - samples[0].clamp(0.0, 1.0) * (lh - 3.5);
+                                    vec![
+                                        Vector2 { X: sx + 1.5, Y: y },
+                                        Vector2 { X: sx + sw - 1.5, Y: y },
+                                    ]
+                                };
+                                let build_path = |closed: bool| -> Result<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
+                                    let path = self.d2d_factory.CreatePathGeometry()?;
+                                    let sink = path.Open()?;
+                                    sink.BeginFigure(
+                                        pts[0],
+                                        if closed {
+                                            windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED
+                                        } else {
+                                            D2D1_FIGURE_BEGIN_HOLLOW
+                                        },
+                                    );
+                                    for pair in pts.windows(2) {
+                                        let (p0, p1) = (pair[0], pair[1]);
+                                        let mx = (p0.X + p1.X) * 0.5;
+                                        sink.AddBezier(&windows::Win32::Graphics::Direct2D::Common::D2D1_BEZIER_SEGMENT {
+                                            point1: Vector2 { X: mx, Y: p0.Y },
+                                            point2: Vector2 { X: mx, Y: p1.Y },
+                                            point3: p1,
+                                        });
+                                    }
+                                    if closed {
+                                        let tip = *pts.last().unwrap_or(&pts[0]);
+                                        sink.AddLine(Vector2 { X: tip.X, Y: ly + lh - 1.5 });
+                                        sink.AddLine(Vector2 { X: pts[0].X, Y: ly + lh - 1.5 });
+                                        sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED);
+                                    } else {
+                                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                                    }
+                                    sink.Close()?;
+                                    Ok(path.into())
+                                };
+
+                                let area = build_path(true)?;
+                                let area_b = linear_grad_brush(
+                                    dc,
+                                    (sx, ly),
+                                    (sx, ly + lh),
+                                    &[
+                                        (0.0, color_rgba(col.0, col.1, col.2, 0.34)),
+                                        (1.0, color_rgba(col.0, col.1, col.2, 0.03)),
+                                    ],
+                                )?;
+                                dc.FillGeometry(&area, &area_b, None);
+
+                                let line = build_path(false)?;
+                                let line_b = dc.CreateSolidColorBrush(
+                                    &color_rgba(col.0, col.1, col.2, 0.98),
+                                    None,
+                                )?;
+                                dc.DrawGeometry(&line, &line_b, 1.35, Some(&stroke));
+                                if let Some(&tip) = pts.last() {
+                                    dc.FillEllipse(
+                                        &D2D1_ELLIPSE {
+                                            point: tip,
+                                            radiusX: 1.4,
+                                            radiusY: 1.4,
+                                        },
+                                        &line_b,
+                                    );
                                 }
-                                sink.Close()?;
-                                Ok(path.into())
+                                Ok(())
                             };
 
-                            let area = build_path(true)?;
-                            let area_b = linear_grad_brush(
-                                dc,
-                                (sx, ly),
-                                (sx, ly + lh),
-                                &[
-                                    (0.0, color_rgba(col.0, col.1, col.2, 0.34)),
-                                    (1.0, color_rgba(col.0, col.1, col.2, 0.03)),
-                                ],
-                            )?;
-                            dc.FillGeometry(&area, &area_b, None);
-
-                            let line = build_path(false)?;
-                            let line_b = dc.CreateSolidColorBrush(
-                                &color_rgba(col.0, col.1, col.2, 0.98),
-                                None,
-                            )?;
-                            dc.DrawGeometry(&line, &line_b, 1.35, Some(&stroke));
-                            if let Some(&tip) = pts.last() {
-                                dc.FillEllipse(
-                                    &D2D1_ELLIPSE {
-                                        point: tip,
-                                        radiusX: 1.4,
-                                        radiusY: 1.4,
-                                    },
-                                    &line_b,
-                                );
-                            }
-                            Ok(())
+                            draw_lane(up_history, top_pad, up_col)?;
+                            draw_lane(down_history, top_pad + lh + lane_gap, down_col)?;
+                            draw_vdiv(sx + sw + 5.5, (height_dips - 12.0).max(16.0));
+                            sx + sw + 11.5
+                        } else {
+                            8.0
                         };
 
-                        draw_lane(up_history, top_pad, up_col)?;
-                        draw_lane(down_history, top_pad + lh + lane_gap, down_col)?;
-                        draw_vdiv(sx + sw + 5.5, (height_dips - 12.0).max(16.0));
-                        sx + sw + 11.5
+                        let mid = height_dips * 0.5;
+                        let num_x = rx + 12.5;
+                        let (unit_x, num_fmt) = if *compact {
+                            let unit_w = measure_text_w("Mbit/s", &fmt_10_l)
+                                .max(design::fonts::scaled_size(30.0));
+                            let num_w = compact_netspeed_number_width(width_dips, unit_w);
+                            (num_x + num_w + 2.0, &fmt_11_b_r)
+                        } else {
+                            let unit_w = [down.as_str(), up.as_str()]
+                                .iter()
+                                .map(|t| {
+                                    t.rsplit_once(' ')
+                                        .map_or(0.0, |(_, unit)| measure_text_w(unit, &fmt_10_l))
+                                })
+                                .fold(0.0_f32, f32::max);
+                            ((width_dips - 7.0 - unit_w).max(rx + 36.0), &fmt_11_b_l)
+                        };
+                        for (glyph, col, text, y_top, y_bot, num_top, num_bot) in [
+                            (
+                                "\u{E74A}",
+                                up_col,
+                                up.as_str(),
+                                (mid - 14.0).max(2.0),
+                                mid,
+                                (mid - 15.0).max(2.0),
+                                mid + 1.0,
+                            ),
+                            (
+                                "\u{E74B}",
+                                down_col,
+                                down.as_str(),
+                                mid,
+                                (mid + 14.0).min(height_dips - 2.0),
+                                mid - 1.0,
+                                (mid + 15.0).min(height_dips - 2.0),
+                            ),
+                        ] {
+                            let (num, unit) = text.rsplit_once(' ').unwrap_or((text, ""));
+                            draw_glyph(glyph, rect(rx, y_top, rx + 11.0, y_bot), 9.5, col, 0.98)?;
+                            draw_text(
+                                num,
+                                num_fmt,
+                                rect(num_x, num_top, unit_x - 2.0, num_bot),
+                                &p_brush,
+                            );
+                            draw_text(
+                                unit,
+                                &fmt_10_l,
+                                rect(unit_x, y_top, width_dips - 5.0, num_bot.min(y_bot + 1.0)),
+                                &s_brush,
+                            );
+                        }
                     } else {
-                        8.0
-                    };
-
-                    let mid = height_dips * 0.5;
-                    let num_x = rx + 12.5;
-                    let (unit_x, num_fmt) = if *compact {
-                        // Reserve space for the longest supported unit even when both
-                        // current readings use shorter units, so unit positions never jump.
-                        let unit_w = measure_text_w("Mbit/s", &fmt_10_l)
-                            .max(design::fonts::scaled_size(30.0));
-                        let num_w = compact_netspeed_number_width(width_dips, unit_w);
-                        (num_x + num_w + 2.0, &fmt_11_b_r)
-                    } else {
-                        let unit_w = [down.as_str(), up.as_str()]
-                            .iter()
-                            .map(|t| t.rsplit_once(' ').map_or(0.0, |(_, unit)| measure_text_w(unit, &fmt_10_l)))
-                            .fold(0.0_f32, f32::max);
-                        ((width_dips - 7.0 - unit_w).max(rx + 36.0), &fmt_11_b_l)
-                    };
-                    for (glyph, col, text, y_top, y_bot, num_top, num_bot) in [
-                        ("\u{E74A}", up_col, up.as_str(), (mid - 14.0).max(2.0), mid, (mid - 15.0).max(2.0), mid + 1.0),
-                        ("\u{E74B}", down_col, down.as_str(), mid, (mid + 14.0).min(height_dips - 2.0), mid - 1.0, (mid + 15.0).min(height_dips - 2.0)),
-                    ] {
-                        let (num, unit) = text.rsplit_once(' ').unwrap_or((text, ""));
-                        draw_glyph(glyph, rect(rx, y_top, rx + 11.0, y_bot), 9.5, col, 0.98)?;
-                        draw_text(num, num_fmt, rect(num_x, num_top, unit_x - 2.0, num_bot), &p_brush);
-                        draw_text(unit, &fmt_10_l, rect(unit_x, y_top, width_dips - 5.0, num_bot.min(y_bot + 1.0)), &s_brush);
+                        super::net_speed::paint_net_speed_chip(
+                            dc,
+                            *appearance,
+                            down,
+                            up,
+                            *down_ratio,
+                            *up_ratio,
+                            *down_dominant,
+                            *show_icon,
+                            *compact,
+                            width_dips,
+                            height_dips,
+                            is_dark,
+                            tone,
+                            &pal,
+                            &p_brush,
+                            &s_brush,
+                            &tr_brush,
+                            &fmt_11_b_l,
+                            &fmt_11_b_r,
+                            &fmt_10_b_l,
+                            &fmt_10_l,
+                            &fmt_9_l,
+                            &draw_glyph,
+                            &draw_vdiv,
+                            &measure_text_w,
+                            &draw_text,
+                        )?;
                     }
                 }
                 WidgetChipSpec::BatteryLiquid {
@@ -3169,9 +3800,24 @@ impl DcompEngine {
                     // meniscus wave + -22deg skewed left-to-right charging sheen!
                     if !*present {
                         draw_card(border_rgb)?;
+                        let dir = opentaskbar_ui::direction::direction();
                         let sx = ((width_dips - 36.0) * 0.5).max(8.0);
-                        draw_glyph("\u{E83E}", rect(sx, cy - 8.0, sx + 15.0, cy + 8.0), 14.0, pal.text_secondary, 0.90)?;
-                        draw_text("AC", &fmt_12_b_l, rect(sx + 18.0, 0.0, width_dips - 6.0, height_dips), &s_brush);
+                        let (gl, gr) = opentaskbar_ui::direction::mirror_span(
+                            dir,
+                            0.0,
+                            width_dips,
+                            sx,
+                            sx + 15.0,
+                        );
+                        let (tl, tr) = opentaskbar_ui::direction::mirror_span(
+                            dir,
+                            0.0,
+                            width_dips,
+                            sx + 18.0,
+                            width_dips - 6.0,
+                        );
+                        draw_glyph("\u{E83E}", rect(gl, cy - 8.0, gr, cy + 8.0), 14.0, pal.text_secondary, 0.90)?;
+                        draw_text(loc::t(loc::Key::BatteryAc), &fmt_12_b_l, rect(tl, 0.0, tr, height_dips), &s_brush);
                     } else {
                         let effective_border = if border_rgb.is_none() && *percent <= 25 {
                             Some(pal.danger)
@@ -3437,84 +4083,75 @@ impl DcompEngine {
                         }
                     }
                 }
-                WidgetChipSpec::Bluetooth { devices } => {
+                WidgetChipSpec::Bluetooth {
+                    appearance,
+                    tier,
+                    devices,
+                } => {
                     draw_card(border_rgb)?;
-                    if devices.is_empty() {
-                        let sx = ((width_dips - 30.0) * 0.5).max(8.0);
-                        draw_glyph("\u{E702}", rect(sx, cy - 7.5, sx + 14.0, cy + 7.5), 13.5, pal.text_secondary, 0.72)?;
-                        draw_text("—", &fmt_11_b_l, rect(sx + 16.0, 0.0, width_dips - 6.0, height_dips), &s_brush);
-                    } else {
-                        let count = devices.len();
-                        let em = if is_dark { (0x34, 0xd3, 0x99) } else { (0x05, 0x96, 0x69) };
-                        let bar_y = (height_dips - 6.0).max(height_dips * 0.78);
-                        for (i, (kind, pct, low, charging, stale)) in
-                            devices.iter().take(crate::widgets::BLUETOOTH_MAX_TILES).enumerate()
-                        {
-                            let (tx, tile_w) = crate::widgets::bluetooth_tile_span(width_dips, count, i);
-                            if i > 0 {
-                                draw_vdiv(tx - 1.5, 18.0);
-                            }
-                            let bar_col = if *stale {
-                                pal.text_secondary
-                            } else if *low {
-                                pal.warning
-                            } else if *charging {
-                                em
-                            } else {
-                                pal.accent
-                            };
-                            draw_glyph(
-                                kind.fluent_glyph(),
-                                rect(tx + 2.0, cy - 9.0, tx + 17.0, cy + 6.0),
-                                13.5,
-                                if *low && !*stale { pal.warning } else { pal.text_secondary },
-                                if *stale { 0.62 } else { 0.94 },
-                            )?;
-                            let val_col = if *stale {
-                                pal.text_secondary
-                            } else if *low {
-                                pal.warning
-                            } else if *charging {
-                                em
-                            } else {
-                                pal.text_primary
-                            };
-                            let vb = dc.CreateSolidColorBrush(&color_rgba(val_col.0, val_col.1, val_col.2, if *stale { 0.72 } else { 0.98 }), None)?;
-                            let pct_str = crate::widgets::format_percent(*pct);
-                            let show_bolt = *charging && tile_w >= 62.0;
-                            let pct_l = tx + 18.0;
-                            let pct_r = if show_bolt { tx + tile_w - 13.0 } else { tx + tile_w - 2.0 };
-                            let avail_w = (pct_r - pct_l).max(1.0);
-                            let pct_fmt = if measure_text_w(&pct_str, &fmt_11_b_l) <= avail_w {
-                                &fmt_11_b_l
-                            } else if measure_text_w(&pct_str, &fmt_10_b_l) <= avail_w {
-                                &fmt_10_b_l
-                            } else {
-                                &fmt_9_l
-                            };
-                            draw_text(&pct_str, pct_fmt, rect(pct_l, 0.0, pct_r, bar_y), &vb);
-                            if show_bolt {
-                                draw_glyph("\u{E945}", rect(tx + tile_w - 12.0, cy - 7.5, tx + tile_w - 1.0, cy + 4.5), 9.5, em, 0.96)?;
-                            }
-                            draw_bar(
-                                dc,
-                                tx + 4.0,
-                                bar_y,
-                                (tile_w - 8.0).max(8.0),
-                                2.0,
-                                1.0,
-                                *pct as f32 / 100.0,
-                                1.5,
-                                &tr_brush,
-                                bar_col,
-                                if *stale { 0.45 } else { 0.95 },
-                            )?;
-                        }
-                    }
+                    let motion = match data {
+                        ChipPaintData::WirelessMotion(m) => Some(m),
+                        _ => None,
+                    };
+                    super::wireless_battery::paint_wireless_battery_chip(
+                        self,
+                        dc,
+                        *appearance,
+                        *tier,
+                        devices,
+                        width_dips,
+                        height_dips,
+                        is_dark,
+                        &pal,
+                        motion,
+                        &tr_brush,
+                        &s_brush,
+                        &fmt_11_b_l,
+                        &fmt_10_b_l,
+                        &fmt_10_b_c,
+                        &fmt_10_l,
+                        &fmt_9_l,
+                        &draw_glyph,
+                        &draw_vdiv,
+                        &measure_text_w,
+                        &draw_text,
+                    )?;
                 }
-                WidgetChipSpec::Storage { drives } => {
+                WidgetChipSpec::Storage {
+                    drives,
+                    appearance,
+                    entries,
+                    all_entries,
+                    alert_colors,
+                    show_all_drives,
+                } => {
                     draw_card(border_rgb)?;
-                    if drives.is_empty() {
+                    if !appearance.is_original() {
+                        super::resources::paint_storage_style(
+                            self,
+                            dc,
+                            *appearance,
+                            entries,
+                            all_entries,
+                            *alert_colors,
+                            *show_all_drives,
+                            width_dips,
+                            height_dips,
+                            card_style.radius(height_dips),
+                            is_dark,
+                            tone,
+                            &pal,
+                            &p_brush,
+                            &s_brush,
+                            &tr_brush,
+                            &fmt_11_b_l,
+                            &fmt_11_b_c,
+                            &fmt_10_l,
+                            &draw_glyph,
+                            &measure_text_w,
+                            &draw_text,
+                        )?;
+                    } else if drives.is_empty() {
                         draw_text("—", &fmt_11_b_c, rect(10.0, 0.0, width_dips - 10.0, height_dips), &s_brush);
                     } else {
                         let count = drives.len().min(3);
@@ -3537,17 +4174,22 @@ impl DcompEngine {
                                 || "—".to_owned(),
                                 |r| crate::widgets::format_percent((r * 100.0).round() as u32),
                             );
-                            let letter_w = (measure_text_w(letter, &fmt_11_b_l) + 2.0).min(seg_w);
-                            let percent_w = measure_text_w(&percent_label, &fmt_11_b_r) + 2.0;
-                            let percent_l = (sx + seg_w - percent_w)
-                                .max(sx + letter_w + 2.0)
-                                .min(sx + seg_w);
-                            draw_text(letter, &fmt_11_b_l, rect(sx, 3.0, sx + letter_w, 16.0), &p_brush);
-                            draw_text(&percent_label, &fmt_11_b_r, rect(percent_l, 3.0, sx + seg_w, 16.0), &s_brush);
-                            draw_text(pair, &fmt_10_l, rect(sx, 15.0, sx + seg_w, bar_y - 1.0), &s_brush);
-                            if let Some(ratio) = used_ratio {
-                                draw_bar(dc, sx, bar_y, seg_w, 2.0, 1.0, ratio, 1.5, &tr_brush, bar_col, 0.95)?;
-                            }
+                    let letter_w = (measure_text_w(letter, &fmt_11_b_l) + 2.0).min(seg_w);
+                    let percent_w = measure_text_w(&percent_label, &fmt_11_b_r) + 2.0;
+                    let percent_l = (sx + seg_w - percent_w)
+                        .max(sx + letter_w + 2.0)
+                        .min(sx + seg_w);
+                    let ms = |l: f32, r: f32| {
+                        opentaskbar_ui::direction::mirror_span(dir, sx, sx + seg_w, l, r)
+                    };
+                    let (ll, lr) = ms(sx, sx + letter_w);
+                    let (pl, pr) = ms(percent_l, sx + seg_w);
+                    draw_text(letter, &fmt_11_b_l, rect(ll, 3.0, lr, 16.0), &p_brush);
+                    draw_text(&percent_label, &fmt_11_b_r, rect(pl, 3.0, pr, 16.0), &s_brush);
+                    draw_text(pair, &fmt_10_l, rect(sx, 15.0, sx + seg_w, bar_y - 1.0), &s_brush);
+                    if let Some(ratio) = used_ratio {
+                        draw_bar(dc, sx, bar_y, seg_w, 2.0, 1.0, ratio, 1.5, &tr_brush, bar_col, 0.95)?;
+                    }
                         }
                     }
                 }
@@ -3558,13 +4200,12 @@ impl DcompEngine {
                     duration_text,
                     progress,
                 } => {
-                    let hint = match data {
-                        ChipPaintData::Media(hint) => hint.clone(),
-                        _ => crate::widgets::chip_media_hint(),
-                    };
+                    let hint = media_hint
+                        .clone()
+                        .unwrap_or_else(crate::widgets::chip_media_hint);
                     let is_bare = chrome == ChipChrome::Bare;
                     if !is_bare {
-                        if hint.adaptive_backdrop_active && hint.has_media {
+                        if hint.adaptive_backdrop_active && hint.has_media && !forced_colors {
                             // Adaptive ambient gradient sits in a dedicated DirectComposition visual
                             // behind this foreground surface. Paint a translucent contrast scrim
                             // clipped to the exact card radius so text/icons remain crisp at 100%
@@ -3596,22 +4237,56 @@ impl DcompEngine {
                             draw_card(border_rgb)?;
                         }
                     }
+                    if !is_bare
+                        && hint.style != opentaskbar_core::settings::MediaChipStyle::Original
+                    {
+                        self.paint_media_custom_style(
+                            dc,
+                            &super::media_styles::MediaStylePaintParams {
+                                title,
+                                artist,
+                                position_text,
+                                duration_text,
+                                progress: *progress,
+                                hint: &hint,
+                                width_dips,
+                                height_dips,
+                                card_radius: card_style.radius(height_dips),
+                                is_dark,
+                                active_sub,
+                                pal: &pal,
+                                tone,
+                                fmt_11_b_l: &fmt_11_b_l,
+                                fmt_10_l: &fmt_10_l,
+                                fmt_9_l: &fmt_9_l,
+                                tnum_typo: &tnum_typo,
+                                p_brush: &p_brush,
+                                s_brush: &s_brush,
+                            },
+                        )?;
+                        return Ok(());
+                    }
                     let has_timeline_row = !is_bare
                         && hint.has_media
                         && (hint.timeline_status.is_ready() || hint.timeline_status.is_live());
                     let bottom_reserve = if has_timeline_row { 14.0_f32 } else { 0.0_f32 };
                     let top_band_h = (height_dips - bottom_reserve).max(16.0);
-                    let art_sz = if is_bare {
-                        26.0_f32.min(top_band_h - 4.0).max(18.0)
-                    } else {
-                        28.0_f32.min(top_band_h - 6.0).max(14.0)
-                    };
+                    // One geometry source for the album art and transport
+                    // buttons, shared with their hit-testing.
+                    let controls =
+                        crate::widgets::media_chip_controls(width_dips, top_band_h, is_bare);
+                    let art_sz = controls.art.1 - controls.art.0;
                     let art_y = if has_timeline_row {
                         ((top_band_h - art_sz) * 0.5).max(3.0)
                     } else {
                         cy - art_sz * 0.5
                     };
-                    let art_rect = rect(7.0, art_y, 7.0 + art_sz, art_y + art_sz);
+                    let art_rect = rect(
+                        controls.art.0,
+                        art_y,
+                        controls.art.1,
+                        art_y + art_sz,
+                    );
                     let art_rr = D2D1_ROUNDED_RECT { rect: art_rect, radiusX: 7.0, radiusY: 7.0 };
                     let decoded_cover = hint.cover_pixels.clone().or_else(|| {
                         hint.cover_path.as_ref().and_then(|path| {
@@ -3620,22 +4295,12 @@ impl DcompEngine {
                     });
                     let mut drew_cover = false;
                     if let Some(decoded) = decoded_cover {
-                        let (bw, bh, pixels) = &*decoded;
-                        let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
-                            pixelFormat: D2D1_PIXEL_FORMAT {
-                                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                            },
-                            dpiX: 96.0,
-                            dpiY: 96.0,
-                        };
-                        if let Some(pitch) = bgra_upload_pitch(*bw, *bh, pixels.len())
-                            && let Ok(bitmap) = dc.CreateBitmap(
-                                D2D_SIZE_U { width: *bw, height: *bh },
-                                Some(pixels.as_ptr().cast()),
-                                pitch,
-                                &raw const props,
-                            )
+                        // Same cover repainted (media tick / wave): reuse the
+                        // uploaded texture instead of re-uploading the pixels.
+                        if let Some(bitmap) = self
+                            .widget_icon_bitmaps
+                            .borrow_mut()
+                            .bitmap(dc, &decoded)
                         {
                             let mask: windows::Win32::Graphics::Direct2D::ID2D1Geometry = self
                                 .d2d_factory
@@ -3689,10 +4354,60 @@ impl DcompEngine {
                     }
 
 
-                    let info_l = 7.0 + art_sz + 8.0;
+                    let info_l = controls.art.1 + 8.0;
                     let bh = 26.0_f32.min(height_dips - 8.0).max(20.0);
                     let by = cy - bh * 0.5;
                     let accent_rgb = pal.widget_accent;
+                    // Media artwork, live dot, transport buttons, and seek timeline stay
+                    // physically LTR per Fluent/Material RTL rules. Override layout reading
+                    // direction and alignment so text never jumps to the opposite edge in RTL.
+                    let draw_media_text =
+                        |text: &str,
+                         fmt: &IDWriteTextFormat,
+                         r: D2D_RECT_F,
+                         brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+                         align_right: bool| {
+                            if text.is_empty() {
+                                return;
+                            }
+                            let wtxt: Vec<u16> = text.encode_utf16().collect();
+                            let max_w = (r.right - r.left).max(1.0);
+                            let max_h = (r.bottom - r.top).max(1.0);
+                            if let Ok(layout) = self
+                                .dwrite_factory
+                                .CreateTextLayout(&wtxt, fmt, max_w, max_h)
+                            {
+                                let _ = layout.SetReadingDirection(
+                                    windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
+                                );
+                                let _ = layout.SetTextAlignment(if align_right {
+                                    windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING
+                                } else {
+                                    windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING
+                                });
+                                let trimming = DWRITE_TRIMMING {
+                                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                                    delimiter: 0,
+                                    delimiterCount: 0,
+                                };
+                                if let Ok(sign) = self.dwrite_factory.CreateEllipsisTrimmingSign(fmt) {
+                                    let _ = layout.SetTrimming(&trimming, Some(&sign));
+                                }
+                                let _ = layout.SetTypography(
+                                    &tnum_typo,
+                                    windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE {
+                                        startPosition: 0,
+                                        length: wtxt.len() as u32,
+                                    },
+                                );
+                                dc.DrawTextLayout(
+                                    Vector2 { X: r.left, Y: r.top },
+                                    &layout,
+                                    brush,
+                                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                                );
+                            }
+                        };
                     if !hint.has_media {
                         let play_w = 26.0_f32;
                         let play_x = (width_dips - play_w - 7.0).max(info_l + 24.0);
@@ -3704,7 +4419,13 @@ impl DcompEngine {
                         } else {
                             &fmt_9_l
                         };
-                        draw_text(title, idle_fmt, rect(info_l, 0.0, play_x - 6.0, height_dips), &s_brush);
+                        draw_media_text(
+                            title,
+                            idle_fmt,
+                            rect(info_l, 0.0, play_x - 6.0, height_dips),
+                            &s_brush,
+                            false,
+                        );
                         let play_rect = rect(play_x, by, play_x + play_w, by + bh);
                         let play_rr = D2D1_ROUNDED_RECT { rect: play_rect, radiusX: 7.0, radiusY: 7.0 };
                         let play_hov = matches!(active_sub, Some(2 | 3));
@@ -3725,25 +4446,26 @@ impl DcompEngine {
                             0.90,
                         )?;
                     } else {
-                        let controls_l =
-                            (width_dips - if is_bare { 98.0 } else { 88.0 }).max(info_l + 24.0);
+                        let controls_l = controls.buttons[0].0;
                         let text_r = controls_l - 6.0;
                         let mid = top_band_h * 0.50;
                         let show_artist = top_band_h >= 28.0 && !artist.is_empty();
                         let title_bottom = if show_artist { mid + 2.0 } else { top_band_h };
                         let title_top = if show_artist { 3.0 } else { 0.0 };
-                        draw_text(
+                        draw_media_text(
                             title,
                             &fmt_11_b_l,
                             rect(info_l, title_top, text_r, title_bottom),
                             &p_brush,
+                            false,
                         );
                         if show_artist {
-                            draw_text(
+                            draw_media_text(
                                 artist,
                                 &fmt_10_l,
                                 rect(info_l, mid + 1.0, text_r, top_band_h),
                                 &s_brush,
+                                false,
                             );
                         }
                         if has_timeline_row && hint.timeline_status.is_ready() {
@@ -3755,20 +4477,23 @@ impl DcompEngine {
                                 raw_elapsed,
                                 raw_duration,
                             );
-                            draw_text(
+                            draw_media_text(
                                 position_text,
                                 &fmt_9_l,
                                 rect(row.elapsed_left, row.text_top, row.elapsed_right, row.text_bottom),
                                 &s_brush,
+                                false,
                             );
-                            draw_text(
+                            draw_media_text(
                                 duration_text,
                                 &fmt_9_l,
                                 rect(row.duration_left, row.text_top, row.duration_right, row.text_bottom),
                                 &s_brush,
+                                true,
                             );
                             if row.bar_width > 4.0 {
-                                draw_bar(
+                                // Media timeline stays left-to-right per Fluent/Material RTL rules.
+                                draw_bar_ltr(
                                     dc,
                                     row.bar_left,
                                     row.bar_top,
@@ -3798,26 +4523,23 @@ impl DcompEngine {
                                 },
                                 &live_b,
                             );
-                            draw_text(
+                            draw_media_text(
                                 position_text,
                                 &fmt_9_l,
                                 rect(17.0, time_top, width_dips - 8.0, time_bottom),
                                 &s_brush,
+                                false,
                             );
                         }
 
                         // 3 sub-buttons: 0=Prev, 1=Play/Pause (dynamic glyph), 2=Next
                         let play_glyph = if hint.playing { "\u{E769}" } else { "\u{E768}" };
                         if is_bare {
-                            let side_sz = 26.0_f32.min(top_band_h - 2.0).max(18.0);
-                            let play_sz = 28.0_f32.min(top_band_h - 1.0).max(20.0);
-                            let gap = 5.0_f32;
-                            let total_w = side_sz + gap + play_sz + gap + side_sz;
-                            let x0 = (width_dips - total_w - 4.0).max(info_l + 24.0);
+                            let [prev, play, next] = controls.buttons;
                             let btns = [
-                                (x0, side_sz, "\u{E892}", false),
-                                (x0 + side_sz + gap, play_sz, play_glyph, true),
-                                (x0 + side_sz + gap + play_sz + gap, side_sz, "\u{E893}", false),
+                                (prev.0, prev.1 - prev.0, "\u{E892}", false),
+                                (play.0, play.1 - play.0, play_glyph, true),
+                                (next.0, next.1 - next.0, "\u{E893}", false),
                             ];
                             for (i, (bx, sz, glyph, is_play)) in btns.into_iter().enumerate() {
                                 let by_btn = ((top_band_h - sz) * 0.5).max(1.0);
@@ -3865,10 +4587,11 @@ impl DcompEngine {
                                 }
                             }
                         } else {
+                            let [prev, play, next] = controls.buttons;
                             let btns: [(f32, f32, &str, bool); 3] = [
-                                (controls_l, 25.0, "\u{E892}", false),
-                                (controls_l + 27.0, 27.0, play_glyph, true),
-                                (controls_l + 56.0, 25.0, "\u{E893}", false),
+                                (prev.0, prev.1 - prev.0, "\u{E892}", false),
+                                (play.0, play.1 - play.0, play_glyph, true),
+                                (next.0, next.1 - next.0, "\u{E893}", false),
                             ];
                             for (i, (bx, bw, glyph, has_base_bg)) in btns.iter().enumerate() {
                                 let control_h = bh.min(top_band_h.max(16.0));
@@ -3899,6 +4622,34 @@ impl DcompEngine {
                             }
                         }
                     }
+                }
+                WidgetChipSpec::ScreenTime {
+                    style,
+                    total,
+                    secondary,
+                    goal_ratio_permille,
+                    paused,
+                    top_apps,
+                    ..
+                } => {
+                    draw_card(border_rgb)?;
+                    self.paint_screen_time_chip(
+                        dc,
+                        *style,
+                        total,
+                        secondary,
+                        *goal_ratio_permille,
+                        *paused,
+                        top_apps,
+                        width_dips,
+                        height_dips,
+                        is_dark,
+                        &pal,
+                        chrome,
+                        &p_brush,
+                        &s_brush,
+                        system_colors,
+                    )?;
                 }
                 WidgetChipSpec::Audio { volume, muted } => {
                     draw_card(border_rgb)?;
@@ -4044,11 +4795,7 @@ impl DcompEngine {
                         };
                         let rest_b = dc.CreateSolidColorBrush(&rest_bg, None)?;
                         let hover_b = dc.CreateSolidColorBrush(&hover_bg, None)?;
-                        let labels = [
-                            region_label.as_str(),
-                            window_label.as_str(),
-                            fullscreen_label.as_str(),
-                        ];
+                        let labels = [*region_label, *window_label, *fullscreen_label];
                         for (i, label) in labels.iter().enumerate() {
                             let x0 = tools_l + i as f32 * (btn_w + gap);
                             let x1 = x0 + btn_w;
@@ -5142,6 +5889,7 @@ impl DcompEngine {
                     )?;
                 }
                 WidgetChipSpec::AiDual { .. }
+                | WidgetChipSpec::AiStyled { .. }
                 | WidgetChipSpec::AiOpenCode { .. }
                 | WidgetChipSpec::AiCopilot { .. }
                 | WidgetChipSpec::AiBalance { .. } => {
@@ -5641,8 +6389,8 @@ fn draw_live_backdrop(
     (border, thickness): (Option<Rgb>, f32),
 ) -> Result<()> {
     let bounds = rrect(0.0, 0.0, width, height, radius);
-    let ((r, g, b), alpha) = crate::platform::win32::forced_window_colors()
-        .map_or_else(|| crate::widgets::live_scrim(dark), |(_, bg)| (bg, 1.0));
+    let ((r, g, b), alpha) =
+        chip_system_colors().map_or_else(|| crate::widgets::live_scrim(dark), |(_, bg)| (bg, 1.0));
     // SAFETY: the brushes and target belong to this surface's active draw call.
     unsafe {
         draw_chip_overlay(dc, width, height, dark, interaction)?;
@@ -5770,6 +6518,7 @@ fn dock_weather_width_accommodates_localized_labels_and_temperature_range() {
         place: "苏州".into(),
         condition: "局部多云".into(),
         today_range: Some("12°C / -3°C".into()),
+        style: None,
     };
     let measure = |text: &str, _size: f32, _bold: bool| match text {
         "6°C" => 32.0,
@@ -5841,19 +6590,19 @@ fn dock_awake_width_has_no_trailing_slack_across_off_timed_and_unlimited() {
 
     let off_spec = WidgetChipSpec::Awake {
         mood: CaffeineMood::Off,
-        label: "Uyanık".to_owned(),
+        label: "Uyanık",
         remaining: None,
         keep_display: true,
     };
     let timed_spec = WidgetChipSpec::Awake {
         mood: CaffeineMood::ActiveTimed,
-        label: "Uyanık".to_owned(),
+        label: "Uyanık",
         remaining: Some("1h".to_owned()),
         keep_display: true,
     };
     let unlimited_spec = WidgetChipSpec::Awake {
         mood: CaffeineMood::ActiveIndefinite,
-        label: "Uyanık".to_owned(),
+        label: "Uyanık",
         remaining: Some("\u{221E}".to_owned()),
         keep_display: true,
     };
@@ -6055,6 +6804,175 @@ fn dock_awake_width_has_no_trailing_slack_across_off_timed_and_unlimited() {
             .save(dir.join("transition-mid.png"))
             .expect("save transition-mid png");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn power_mode_pill_renders_all_modes_and_themes_with_distinct_gauges() {
+    use opentaskbar_ui::chip_spec::{PowerModeChipLevel, PowerModeChipTransition};
+
+    let Ok(engine) = DcompEngine::for_previews() else {
+        return;
+    };
+    let dpi = 2.0_f32;
+    let height = 40.0_f32;
+
+    let bgra_to_rgba = |mut img: image::RgbaImage| -> image::RgbaImage {
+        for p in img.pixels_mut() {
+            p.0.swap(0, 2);
+        }
+        img
+    };
+
+    let measure_w =
+        |spec: &WidgetChipSpec| -> f32 { engine.dock_count_chip_width(spec).unwrap_or(112.0) };
+
+    let render_pill = |spec: &WidgetChipSpec, w: f32, is_dark: bool, data: &ChipPaintData| {
+        bgra_to_rgba(
+            engine
+                .paint_widget_chip_surface(
+                    spec,
+                    w,
+                    height,
+                    dpi,
+                    is_dark,
+                    WidgetInteraction::Idle,
+                    None,
+                    1.0,
+                    ChipChrome::FrostedPill,
+                    data,
+                    |engine, width, height, paint| {
+                        engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                    },
+                )
+                .expect("power mode pill render"),
+        )
+    };
+
+    let specs = [
+        (
+            "efficiency",
+            WidgetChipSpec::PowerMode {
+                mode: PowerModeChipLevel::Efficiency,
+                appearance: opentaskbar_core::settings::PowerModeAppearance::GaugeLabel,
+                color_emphasis: false,
+                label: "Efficiency".into(),
+                source_label: "On battery".into(),
+                available: true,
+            },
+        ),
+        (
+            "balanced",
+            WidgetChipSpec::PowerMode {
+                mode: PowerModeChipLevel::Balanced,
+                appearance: opentaskbar_core::settings::PowerModeAppearance::GaugeLabel,
+                color_emphasis: false,
+                label: "Balanced".into(),
+                source_label: "Plugged in".into(),
+                available: true,
+            },
+        ),
+        (
+            "performance",
+            WidgetChipSpec::PowerMode {
+                mode: PowerModeChipLevel::Performance,
+                appearance: opentaskbar_core::settings::PowerModeAppearance::GaugeLabel,
+                color_emphasis: false,
+                label: "Performance".into(),
+                source_label: "Plugged in".into(),
+                available: true,
+            },
+        ),
+    ];
+
+    let mut dark_imgs = Vec::new();
+    let mut light_imgs = Vec::new();
+    for (slug, spec) in &specs {
+        let w = measure_w(spec);
+        assert!(
+            w >= 82.0,
+            "expected readable pill width for {slug}, got {w}"
+        );
+        let dark_img = render_pill(spec, w, true, &ChipPaintData::Live);
+        let light_img = render_pill(spec, w, false, &ChipPaintData::Live);
+        assert!(dark_img.as_raw().iter().any(|&b| b != 0));
+        assert!(light_img.as_raw().iter().any(|&b| b != 0));
+        assert_ne!(dark_img.as_raw(), light_img.as_raw());
+        dark_imgs.push((*slug, w, dark_img));
+        light_imgs.push((*slug, w, light_img));
+    }
+
+    // Efficiency, Balanced, and Performance must render distinct gauge/label pixels.
+    assert_ne!(dark_imgs[0].2.as_raw(), dark_imgs[1].2.as_raw());
+    assert_ne!(dark_imgs[1].2.as_raw(), dark_imgs[2].2.as_raw());
+
+    let mid_w = (dark_imgs[1].1 + dark_imgs[2].1) * 0.5;
+    let mid_tr = PowerModeChipTransition {
+        from_label: "Balanced".into(),
+        to_label: "Performance".into(),
+        needle_ratio: 0.72,
+        progress: 0.72,
+        available: true,
+    };
+    let mid_img = render_pill(
+        &specs[2].1,
+        mid_w,
+        true,
+        &ChipPaintData::PowerModeTransition(mid_tr),
+    );
+    assert!(mid_img.as_raw().iter().any(|&b| b != 0));
+
+    if let Some(out_dir) = std::env::var_os("OPENTASKBAR_DUMP_POWER_MODE") {
+        let dir = std::path::PathBuf::from(out_dir);
+        std::fs::create_dir_all(&dir).expect("create power-mode dump dir");
+        for (slug, _, img) in &dark_imgs {
+            img.save(dir.join(format!("pill-dark-{slug}.png")))
+                .expect("save dark power mode pill png");
+        }
+        for (slug, _, img) in &light_imgs {
+            img.save(dir.join(format!("pill-light-{slug}.png")))
+                .expect("save light power mode pill png");
+        }
+        mid_img
+            .save(dir.join("pill-dark-transition.png"))
+            .expect("save transition power mode pill png");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn power_mode_chip_anim_springs_smoothly_and_respects_reduced_motion() {
+    use crate::dock::state::PowerModeChipAnim;
+    use opentaskbar_ui::chip_spec::{PowerModeChipLevel, PowerModeVisualState};
+
+    let bal = PowerModeVisualState {
+        mode: PowerModeChipLevel::Balanced,
+        label: "Balanced".into(),
+        available: true,
+    };
+    let perf = PowerModeVisualState {
+        mode: PowerModeChipLevel::Performance,
+        label: "Performance".into(),
+        available: true,
+    };
+
+    // Reduced motion snaps immediately with zero animation frames.
+    assert!(PowerModeChipAnim::begin(bal.clone(), perf.clone(), 96.0, 114.0, false).is_none());
+
+    // Smooth external mode transition settles within ~1s and stops producing frames.
+    let mut w = 96.0_f32;
+    let mut anim = PowerModeChipAnim::begin(bal, perf, w, 114.0, true).expect("transition");
+    let mut frames = 0usize;
+    while anim.step(&mut w, 1.0 / 60.0) {
+        frames += 1;
+        assert!(
+            frames < 120,
+            "power mode chip animation must settle promptly"
+        );
+    }
+    assert!(frames >= 5, "expected smooth multi-frame spring");
+    assert!((w - 114.0).abs() < 0.5);
+    assert!((anim.needle_ratio - PowerModeChipLevel::Performance.gauge_ratio()).abs() < 0.01);
 }
 
 #[cfg(test)]
@@ -6433,5 +7351,1790 @@ fn stacked_heatmap_layout(
         origin_x,
         origin_y,
         radius,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn screen_time_pill_renders_in_both_themes() {
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let spec = opentaskbar_widgets_ui::screen_time::sample_screen_time_chip_spec();
+    let width = engine.dock_count_chip_width(&spec).expect("content sized");
+    for (theme, dark) in [("dark", true), ("light", false)] {
+        let mut image = engine
+            .paint_widget_chip_surface(
+                &spec,
+                width,
+                40.0,
+                2.0,
+                dark,
+                WidgetInteraction::Idle,
+                None,
+                1.0,
+                ChipChrome::FrostedPill,
+                &ChipPaintData::Live,
+                |engine, width, height, paint| {
+                    engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                },
+            )
+            .expect("render screen time pill");
+        assert!(image.pixels().any(|p| p[3] > 200));
+        if let Some(dir) = std::env::var_os("OPENTASKBAR_DUMP_SCREEN_TIME") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("create preview directory");
+            for pixel in image.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            image
+                .save(dir.join(format!("pill-{theme}.png")))
+                .expect("save pill preview");
+        }
+    }
+}
+
+#[test]
+fn styled_ai_chips_render_for_every_provider_in_both_themes() {
+    use opentaskbar_core::settings::{AiWidgetFamily, DockSettings};
+    use opentaskbar_widgets::telemetry::AiPercentMode;
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let font = design::fonts::scaled_size(1.0);
+    let dump = std::env::var_os("OPENTASKBAR_DUMP_AI_STYLES").map(std::path::PathBuf::from);
+    if let Some(dir) = &dump {
+        std::fs::create_dir_all(dir).expect("create preview directory");
+    }
+    let dual = |id, dark, used: &[(&str, Option<f32>, &str)]| WidgetChipSpec::AiDual {
+        provider_id: id,
+        brand_color: Some(crate::widgets::ai_provider_color_for_theme(id, dark)),
+        rows: used
+            .iter()
+            .map(|(label, used, reset)| {
+                let color = design::level_color(
+                    &design::active_palette(dark),
+                    1.0 - used.unwrap_or_default(),
+                );
+                ((*label).to_owned(), *used, color, (*reset).to_owned())
+            })
+            .collect(),
+        session_row: 0,
+        percent: AiPercentMode::Off,
+    };
+    let balance = |id, name, value: &str, credit_ratio, dark| WidgetChipSpec::AiBalance {
+        credit_ratio,
+        provider_id: id,
+        name,
+        brand_color: crate::widgets::ai_provider_color_for_theme(id, dark),
+        value_text: value.to_owned(),
+    };
+    for dark in [true, false] {
+        let copilot = |used: Option<f32>| WidgetChipSpec::AiCopilot {
+            value_text: used.map_or_else(
+                || "—".to_owned(),
+                |used| crate::widgets::format_percent(((1.0 - used) * 100.0).round() as u32),
+            ),
+            meta_text: if used.is_some() { "01-04" } else { "Sign in" }.to_owned(),
+            used,
+            bar_color: design::active_palette(dark).accent,
+        };
+        let samples = [
+            (
+                "claude",
+                dual(
+                    "aiusage_claude",
+                    dark,
+                    &[("5h", Some(0.78), "1h 24m"), ("7d", Some(0.42), "3d 4h")],
+                ),
+            ),
+            (
+                "codex-unused",
+                dual(
+                    "aiusage_codex",
+                    dark,
+                    &[("5h", Some(0.0), "4h 59m"), ("7d", Some(1.0), "6d 2h")],
+                ),
+            ),
+            (
+                "codex-missing",
+                dual(
+                    "aiusage_codex",
+                    dark,
+                    &[("5h", None, "—"), ("7d", None, "—")],
+                ),
+            ),
+            (
+                "cursor",
+                dual("aiusage_cursor", dark, &[("30d", Some(0.64), "01-04")]),
+            ),
+            ("copilot", copilot(Some(0.32))),
+            ("copilot-missing", copilot(None)),
+            (
+                "openrouter",
+                balance(
+                    "aiusage_openrouter",
+                    "OpenRouter",
+                    "$14.60",
+                    Some(0.73),
+                    dark,
+                ),
+            ),
+            (
+                "ollama",
+                balance("aiusage_ollama", "Ollama", "$6.20", Some(0.31), dark),
+            ),
+            (
+                "ollama-windows",
+                dual(
+                    "aiusage_ollama",
+                    dark,
+                    &[("5h", Some(0.2), "2h 5m"), ("7d", Some(0.55), "5d 1h")],
+                ),
+            ),
+            (
+                "deepseek",
+                balance("aiusage_deepseek", "DeepSeek", "104.20 CNY", None, dark),
+            ),
+            (
+                "kimi-missing",
+                balance("aiusage_kimi", "Kimi", "—", None, dark),
+            ),
+        ];
+        for (name, base) in samples {
+            let id = opentaskbar_ui::ai_style::AiStyleView::from_spec(&base)
+                .expect("AI spec")
+                .provider_id;
+            let family = AiWidgetFamily::for_widget(id).expect("styled provider");
+            assert!(
+                DockSettings::default()
+                    .ai_widget_style(id)
+                    .appearance
+                    .is_original()
+            );
+            for &appearance in &family.appearances()[1..] {
+                let spec = WidgetChipSpec::AiStyled {
+                    base: Box::new(base.clone()),
+                    appearance,
+                    show_reset: true,
+                };
+                let natural = engine.dock_count_chip_width(&spec).expect("content sized");
+                assert!(
+                    natural > 60.0 && natural < 290.0 * font.max(1.0),
+                    "{name} {appearance:?}: {natural}"
+                );
+                for (tier, width, height) in [
+                    ("full", natural, 40.0),
+                    ("narrow", (natural * 0.82).floor(), 40.0),
+                    ("short", natural, 28.0),
+                ] {
+                    let mut image = engine
+                        .paint_widget_chip_surface(
+                            &spec,
+                            width,
+                            height,
+                            2.0,
+                            dark,
+                            WidgetInteraction::Idle,
+                            None,
+                            1.0,
+                            ChipChrome::FrostedPill,
+                            &ChipPaintData::Live,
+                            |engine, width, height, paint| {
+                                engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                            },
+                        )
+                        .expect("render styled AI chip");
+                    let body = image
+                        .enumerate_pixels()
+                        .filter(|(x, _, p)| *x > 70 && p[3] > 200)
+                        .count();
+                    assert!(body > 20, "{name} {appearance:?} {tier} painted no content");
+                    if let Some(dir) = &dump {
+                        for pixel in image.pixels_mut() {
+                            pixel.0.swap(0, 2);
+                        }
+                        let theme = if dark { "dark" } else { "light" };
+                        image
+                            .save(dir.join(format!("{theme}_{name}_{appearance:?}_{tier}.png")))
+                            .expect("save preview");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn render_with_system_colors(
+    engine: &DcompEngine,
+    spec: &WidgetChipSpec,
+    dark: bool,
+    pair: (Rgb, Rgb),
+) -> image::RgbaImage {
+    let width = engine.dock_count_chip_width(spec).unwrap_or(140.0);
+    render_sized_with_system_colors(engine, spec, width, &ChipPaintData::Live, dark, pair)
+}
+
+#[cfg(test)]
+fn render_sized_with_system_colors(
+    engine: &DcompEngine,
+    spec: &WidgetChipSpec,
+    width: f32,
+    data: &ChipPaintData,
+    dark: bool,
+    pair: (Rgb, Rgb),
+) -> image::RgbaImage {
+    assert!(
+        spec.can_follow_system_colors(),
+        "the surface key misses the system pair"
+    );
+    let _colors = TestSystemColors::set(Some(pair));
+    engine
+        .paint_widget_chip_surface(
+            spec,
+            width,
+            40.0,
+            2.0,
+            dark,
+            WidgetInteraction::Idle,
+            None,
+            1.0,
+            ChipChrome::FrostedPill,
+            data,
+            |engine, width, height, paint| {
+                engine.preview_pixels(width, height, &mut |dc| paint(dc))
+            },
+        )
+        .expect("high contrast render")
+}
+
+/// Paints `spec` in yellow on navy and fails on any other colour inside the card. Every
+/// blend of the pair has equal red and green, and blue falls as red rises, so a leftover
+/// theme gray, accent or brand colour is visible.
+#[cfg(test)]
+fn assert_only_system_pair(engine: &DcompEngine, spec: &WidgetChipSpec, context: &str) {
+    let image = render_with_system_colors(engine, spec, true, TEST_CONTRAST_PAIR);
+    assert_image_only_system_pair(&image, context);
+}
+
+/// Yellow on navy.
+#[cfg(test)]
+const TEST_CONTRAST_PAIR: (Rgb, Rgb) = ((255, 255, 0), (0, 0, 128));
+
+#[cfg(test)]
+fn assert_image_only_system_pair(image: &image::RgbaImage, context: &str) {
+    let (w, h) = image.dimensions();
+    let radius = f64::from(h.min(w)) * 0.5;
+    let mut lit = 0;
+    for (x, y, pixel) in image.enumerate_pixels() {
+        // The outer pixels belong to the shared card rim and rounded corners.
+        let (x_mid, y_mid) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+        let from_cap = x_mid - x_mid.clamp(radius, f64::from(w) - radius);
+        let from_row = y_mid - y_mid.clamp(radius, f64::from(h) - radius);
+        if from_cap.hypot(from_row) > radius - 6.0 {
+            continue;
+        }
+        let [b, g, r, a] = pixel.0.map(i32::from);
+        assert_eq!(a, 255, "{context} leaves a translucent card");
+        assert!(
+            (r - g).abs() <= 2 && (b - (128 - r / 2)).abs() <= 3,
+            "{context} paints {:?} at {x},{y}",
+            (r, g, b)
+        );
+        lit += u32::from(r > 200);
+    }
+    assert!(lit > 40, "{context} keeps readable system ink");
+}
+
+#[test]
+fn high_contrast_ai_looks_use_only_the_system_pair() {
+    use opentaskbar_core::settings::AiWidgetFamily;
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let window = |label: &str, used, color| (label.to_owned(), used, color, "2h 5m".to_owned());
+    for (id, base) in [
+        (
+            "aiusage_claude",
+            WidgetChipSpec::AiDual {
+                provider_id: "aiusage_claude",
+                brand_color: Some((217, 119, 87)),
+                rows: vec![
+                    window("5h", Some(0.4), (42, 181, 138)),
+                    window("7d", Some(0.9), (229, 89, 89)),
+                ],
+                session_row: 0,
+                percent: opentaskbar_widgets::telemetry::AiPercentMode::Off,
+            },
+        ),
+        (
+            "aiusage_openrouter",
+            WidgetChipSpec::AiBalance {
+                credit_ratio: Some(0.3),
+                provider_id: "aiusage_openrouter",
+                name: "OpenRouter",
+                brand_color: (100, 103, 242),
+                value_text: "$6.20".into(),
+            },
+        ),
+    ] {
+        let family = AiWidgetFamily::for_widget(id).expect("styled provider");
+        for &appearance in &family.appearances()[1..] {
+            let spec = WidgetChipSpec::AiStyled {
+                base: Box::new(base.clone()),
+                appearance,
+                show_reset: true,
+            };
+            assert_only_system_pair(&engine, &spec, &format!("{id} {appearance:?}"));
+        }
+    }
+}
+
+#[test]
+fn high_contrast_power_mode_uses_only_the_system_pair() {
+    use opentaskbar_core::settings::PowerModeAppearance;
+    use opentaskbar_ui::chip_spec::PowerModeChipLevel;
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    for appearance in PowerModeAppearance::ALL {
+        for color_emphasis in [false, true] {
+            let spec = WidgetChipSpec::PowerMode {
+                mode: PowerModeChipLevel::Balanced,
+                appearance,
+                color_emphasis,
+                label: "Balanced".into(),
+                source_label: "Plugged in".into(),
+                available: true,
+            };
+            let context = format!("{appearance:?} emphasis={color_emphasis}");
+            assert_only_system_pair(&engine, &spec, &context);
+        }
+    }
+}
+
+#[test]
+fn high_contrast_resource_looks_use_only_the_system_pair() {
+    use opentaskbar_core::settings::{
+        NetSpeedAppearance, OpenCodeAppearance, StorageAppearance, SystemStatsAppearance,
+    };
+    use opentaskbar_ui::chip_spec::{StorageChipEntry, SystemStatColumn};
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let check = |spec: &WidgetChipSpec, width: f32, context: &str| {
+        let data = ChipPaintData::Live;
+        let image =
+            render_sized_with_system_colors(&engine, spec, width, &data, true, TEST_CONTRAST_PAIR);
+        assert_image_only_system_pair(&image, context);
+    };
+    for appearance in [
+        NetSpeedAppearance::Stacked,
+        NetSpeedAppearance::Horizontal,
+        NetSpeedAppearance::DirectionBars,
+        NetSpeedAppearance::CompactColumns,
+        NetSpeedAppearance::FilledCapsule,
+        NetSpeedAppearance::SingleFocus,
+    ] {
+        let spec = WidgetChipSpec::NetSpeed {
+            down: "12.4 MB/s".into(),
+            up: "820 KB/s".into(),
+            down_history: vec![0.2, 0.8, 0.5],
+            up_history: vec![0.1, 0.3, 0.2],
+            compact: false,
+            appearance,
+            show_icon: true,
+            down_ratio: 0.7,
+            up_ratio: 0.3,
+            down_dominant: true,
+        };
+        check(&spec, 180.0, &format!("network {appearance:?}"));
+    }
+    for appearance in [
+        OpenCodeAppearance::Focus,
+        OpenCodeAppearance::Rings,
+        OpenCodeAppearance::Columns,
+        OpenCodeAppearance::Capsules,
+        OpenCodeAppearance::Reset,
+    ] {
+        let column = |label: &str, used: f32, color| {
+            (
+                label.to_owned(),
+                "82%".to_owned(),
+                Some(used),
+                color,
+                "2h".to_owned(),
+            )
+        };
+        let spec = WidgetChipSpec::AiOpenCode {
+            columns: vec![
+                column("5h", 0.82, (229, 89, 89)),
+                column("7d", 0.54, (240, 170, 60)),
+                column("30d", 0.31, (42, 181, 138)),
+            ],
+            appearance,
+            warning_threshold: 75,
+            show_reset: true,
+            compact: false,
+        };
+        check(&spec, 216.0, &format!("OpenCode {appearance:?}"));
+    }
+    for appearance in [
+        SystemStatsAppearance::Columns,
+        SystemStatsAppearance::Sparklines,
+        SystemStatsAppearance::Rings,
+        SystemStatsAppearance::InlineCompact,
+        SystemStatsAppearance::StackedBars,
+        SystemStatsAppearance::DominantCapsule,
+    ] {
+        let column = |label, ratio: f32| SystemStatColumn {
+            label,
+            value_text: format!("{:.0}%", ratio * 100.0),
+            ratio,
+            bar_color: (92, 142, 255),
+            warm_text: ratio > 0.9,
+        };
+        let spec = WidgetChipSpec::SystemStats {
+            columns: vec![
+                column("CPU", 0.42),
+                column("RAM", 0.78),
+                column("GPU", 0.95),
+            ],
+            appearance,
+            alert_colors: true,
+            temp_text: Some("88°C".into()),
+            temp_alert: 2,
+            histories: vec![vec![0.2, 0.7, 0.4]; 3],
+        };
+        check(&spec, 230.0, &format!("stats {appearance:?}"));
+    }
+    for appearance in [
+        StorageAppearance::DriveBar,
+        StorageAppearance::RingGauge,
+        StorageAppearance::CompactBadge,
+        StorageAppearance::SplitRatio,
+        StorageAppearance::MultiStrip,
+        StorageAppearance::FillCapsule,
+    ] {
+        let entry = |letter: &str, used_ratio, focused| StorageChipEntry {
+            letter: letter.into(),
+            metric_text: "118 GB free".into(),
+            compact_text: "118 GB".into(),
+            pair_text: "118 / 476 GB".into(),
+            used_ratio,
+            focused,
+        };
+        let entries = vec![entry("C:", 0.95, true), entry("D:", 0.4, false)];
+        let spec = WidgetChipSpec::Storage {
+            drives: vec![("C:".into(), "95%".into())],
+            appearance,
+            all_entries: entries.clone(),
+            entries,
+            alert_colors: true,
+            show_all_drives: true,
+        };
+        check(&spec, 200.0, &format!("storage {appearance:?}"));
+    }
+}
+
+#[test]
+fn high_contrast_weather_looks_use_only_the_system_pair() {
+    use crate::widgets::WeatherKind;
+    use opentaskbar_core::settings::{WeatherAppearance, WeatherDetailMode};
+    use opentaskbar_ui::weather_style::{WeatherChipStyleData, WeatherHourlyChipPoint};
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    for appearance in &WeatherAppearance::ALL[1..] {
+        for kind in [WeatherKind::Clear, WeatherKind::Rain] {
+            let hour = |hour: &str| WeatherHourlyChipPoint {
+                hour: hour.into(),
+                temp: "23°".into(),
+                kind,
+            };
+            let spec = WidgetChipSpec::Weather {
+                sky_time: crate::dock::dynamic_island::SkyTime::default(),
+                available: true,
+                icon_only: false,
+                icon_color: (250, 190, 60),
+                kind,
+                temp: "22°C".into(),
+                place: "Istanbul".into(),
+                condition: "Clear".into(),
+                today_range: Some("24° / 14°".into()),
+                style: Some(Box::new(WeatherChipStyleData {
+                    appearance: *appearance,
+                    detail: WeatherDetailMode::PrecipWind,
+                    temp_short: "22°".into(),
+                    feels_like: Some("21°".into()),
+                    lo_label: Some("14°".into()),
+                    hi_label: Some("24°".into()),
+                    range_permille: Some(700),
+                    humidity: Some("48%".into()),
+                    wind: Some("9 mph".into()),
+                    precip_prob: Some(40),
+                    hourly: vec![hour("15"), hour("16"), hour("17")],
+                    mini: false,
+                })),
+            };
+            let width = engine.dock_weather_width(&spec, 196.0);
+            let image = render_sized_with_system_colors(
+                &engine,
+                &spec,
+                width,
+                &ChipPaintData::Live,
+                true,
+                TEST_CONTRAST_PAIR,
+            );
+            assert_image_only_system_pair(&image, &format!("weather {appearance:?} {kind:?}"));
+        }
+    }
+}
+
+#[test]
+fn high_contrast_media_styles_use_only_the_system_pair() {
+    use crate::widgets::MediaChipHint;
+    use opentaskbar_core::settings::{MediaChipStyle, MediaTitleWidth};
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let spec = WidgetChipSpec::Media {
+        title: "Midnight City".into(),
+        artist: "M83".into(),
+        position_text: "1:12".into(),
+        duration_text: "4:03".into(),
+        progress: 0.3,
+    };
+    for style in &MediaChipStyle::ALL[1..] {
+        for playing in [false, true] {
+            let title_width = MediaTitleWidth::default();
+            let hint = MediaChipHint {
+                playing,
+                progress: 0.3,
+                has_media: true,
+                style: *style,
+                title_width,
+                adaptive_bg_enabled: true,
+                ambient_accent: Some((220, 60, 140)),
+                color_intensity: 80,
+                ..MediaChipHint::default()
+            };
+            let width =
+                opentaskbar_ui::media_style::media_chip_width_dips(*style, title_width, true);
+            let image = render_sized_with_system_colors(
+                &engine,
+                &spec,
+                width,
+                &ChipPaintData::Media(hint),
+                true,
+                TEST_CONTRAST_PAIR,
+            );
+            assert_image_only_system_pair(&image, &format!("media {style:?} playing={playing}"));
+        }
+    }
+}
+
+#[cfg(test)]
+fn render_vertical_cell(engine: &DcompEngine, id: &str, spec: &WidgetChipSpec) -> image::RgbaImage {
+    engine
+        .paint_vertical_widget_chip_surface(
+            id,
+            spec,
+            &opentaskbar_core::settings::DockSettings::default(),
+            56.0,
+            60.0,
+            2.0,
+            true,
+            WidgetInteraction::Idle,
+            None,
+            1.0,
+            ChipChrome::FrostedPill,
+            |engine, width, height, paint| {
+                engine.preview_pixels(width, height, &mut |dc| paint(dc))
+            },
+        )
+        .expect("vertical cell render")
+}
+
+#[cfg(test)]
+fn vertical_test_stock(freshness: &str) -> WidgetChipSpec {
+    WidgetChipSpec::StockMarket {
+        icon: WidgetIcon::Glyph(0xE9D9),
+        symbol: "AAPL".into(),
+        price: Some("425".into()),
+        change: Some("+1.2%".into()),
+        change_positive: true,
+        freshness: Some(freshness.into()),
+        stale: false,
+        status: "Unavailable".into(),
+    }
+}
+
+#[cfg(test)]
+fn styled_for_test(base: WidgetChipSpec) -> WidgetChipSpec {
+    WidgetChipSpec::Styled {
+        base: Box::new(base),
+        look: opentaskbar_core::settings::ChipLook::Minimal,
+        data: opentaskbar_ui::chip_look::ChipLookData::Custom {
+            label: String::new(),
+            value: "425".into(),
+            share: None,
+            icon: WidgetIcon::Glyph(0xE81E),
+            tone: opentaskbar_ui::chip_marks::MarkTone::Accent,
+        },
+    }
+}
+
+#[cfg(test)]
+fn live_channel_for_test() -> WidgetChipSpec {
+    WidgetChipSpec::Social {
+        widget_id: "social_youtube",
+        brand_color: (255, 0, 0),
+        label: "Channel".into(),
+        value_text: "48K".into(),
+        configured: true,
+        playback: None,
+        ambient: Some(opentaskbar_ui::chip_spec::LiveAmbient {
+            palette: crate::widgets::media_ambient::AmbientPalette {
+                colors: [(200, 40, 40), (60, 20, 90), (20, 30, 60)],
+                accent: (200, 40, 40),
+                is_monochrome: false,
+            },
+            playing: true,
+        }),
+    }
+}
+
+#[test]
+fn high_contrast_vertical_cells_use_only_the_system_pair() {
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let _colors = TestSystemColors::set(Some(TEST_CONTRAST_PAIR));
+    let progress = WidgetChipSpec::SystemStats {
+        columns: vec![opentaskbar_ui::chip_spec::SystemStatColumn {
+            label: "CPU",
+            value_text: "42%".into(),
+            ratio: 0.42,
+            bar_color: (92, 142, 255),
+            warm_text: false,
+        }],
+        appearance: opentaskbar_core::settings::SystemStatsAppearance::Original,
+        alert_colors: true,
+        temp_text: None,
+        temp_alert: 0,
+        histories: Vec::new(),
+    };
+    for (id, spec) in [
+        ("stockmarket", vertical_test_stock("2m")),
+        ("stats", progress),
+        ("social_youtube", styled_for_test(live_channel_for_test())),
+    ] {
+        let image = render_vertical_cell(&engine, id, &spec);
+        assert_image_only_system_pair(&image, &format!("vertical {id}"));
+    }
+}
+
+#[test]
+fn vertical_surface_key_follows_what_the_cell_paints() {
+    let key = |id: &str, spec: &WidgetChipSpec| {
+        let mut out = String::new();
+        write_vertical_surface_key(
+            &mut out,
+            id,
+            spec,
+            (56.0, 60.0),
+            true,
+            (None, 1.0),
+            WidgetInteraction::Idle,
+            ChipChrome::FrostedPill,
+        );
+        out
+    };
+    // The look hides the age of the quote, the vertical cell shows it.
+    let stock = |freshness: &str| styled_for_test(vertical_test_stock(freshness));
+    assert_ne!(
+        key("stockmarket", &stock("1m")),
+        key("stockmarket", &stock("2m"))
+    );
+    assert_eq!(
+        key("stockmarket", &stock("1m")),
+        key("stockmarket", &vertical_test_stock("1m"))
+    );
+
+    let ai = |used: f32, reset: &str| WidgetChipSpec::AiStyled {
+        base: Box::new(WidgetChipSpec::AiDual {
+            provider_id: "aiusage_claude",
+            brand_color: Some((217, 119, 87)),
+            rows: vec![("5h".into(), Some(used), (42, 181, 138), reset.into())],
+            session_row: 0,
+            percent: opentaskbar_widgets::telemetry::AiPercentMode::Off,
+        }),
+        appearance: opentaskbar_core::settings::AiWidgetFamily::for_widget("aiusage_claude")
+            .expect("styled provider")
+            .appearances()[1],
+        show_reset: false,
+    };
+    // The cell shows the reset time even while the look hides it.
+    assert_ne!(
+        key("aiusage_claude", &ai(0.4, "2h")),
+        key("aiusage_claude", &ai(0.4, "1h"))
+    );
+
+    let contrast = {
+        let _colors = TestSystemColors::set(Some(TEST_CONTRAST_PAIR));
+        key("stockmarket", &stock("1m"))
+    };
+    assert_ne!(contrast, key("stockmarket", &stock("1m")));
+}
+
+#[test]
+fn vertical_live_cells_keep_their_ambience_under_a_dock_look() {
+    let styled = styled_for_test(live_channel_for_test());
+    assert!(styled.dock_live_ambient(true).is_some());
+    assert!(styled.dock_live_ambient(false).is_none());
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let plain = render_vertical_cell(&engine, "social_youtube", &live_channel_for_test());
+    let look = render_vertical_cell(&engine, "social_youtube", &styled);
+    assert!(plain == look, "a dock look changed the vertical live cell");
+}
+
+#[test]
+fn vertical_lucide_icons_paint_inside_their_slot() {
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let spec = WidgetChipSpec::Timed {
+        is_focus: false,
+        running: false,
+        text: String::new(),
+    };
+    for id in [
+        "quicknotes",
+        "todo",
+        "filedrop",
+        "clipboardhistory",
+        "currency",
+        "crypto",
+        "stockmarket",
+        "githubactivity",
+        "gitstatus",
+        "email",
+    ] {
+        assert!(vertical_widget_icon(id).is_some(), "{id}");
+        let image = render_vertical_cell(&engine, id, &spec);
+        let scale = 2.0;
+        let (cx, cy) = (
+            (28.0 + VERTICAL_WIDGET_ICON_CENTER_X_OFFSET_DIPS) * scale,
+            VERTICAL_WIDGET_ICON_CENTER_Y_DIPS * scale,
+        );
+        // The slot is 18 DIP wide for a 15 DIP icon.
+        let lit: Vec<_> = image
+            .enumerate_pixels()
+            .filter(|(x, y, pixel)| (12..108).contains(x) && *y > 6 && pixel.0[1] > 150)
+            .map(|(x, y, _)| (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy))
+            .collect();
+        assert!(lit.len() > 30, "{id} painted {} icon pixels", lit.len());
+        assert!(
+            lit.iter()
+                .all(|(dx, dy)| dx.abs() <= 10.0 * scale && dy.abs() <= 10.0 * scale),
+            "{id} leaves its icon slot"
+        );
+    }
+}
+
+#[test]
+fn island_clock_ignores_the_dock_appearance() {
+    use opentaskbar_core::settings::{ClockAppearance, ClockDateLayout};
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    for layout in [ClockDateLayout::Beside, ClockDateLayout::Below] {
+        let spec = |appearance| WidgetChipSpec::Clock {
+            layout,
+            appearance,
+            sky_time: crate::dock::dynamic_island::SkyTime::default(),
+            time: "14:32".into(),
+            date: "24 Dec".into(),
+            weekday: "Thu".into(),
+            hour: 14,
+            minute: 32,
+            day: 24,
+            month_short: "Dec".into(),
+            weekday_full: "Thursday".into(),
+            year: 2026,
+            tz_label: "UTC".into(),
+            numeric_date: false,
+        };
+        let page = |appearance| {
+            let spec = spec(appearance);
+            let width = engine
+                .compact_island_chip_width(&spec)
+                .expect("clock width");
+            let image = engine
+                .paint_widget_chip_surface(
+                    &spec,
+                    width,
+                    38.0,
+                    2.0,
+                    true,
+                    WidgetInteraction::Idle,
+                    None,
+                    1.0,
+                    ChipChrome::Bare,
+                    &ChipPaintData::Live,
+                    |engine, width, height, paint| {
+                        engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                    },
+                )
+                .expect("island clock render");
+            (width, image)
+        };
+        let original = page(ClockAppearance::Original);
+        for appearance in [
+            ClockAppearance::CalendarLeaf,
+            ClockAppearance::AnalogDial,
+            ClockAppearance::DayProgress,
+            ClockAppearance::TimezoneCapsule,
+        ] {
+            assert!(page(appearance) == original, "{appearance:?} {layout:?}");
+        }
+    }
+}
+
+#[test]
+fn high_contrast_calendar_leaf_keeps_its_month_readable() {
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let spec = |month: &str| WidgetChipSpec::Clock {
+        layout: opentaskbar_core::settings::ClockDateLayout::default(),
+        appearance: opentaskbar_core::settings::ClockAppearance::CalendarLeaf,
+        sky_time: crate::dock::dynamic_island::SkyTime::default(),
+        time: "14:32".into(),
+        date: "24 Dec".into(),
+        weekday: "Thu".into(),
+        hour: 14,
+        minute: 32,
+        day: 24,
+        month_short: month.into(),
+        weekday_full: "Thursday".into(),
+        year: 2026,
+        tz_label: "UTC".into(),
+        numeric_date: false,
+    };
+    let (white, black) = ((255, 255, 255), (0, 0, 0));
+    for (dark, pair) in [(true, (white, black)), (false, (black, white))] {
+        let with = render_with_system_colors(&engine, &spec("Dec"), dark, pair);
+        let without = render_with_system_colors(&engine, &spec(""), dark, pair);
+        let contrast = with
+            .pixels()
+            .zip(without.pixels())
+            .map(|(a, b)| a.0[1].abs_diff(b.0[1]))
+            .max()
+            .unwrap_or_default();
+        assert!(contrast > 120, "dark={dark}: month contrast is {contrast}");
+    }
+}
+
+/// Median cost of one dock pass over every built-in chip: measuring looks whose texts are
+/// cached, and drawing each chip into an offscreen Direct2D target.
+#[test]
+#[ignore = "manual width and drawing benchmark"]
+fn chip_look_width_and_paint_cost() {
+    use opentaskbar_core::settings::{ChipLook, ChipLookFamily, DockSettings};
+    use std::time::{Duration, Instant};
+
+    fn median(rounds: usize, mut pass: impl FnMut()) -> (Duration, Duration, Duration) {
+        for _ in 0..3 {
+            pass();
+        }
+        let mut times: Vec<_> = (0..rounds)
+            .map(|_| {
+                let start = Instant::now();
+                pass();
+                start.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        (times[rounds / 2], times[0], times[rounds - 1])
+    }
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let runtime = crate::widgets::WidgetRuntime::default();
+    let ids: Vec<&str> = crate::widgets::registry::BUILTINS
+        .iter()
+        .filter(|widget| widget.catalog)
+        .map(|widget| widget.id.as_ref())
+        .collect();
+    let mut mixed = DockSettings::default();
+    mixed.set_chip_look("battery", ChipLook::Ring);
+    let mut selected = DockSettings::default();
+    for id in &ids {
+        if let Some(family) = ChipLookFamily::for_widget(id) {
+            selected.set_chip_look(id, family.looks()[1]);
+        }
+    }
+    for (name, settings) in [
+        ("default", DockSettings::default()),
+        ("mixed", mixed),
+        ("selected", selected),
+    ] {
+        let specs: Vec<_> = ids
+            .iter()
+            .map(|id| runtime.chip_spec(id, &settings, true))
+            .collect();
+        let width = median(101, || {
+            for spec in &specs {
+                std::hint::black_box(engine.dock_count_chip_width(spec));
+            }
+        });
+        let paint = median(21, || {
+            for spec in &specs {
+                engine
+                    .paint_widget_chip_surface(
+                        spec,
+                        engine.dock_count_chip_width(spec).unwrap_or(140.0),
+                        40.0,
+                        1.0,
+                        true,
+                        WidgetInteraction::Idle,
+                        None,
+                        1.0,
+                        ChipChrome::FrostedPill,
+                        &ChipPaintData::Live,
+                        |engine, width, height, paint| {
+                            engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                        },
+                    )
+                    .expect("render chip");
+            }
+        });
+        eprintln!("{name}: width {width:?}, offscreen paint {paint:?} (median, min, max)");
+    }
+}
+
+#[test]
+fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
+    use crate::widgets::IslandDevIcon;
+    use opentaskbar_core::settings::ChipLookFamily as Family;
+    use opentaskbar_ui::chip_look::{
+        ChipLookData, ItemKind, ItemState, QuoteMove, TimerKind, TimerState, trend_points,
+    };
+    use opentaskbar_ui::chip_marks::MarkTone;
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let dump = std::env::var_os("OPENTASKBAR_DUMP_CHIP_LOOKS").map(std::path::PathBuf::from);
+    if let Some(dir) = &dump {
+        std::fs::create_dir_all(dir).expect("create preview directory");
+    }
+    let timer = |kind, state, time: &str, share: Option<u16>, label: &str| ChipLookData::Timer {
+        kind,
+        state,
+        time: time.into(),
+        total: share.map(|_| "25:00".into()),
+        share,
+        label: label.into(),
+    };
+    let quote = |symbol: &str, price: Option<&str>, change: Option<(&str, f64)>, stale| {
+        ChipLookData::Quote {
+            glyph: '\u{E945}',
+            symbol: symbol.into(),
+            price: price.map(Into::into),
+            change: change.map(|(text, _)| text.into()),
+            movement: QuoteMove::from_percent(change.map(|(_, percent)| percent)),
+            trend: price.map_or_else(Vec::new, |_| {
+                trend_points([4.0, 5.0, 4.5, 6.0, 5.5, 5.0, 7.0, 6.0, 8.0])
+            }),
+            stale,
+            status: "Loading rates".into(),
+        }
+    };
+    let control = |base| crate::widgets::control_look_data(&base).expect("look data");
+    let pulls = |pulls: &str, issues: Option<&str>, total: Option<&str>| ChipLookData::Pulls {
+        title: "opentaskbar".into(),
+        pulls: Some(pulls.into()),
+        issues: issues.map(Into::into),
+        total: total.map(Into::into),
+        open: pulls != "0",
+        stale: issues.is_none(),
+    };
+    let contributions = |count: &str, days| ChipLookData::Contributions {
+        icon: IslandDevIcon::GitHub,
+        count: count.into(),
+        label: "Today".into(),
+        active: count != "0",
+        streak: "14d".into(),
+        days,
+        stale: false,
+    };
+    let stars = |growth: &str, stale| ChipLookData::Stars {
+        stars: "18.4K".into(),
+        growth: growth.into(),
+        growing: growth != "0",
+        period: "Last 30 days".into(),
+        stale,
+    };
+    let repo = |branch: &str, sync: Option<&str>, clean: bool| ChipLookData::Repo {
+        name: "opentaskbar".into(),
+        branch: Some(branch.into()),
+        sync: sync.map(Into::into),
+        changes: Some(if clean { "Clean" } else { "3 changed" }.into()),
+        clean: Some(clean),
+        commit: Some("0496ac2".into()),
+        tone: if clean {
+            MarkTone::Good
+        } else {
+            MarkTone::Accent
+        },
+        stale: false,
+    };
+    let service = |icon, value: &str, badge: Option<&str>, attention, fill| ChipLookData::Service {
+        icon,
+        value: value.into(),
+        caption: "Last 7 days".into(),
+        badge: badge.map(Into::into),
+        lines: [value.into(), "Delivered · 99%".into()],
+        tone: if attention {
+            MarkTone::Warn
+        } else {
+            MarkTone::Good
+        },
+        attention,
+        fill,
+        stale: badge.is_none(),
+    };
+    let traffic = |icon, count: &str, percent: Option<f64>, days: &[f64]| ChipLookData::Traffic {
+        icon,
+        name: "Plausible".into(),
+        period: "14 days".into(),
+        count: count.into(),
+        change: percent.map(|percent| format!("{percent:+.0}%")),
+        movement: QuoteMove::from_percent(percent),
+        trend: trend_points(days.iter().copied()),
+        active: count != "0",
+        stale: false,
+    };
+    let stream = |icon, name: &str, live: u16, viewers: Option<&str>| ChipLookData::Stream {
+        icon,
+        name: name.into(),
+        status: match live {
+            0 => "Offline".into(),
+            1 => "Live".into(),
+            live => format!("{live} Live Now"),
+        },
+        live: live > 0,
+        count: live.to_string(),
+        viewers: viewers.map(Into::into),
+        stale: false,
+    };
+    let audience = |icon, count: &str, following: Option<&str>| ChipLookData::Audience {
+        icon,
+        name: "@arda.dev".into(),
+        count: count.into(),
+        label: "Followers".into(),
+        following: following.map(|count| (count.into(), "Following".into())),
+        stale: false,
+    };
+    let items =
+        |kind, state, glyph, title: &str, count: Option<&str>, summary: &str| ChipLookData::Items {
+            kind,
+            state,
+            glyph,
+            title: title.into(),
+            count: count.map(Into::into),
+            summary: summary.into(),
+            tags: if kind == ItemKind::Files && count.is_some_and(|count| count != "0") {
+                ["PDF", "PNG", "ZIP"].map(Into::into).into()
+            } else {
+                Vec::new()
+            },
+        };
+    let custom = |value: &str, share, icon| ChipLookData::Custom {
+        label: "Disk usage".into(),
+        value: value.into(),
+        share,
+        icon,
+        tone: MarkTone::Accent,
+    };
+    let samples = [
+        (
+            "month",
+            Family::Progress,
+            ChipLookData::Period {
+                percent: "71%".into(),
+                unit: "month".into(),
+                left: "9d left".into(),
+                share: 710,
+            },
+        ),
+        (
+            "city",
+            Family::WorldClock,
+            ChipLookData::City {
+                code: "TYO".into(),
+                city: "Tokyo".into(),
+                time: "14:25".into(),
+                utc: "UTC+9".into(),
+                night: false,
+            },
+        ),
+        (
+            "prayer",
+            Family::Prayer,
+            ChipLookData::Prayer {
+                name: "Asr".into(),
+                time: "16:12".into(),
+                countdown: "in 78 min".into(),
+                city: "Ankara".into(),
+                share: Some(540),
+                soon: false,
+            },
+        ),
+        (
+            "prayer-notice",
+            Family::Prayer,
+            ChipLookData::Notice("Choose a city".into()),
+        ),
+        (
+            "stopwatch",
+            Family::Stopwatch,
+            timer(
+                TimerKind::Stopwatch,
+                TimerState::Running,
+                "04:18.42",
+                None,
+                "Running",
+            ),
+        ),
+        (
+            "countdown",
+            Family::Countdown,
+            timer(
+                TimerKind::Countdown,
+                TimerState::Running,
+                "12:40",
+                Some(507),
+                "Running",
+            ),
+        ),
+        (
+            "countdown-unset",
+            Family::Countdown,
+            timer(
+                TimerKind::Countdown,
+                TimerState::Ready,
+                "00:00",
+                None,
+                "Ready",
+            ),
+        ),
+        (
+            "focus",
+            Family::Focus,
+            timer(
+                TimerKind::Focus,
+                TimerState::Running,
+                "18:45",
+                Some(750),
+                "Focus",
+            ),
+        ),
+        (
+            "battery",
+            Family::Battery,
+            control(WidgetChipSpec::BatteryLiquid {
+                present: true,
+                percent: 78,
+                charging: false,
+                wave_phase: 0.0,
+            }),
+        ),
+        (
+            "battery-charging",
+            Family::Battery,
+            control(WidgetChipSpec::BatteryLiquid {
+                present: true,
+                percent: 64,
+                charging: true,
+                wave_phase: 0.0,
+            }),
+        ),
+        (
+            "battery-low",
+            Family::Battery,
+            control(WidgetChipSpec::BatteryLiquid {
+                present: true,
+                percent: 14,
+                charging: false,
+                wave_phase: 0.0,
+            }),
+        ),
+        (
+            "battery-none",
+            Family::Battery,
+            control(WidgetChipSpec::BatteryLiquid {
+                present: false,
+                percent: 0,
+                charging: false,
+                wave_phase: 0.0,
+            }),
+        ),
+        (
+            "audio",
+            Family::Audio,
+            control(WidgetChipSpec::Audio {
+                volume: 68,
+                muted: false,
+            }),
+        ),
+        (
+            "audio-muted",
+            Family::Audio,
+            control(WidgetChipSpec::Audio {
+                volume: 68,
+                muted: true,
+            }),
+        ),
+        (
+            "brightness",
+            Family::Brightness,
+            control(WidgetChipSpec::Brightness {
+                percent: Some(75),
+                monitor_count: 2,
+                linked: true,
+                show_percent: true,
+            }),
+        ),
+        (
+            "quicksettings",
+            Family::QuickSettings,
+            control(WidgetChipSpec::QuickSettings {
+                modules: vec![
+                    (QuickSettingsModule::Wifi, true),
+                    (QuickSettingsModule::Bluetooth, false),
+                    (QuickSettingsModule::NightLight, true),
+                ],
+                unread: 0,
+            }),
+        ),
+        (
+            "keyboard",
+            Family::Keyboard,
+            control(WidgetChipSpec::Keyboard {
+                code: "TRQ".into(),
+                display_name: "Türkçe Q".into(),
+            }),
+        ),
+        (
+            "awake",
+            Family::Awake,
+            control(WidgetChipSpec::Awake {
+                mood: crate::widgets::CaffeineMood::ActiveTimed,
+                label: "Awake",
+                remaining: Some("1h 30m".into()),
+                keep_display: true,
+            }),
+        ),
+        (
+            "awake-off",
+            Family::Awake,
+            control(WidgetChipSpec::Awake {
+                mood: crate::widgets::CaffeineMood::Off,
+                label: "Awake",
+                remaining: None,
+                keep_display: false,
+            }),
+        ),
+        (
+            "screenshot",
+            Family::Screenshot,
+            control(WidgetChipSpec::Screenshot {
+                region_label: "Region",
+                window_label: "Window",
+                fullscreen_label: "Full screen",
+            }),
+        ),
+        (
+            "quote-up",
+            Family::Quote,
+            quote("BTC", Some("$96,420"), Some(("+2.84%", 2.84)), false),
+        ),
+        (
+            "quote-down",
+            Family::Quote,
+            quote("EUR/TRY", Some("37.1842"), Some(("−0.24%", -0.24)), false),
+        ),
+        (
+            "quote-flat",
+            Family::Quote,
+            quote("USD/TRY", Some("35.42"), Some(("0.00%", 0.0)), false),
+        ),
+        (
+            "quote-unknown",
+            Family::Quote,
+            quote("PEPE", Some("$0.00001234"), None, false),
+        ),
+        (
+            "quote-stale",
+            Family::Quote,
+            quote("NVDA", Some("$138.60"), Some(("+3.15%", 3.15)), true),
+        ),
+        (
+            "quote-loading",
+            Family::Quote,
+            quote("USD/TRY", None, None, false),
+        ),
+        ("pulls", Family::Pulls, pulls("4", Some("7"), Some("11"))),
+        (
+            "pulls-none",
+            Family::Pulls,
+            pulls("0", Some("0"), Some("0")),
+        ),
+        ("pulls-unknown", Family::Pulls, pulls("4", None, None)),
+        (
+            "contributions",
+            Family::Contributions,
+            contributions("6", [1, 3, 2, 4, 3, 2, 4, 0, 2, 4]),
+        ),
+        (
+            "contributions-none",
+            Family::Contributions,
+            contributions("0", [0; 10]),
+        ),
+        ("stars", Family::Stars, stars("+142", false)),
+        ("stars-still", Family::Stars, stars("0", true)),
+        ("repo", Family::Repo, repo("main", Some("↑2"), false)),
+        ("repo-clean", Family::Repo, repo("main", None, true)),
+        (
+            "repo-long",
+            Family::Repo,
+            repo("feature/a-very-long-branch-name", Some("↑1 ↓4"), false),
+        ),
+        (
+            "repo-waiting",
+            Family::Repo,
+            ChipLookData::Waiting {
+                icon: IslandDevIcon::GitBranch,
+                placeholder: "—".into(),
+                status: "Choose a repository".into(),
+            },
+        ),
+        (
+            "delivery",
+            Family::Delivery,
+            service(IslandDevIcon::Resend, "124", Some("99%"), true, Some(992)),
+        ),
+        (
+            "delivery-none",
+            Family::Delivery,
+            service(IslandDevIcon::Resend, "0", None, false, None),
+        ),
+        (
+            "issues",
+            Family::Issues,
+            service(
+                IslandDevIcon::Linear,
+                "25",
+                Some("In progress · 18"),
+                true,
+                Some(720),
+            ),
+        ),
+        (
+            "project",
+            Family::Project,
+            service(
+                IslandDevIcon::Supabase,
+                "41.8K",
+                Some("Healthy"),
+                false,
+                Some(1000),
+            ),
+        ),
+        (
+            "solved",
+            Family::Solved,
+            ChipLookData::Contributions {
+                icon: IslandDevIcon::LeetCode,
+                count: "412".into(),
+                label: "LeetCode".into(),
+                active: true,
+                streak: "14d".into(),
+                days: [1, 2, 4, 3, 1, 2, 3, 4, 2, 3],
+                stale: false,
+            },
+        ),
+        (
+            "traffic",
+            Family::Traffic,
+            traffic(IslandDevIcon::Plausible, "8.2K", Some(16.0), &[]),
+        ),
+        (
+            "traffic-none",
+            Family::Traffic,
+            traffic(IslandDevIcon::Plausible, "0", None, &[]),
+        ),
+        (
+            "daily-traffic",
+            Family::DailyTraffic,
+            traffic(
+                IslandDevIcon::DataFast,
+                "4.0K",
+                Some(-6.0),
+                &[9.0, 7.0, 8.0, 6.0, 6.5, 4.0],
+            ),
+        ),
+        (
+            "daily-traffic-short",
+            Family::DailyTraffic,
+            traffic(IslandDevIcon::Dub, "3.9K", Some(9.0), &[5.0]),
+        ),
+        (
+            "stream-live",
+            Family::Stream,
+            stream(IslandDevIcon::Twitch, "denizplays", 1, Some("2.4K")),
+        ),
+        (
+            "stream-many",
+            Family::Stream,
+            stream(IslandDevIcon::Kick, "Kick", 3, None),
+        ),
+        (
+            "stream-offline",
+            Family::Stream,
+            stream(IslandDevIcon::Twitch, "denizplays", 0, None),
+        ),
+        (
+            "stream-missing",
+            Family::Stream,
+            ChipLookData::Waiting {
+                icon: IslandDevIcon::Kick,
+                placeholder: "—".into(),
+                status: "Add channels in Settings".into(),
+            },
+        ),
+        (
+            "audience-video",
+            Family::Audience,
+            audience(IslandDevIcon::YouTube, "134.5K", None),
+        ),
+        (
+            "audience",
+            Family::Audience,
+            audience(IslandDevIcon::Kick, "12.7K", None),
+        ),
+        (
+            "audience-pair",
+            Family::AudiencePair,
+            audience(IslandDevIcon::Instagram, "18.9K", Some("312")),
+        ),
+        (
+            "audience-pair-zero",
+            Family::AudiencePair,
+            audience(IslandDevIcon::X, "0", Some("—")),
+        ),
+        (
+            "notes",
+            Family::Notes,
+            items(
+                ItemKind::Notes,
+                ItemState::Filled,
+                '\u{E70B}',
+                "Weekly plan",
+                Some("6"),
+                "6 notes",
+            ),
+        ),
+        (
+            "notes-none",
+            Family::Notes,
+            items(
+                ItemKind::Notes,
+                ItemState::Empty,
+                '\u{E70B}',
+                "Quick Notes",
+                Some("0"),
+                "No notes yet",
+            ),
+        ),
+        (
+            "tasks",
+            Family::Tasks,
+            items(
+                ItemKind::Tasks,
+                ItemState::Filled,
+                '\u{E9D5}',
+                "Review report",
+                Some("3"),
+                "3 left",
+            ),
+        ),
+        (
+            "tasks-done",
+            Family::Tasks,
+            items(
+                ItemKind::Tasks,
+                ItemState::Empty,
+                '\u{E8FB}',
+                "Todo",
+                Some("0"),
+                "All Clear",
+            ),
+        ),
+        (
+            "files",
+            Family::Files,
+            items(
+                ItemKind::Files,
+                ItemState::Filled,
+                '\u{E8B7}',
+                "3 items",
+                Some("3"),
+                "PDF · PNG · ZIP",
+            ),
+        ),
+        (
+            "files-none",
+            Family::Files,
+            items(
+                ItemKind::Files,
+                ItemState::Empty,
+                '\u{E8B7}',
+                "File Drop",
+                Some("0"),
+                "Shelf is empty",
+            ),
+        ),
+        (
+            "clips",
+            Family::Clips,
+            items(
+                ItemKind::Clips,
+                ItemState::Filled,
+                '\u{E8C8}',
+                "Link",
+                Some("12"),
+                "12 clips",
+            ),
+        ),
+        (
+            "clips-paused",
+            Family::Clips,
+            items(
+                ItemKind::Clips,
+                ItemState::Blocked,
+                '\u{E769}',
+                "Clipboard history",
+                None,
+                "Paused",
+            ),
+        ),
+        (
+            "clips-none",
+            Family::Clips,
+            items(
+                ItemKind::Clips,
+                ItemState::Empty,
+                '\u{E8C8}',
+                "Clipboard history",
+                Some("0"),
+                "No History",
+            ),
+        ),
+        (
+            "mail",
+            Family::Mail,
+            items(
+                ItemKind::Mail,
+                ItemState::Filled,
+                '\u{E715}',
+                "Outlook",
+                Some("5"),
+                "Unread: 5",
+            ),
+        ),
+        (
+            "mail-zero",
+            Family::Mail,
+            items(
+                ItemKind::Mail,
+                ItemState::Empty,
+                '\u{E715}',
+                "Outlook",
+                Some("0"),
+                "Unread: 0",
+            ),
+        ),
+        (
+            "mail-unknown",
+            Family::Mail,
+            items(
+                ItemKind::Mail,
+                ItemState::Unknown,
+                '\u{E783}',
+                "Outlook",
+                None,
+                "Unavailable",
+            ),
+        ),
+        (
+            "mail-signed-out",
+            Family::Mail,
+            items(
+                ItemKind::Mail,
+                ItemState::Blocked,
+                '\u{E715}',
+                "Email",
+                None,
+                "Sign in required",
+            ),
+        ),
+        (
+            "custom",
+            Family::Custom,
+            custom("72%", Some(720), WidgetIcon::Glyph(0xE81E)),
+        ),
+        (
+            "custom-zero",
+            Family::Custom,
+            custom("0", Some(0), WidgetIcon::Glyph(0xE81E)),
+        ),
+        (
+            "custom-plain",
+            Family::Custom,
+            custom("1.24", None, WidgetIcon::Glyph(0xE81E)),
+        ),
+        (
+            "custom-lucide",
+            Family::Custom,
+            custom(
+                "3",
+                None,
+                WidgetIcon::Lucide {
+                    name: "IconBell",
+                    scale: LucideScale::Native,
+                    style: LucideStyle::Outline,
+                },
+            ),
+        ),
+        (
+            "custom-unknown-icon",
+            Family::Custom,
+            custom(
+                "3",
+                None,
+                WidgetIcon::Lucide {
+                    name: "IconMissing",
+                    scale: LucideScale::Native,
+                    style: LucideStyle::Outline,
+                },
+            ),
+        ),
+        (
+            "custom-empty",
+            Family::Custom,
+            custom(
+                "",
+                None,
+                WidgetIcon::PathData("M2 2L22 2L22 22L2 22Z".into()),
+            ),
+        ),
+    ];
+    let system = ((255, 255, 0), (0, 0, 128));
+    for (theme, dark, pair) in [
+        ("dark", true, None),
+        ("light", false, None),
+        ("contrast", true, Some(system)),
+    ] {
+        let _colors = TestSystemColors::set(pair);
+        for (name, family, data) in &samples {
+            for &look in &family.looks()[1..] {
+                let spec = WidgetChipSpec::Styled {
+                    base: Box::new(WidgetChipSpec::Timed {
+                        is_focus: false,
+                        running: false,
+                        text: String::new(),
+                    }),
+                    look,
+                    data: data.clone(),
+                };
+                let natural = engine.dock_count_chip_width(&spec).expect("content sized");
+                assert!(
+                    natural > 40.0 && natural < 260.0,
+                    "{name} {look:?}: {natural}"
+                );
+                for (tier, width, height) in [
+                    ("full", natural, 40.0),
+                    ("narrow", (natural * 0.8).floor(), 40.0),
+                    ("short", natural, 28.0),
+                ] {
+                    let mut image = engine
+                        .paint_widget_chip_surface(
+                            &spec,
+                            width,
+                            height,
+                            2.0,
+                            dark,
+                            WidgetInteraction::Idle,
+                            None,
+                            1.0,
+                            ChipChrome::FrostedPill,
+                            &ChipPaintData::Live,
+                            |engine, width, height, paint| {
+                                engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                            },
+                        )
+                        .expect("render chip look");
+                    let context = format!("{theme} {name} {look:?} {tier}");
+                    let (w, h) = image.dimensions();
+                    use opentaskbar_core::settings::ChipLook;
+                    // Icons take the colour of their state instead of the primary ink.
+                    let icons_only =
+                        matches!(look, ChipLook::Icon | ChipLook::Joined | ChipLook::Active);
+                    if icons_only {
+                        let card = image.get_pixel(w / 2, 6).0;
+                        let (from, to) = if look == ChipLook::Icon {
+                            (w / 2 - 14, w / 2 + 14)
+                        } else {
+                            (h / 2, w - h / 2)
+                        };
+                        let drawn = image
+                            .enumerate_pixels()
+                            .filter(|(x, y, _)| (from..to).contains(x) && (12..h - 12).contains(y))
+                            .filter(|(_, _, pixel)| {
+                                (0..3).any(|c| pixel.0[c].abs_diff(card[c]) > 60)
+                            })
+                            .count();
+                        assert!(drawn > 40, "{context} painted no icon: {drawn}");
+                    }
+                    if *family == Family::Custom && look == ChipLook::Minimal && tier == "full" {
+                        let card = image.get_pixel(w / 2, 6).0;
+                        let drawn = image
+                            .enumerate_pixels()
+                            .filter(|(x, y, _)| (22..54).contains(x) && (20..h - 20).contains(y))
+                            .filter(|(_, _, pixel)| {
+                                (0..3).any(|c| pixel.0[c].abs_diff(card[c]) > 60)
+                            })
+                            .count();
+                        assert!(drawn > 40, "{context} painted no widget icon: {drawn}");
+                    }
+                    let mut lit = 0;
+                    for (x, y, pixel) in image.enumerate_pixels() {
+                        if x < h / 2 || x >= w - h / 2 || y < 6 || y >= h - 6 {
+                            continue;
+                        }
+                        let [b, g, r, _] = pixel.0.map(i32::from);
+                        if pair.is_some() {
+                            assert!(
+                                (r - g).abs() <= 2 && (b - (128 - r / 2)).abs() <= 3,
+                                "{context} leaves the system pair: {:?}",
+                                (r, g, b)
+                            );
+                        }
+                        // Primary ink is near white on dark and near black on light.
+                        lit += u32::from(if dark { g > 190 } else { g < 90 });
+                    }
+                    assert!(
+                        lit > 20 || icons_only,
+                        "{context} painted no readable content"
+                    );
+                    if let Some(dir) = &dump {
+                        for pixel in image.pixels_mut() {
+                            pixel.0.swap(0, 2);
+                        }
+                        image
+                            .save(dir.join(format!("{theme}_{name}_{look:?}_{tier}.png")))
+                            .expect("save preview");
+                    }
+                }
+            }
+        }
     }
 }

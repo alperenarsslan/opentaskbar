@@ -1,6 +1,23 @@
 //! Typed design token values shared by the Windows accent palette, theme packs and
 //! the widget-pack resolver. Mirrors the UI types (`Brush`, `Color`, `CornerRadius`,
 //! `Thickness`, `double`, `FontFamily`) used by `WidgetPack.Convert`.
+//!
+//! # Token layers
+//!
+//! - **Primitive values** live here (`Rgba`, `CornerRadius`, `Thickness`,
+//!   `Gradient`, `RadialGradient`) and in the crate-root [`crate::Palette`].
+//! - **Semantic roles** are the typed scales in this module: [`TypeRole`],
+//!   [`MotionTokens`], [`InteractionTokens`], [`ModalScrim`] and [`BrushSupport`].
+//!   [`crate::theme::SurfaceRole`] owns surface semantics.
+//! - **Component tokens** are registered by [`EDITOR_TOKENS`] and derived by
+//!   [`crate::radius::RadiusManager`]; both keep their existing key spellings.
+//! - **Surface-specific metrics** stay with their surface owner: Settings
+//!   spacing/control sizes in `opentaskbar-settings`, dock/flyout geometry in
+//!   `opentaskbar-ui`, and renderer capability in the native renderers.
+//!
+//! Resolution stays in [`crate::theme`] (one `ThemeSnapshot`, layered
+//! base < Windows < pack < overrides); this module defines values, not a second
+//! token store or resolver.
 
 use std::collections::BTreeMap;
 
@@ -178,13 +195,25 @@ impl Rgba {
     }
 }
 
+impl From<crate::Rgb> for Rgba {
+    fn from(rgb: crate::Rgb) -> Self {
+        Self::from_rgb(rgb.0, rgb.1, rgb.2)
+    }
+}
+
 /// Semantic typography roles shared across GPUI Settings, DirectComposition chips, and flyouts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeRole {
+    /// Large display text used by PlainUI's largest heading tier.
+    Display,
     PageTitle,
     SectionTitle,
+    /// Supporting headings between body and section titles.
+    Subheading,
     Body,
     Control,
+    /// Compact numeric values in Settings controls.
+    ControlNumeric,
     Compact,
     Caption,
     Metadata,
@@ -209,8 +238,18 @@ pub struct TypeSpec {
 }
 
 impl TypeRole {
+    /// Numeric roles request equal-width figures from the renderer when the font supports them.
+    pub const fn tabular_figures(self) -> bool {
+        matches!(self, Self::ControlNumeric | Self::ChipNumeric)
+    }
+
     pub const fn spec(self) -> TypeSpec {
         match self {
+            Self::Display => TypeSpec {
+                size_dip: 30.0,
+                line_dip: 40.0,
+                weight: 600,
+            },
             Self::PageTitle => TypeSpec {
                 size_dip: 24.0,
                 line_dip: 32.0,
@@ -219,6 +258,11 @@ impl TypeRole {
             Self::SectionTitle => TypeSpec {
                 size_dip: 18.0,
                 line_dip: 26.0,
+                weight: 600,
+            },
+            Self::Subheading => TypeSpec {
+                size_dip: 16.0,
+                line_dip: 24.0,
                 weight: 600,
             },
             Self::Body => TypeSpec {
@@ -230,6 +274,11 @@ impl TypeRole {
                 size_dip: 13.0,
                 line_dip: 18.0,
                 weight: 500,
+            },
+            Self::ControlNumeric => TypeSpec {
+                size_dip: 11.5,
+                line_dip: 16.0,
+                weight: 600,
             },
             Self::Compact => TypeSpec {
                 size_dip: 12.0,
@@ -278,6 +327,37 @@ impl TypeRole {
     }
 }
 
+/// Geometry of a horizontally centred shadow layer, in logical DIPs.
+/// Colour remains owned by the active surface palette.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowLayer {
+    pub offset_y: f32,
+    pub blur: f32,
+}
+
+/// Elevation geometry for floating Settings surfaces. Native glass retains its
+/// own compositor geometry and protected Dock and flyout surfaces are unchanged.
+pub struct ElevationTokens;
+
+impl ElevationTokens {
+    pub const PREVIEW: ShadowLayer = ShadowLayer {
+        offset_y: 2.0,
+        blur: 4.0,
+    };
+    pub const POPOVER: ShadowLayer = ShadowLayer {
+        offset_y: 10.0,
+        blur: 28.0,
+    };
+    pub const DIALOG_LIFT: ShadowLayer = ShadowLayer {
+        offset_y: 26.0,
+        blur: 80.0,
+    };
+    pub const DIALOG_CONTACT: ShadowLayer = ShadowLayer {
+        offset_y: 3.0,
+        blur: 12.0,
+    };
+}
+
 /// Standardized animation duration tokens (milliseconds). Under reduced motion these collapse to 0.
 pub struct MotionTokens;
 
@@ -294,10 +374,60 @@ impl MotionTokens {
     }
 }
 
+/// Shared interaction-state constants (opacity/alpha policy).
+///
+/// Renderer-specific hover treatments stay with their renderer; these are the
+/// values the design-owned theme defaults already use.
+pub struct InteractionTokens;
+
+impl InteractionTokens {
+    /// Pressed surfaces are the hover overlay at this alpha multiplier.
+    pub const PRESSED_HOVER_ALPHA_SCALE: f64 = 1.5;
+    pub const HOVER_OVERLAY_ALPHA_DARK: u8 = 0x22;
+    pub const HOVER_OVERLAY_ALPHA_LIGHT: u8 = 0x18;
+    pub const PRESSED_OVERLAY_ALPHA_DARK: u8 = 0x38;
+    pub const PRESSED_OVERLAY_ALPHA_LIGHT: u8 = 0x2A;
+
+    /// Hover overlay alpha for the active light/dark mode.
+    pub const fn hover_overlay_alpha(dark: bool) -> u8 {
+        if dark {
+            Self::HOVER_OVERLAY_ALPHA_DARK
+        } else {
+            Self::HOVER_OVERLAY_ALPHA_LIGHT
+        }
+    }
+
+    /// Pressed overlay alpha for the active light/dark mode.
+    pub const fn pressed_overlay_alpha(dark: bool) -> u8 {
+        if dark {
+            Self::PRESSED_OVERLAY_ALPHA_DARK
+        } else {
+            Self::PRESSED_OVERLAY_ALPHA_LIGHT
+        }
+    }
+}
+
 /// Standard ease-in-out curve (smoothstep) for time-normalized `t` in `0..=1`.
 pub fn ease_in_out(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// `f32` smoothstep ease-in-out curve shared by native animation paths.
+/// Clamps `t` to `0..=1`; `NaN` counts as the start (`0.0`).
+#[must_use]
+pub fn ease_in_out_f32(t: f32) -> f32 {
+    let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Shared cubic ease-out curve (`1 - (1 - t)^3`).
+/// Clamps `t` to `0..=1`; `NaN` counts as the start (`0.0`).
+#[must_use]
+pub fn cubic_ease_out(t: f32) -> f32 {
+    let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
+    let inv = 1.0 - t;
+    1.0 - inv * inv * inv
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1252,6 +1382,18 @@ pub fn editor_token_kind(key: &str) -> Option<TokenKind> {
         .iter()
         .find(|token| token.key.eq_ignore_ascii_case(key))
         .map(|token| token.kind)
+}
+
+/// Canonical registered spelling of `key`, or `None` when it is not a registered
+/// editor token.
+///
+/// Token lookup is case-insensitive but the resolved map is case-sensitive, so
+/// every producer must store the canonical spelling instead of the authored one.
+pub fn canonical_editor_key(key: &str) -> Option<&'static str> {
+    EDITOR_TOKENS
+        .iter()
+        .find(|token| token.key.eq_ignore_ascii_case(key))
+        .map(|token| token.key)
 }
 
 /// Number of registered editor tokens.

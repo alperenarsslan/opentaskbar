@@ -11,7 +11,7 @@ use crate::plainui_theme::rgba_u32_to_hsla;
 use crate::*;
 
 // Keep the registry order used for dock placement independent of the catalog.
-fn pair_live_cards(cards: &mut [&widgets::WidgetDescriptor]) {
+fn pair_live_cards(cards: &mut [widgets::WidgetDescriptorHandle]) {
     for platform in ["twitch", "kick"] {
         let Some(live) = cards.iter().position(|card| card.id == platform) else {
             continue;
@@ -92,25 +92,36 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
         return;
     };
     s.dynamic_island_placements
-        .retain(|key, _| !dynamic_island::same_widget_id(key, id));
+        .retain(|key, _| !dynamic_island::same_widget_id(key, id.as_str()));
     write_density_override(
         s,
-        &settings::canonical_widget_setting_id(id),
+        &settings::canonical_widget_setting_id(id.as_str()),
         WidgetDensityMode::Auto,
     );
-    let keys: &[&str] = match id {
+    // Covers every location of the widget; a no-op for widgets without chip looks.
+    s.set_chip_look(id.as_str(), settings::ChipLook::Original);
+    let keys: &[&str] = match id.as_str() {
         "clock" => {
             s.clock_24_hour = defaults.clock_24_hour;
             s.clock_show_seconds = defaults.clock_show_seconds;
             s.date_style = defaults.date_style;
             s.clock_date_layout = defaults.clock_date_layout;
             s.date_format = defaults.date_format;
+            s.clock_appearance = defaults.clock_appearance;
+            &[]
+        }
+        "powermode" => {
+            s.power_mode_appearance = defaults.power_mode_appearance;
+            s.power_mode_label_mode = defaults.power_mode_label_mode;
+            s.power_mode_color_emphasis = defaults.power_mode_color_emphasis;
             &[]
         }
         "weather" => {
             s.weather_city = defaults.weather_city;
             s.weather_place = defaults.weather_place;
             s.weather_unit = defaults.weather_unit;
+            s.weather_appearance = defaults.weather_appearance;
+            s.weather_detail_mode = defaults.weather_detail_mode;
             &["WeatherCompactMode"]
         }
         "prayer" => {
@@ -127,9 +138,13 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
         }
         "stats" => {
             s.stats_meters = defaults.stats_meters;
+            s.stats_appearance = defaults.stats_appearance;
+            s.stats_alert_colors = defaults.stats_alert_colors;
+            s.stats_temperature_unit = defaults.stats_temperature_unit;
             &[]
         }
         "bluetoothbattery" => {
+            s.wireless_battery_appearance = defaults.wireless_battery_appearance;
             s.wireless_battery_low_threshold = defaults.wireless_battery_low_threshold;
             s.wireless_battery_poll_seconds = defaults.wireless_battery_poll_seconds;
             s.wireless_battery_listen_only = defaults.wireless_battery_listen_only;
@@ -138,6 +153,7 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
         }
         "media" => {
             s.reset_media_ambient_settings();
+            s.reset_media_style_settings();
             &[
                 "MediaWaveformEnabled",
                 "MediaLyricsEnabled",
@@ -160,8 +176,28 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
             s.markets_primary_symbol = defaults.markets_primary_symbol;
             &["MarketsExtraSymbols"]
         }
-        "storage" => &["StorageCompactMode"],
-        "netspeed" => &["NetSpeedCompactMode", "NetSpeedPerAppUsage"],
+        "screentime" => &[
+            opentaskbar_core::settings::DockSettings::SCREEN_TIME_TRACKING_SETTING,
+            opentaskbar_core::settings::DockSettings::SCREEN_TIME_STYLE_SETTING,
+            opentaskbar_core::settings::DockSettings::SCREEN_TIME_DAILY_GOAL_SECS_SETTING,
+            opentaskbar_core::settings::DockSettings::SCREEN_TIME_DURATION_FORMAT_SETTING,
+        ],
+        "storage" => {
+            s.storage_appearance = defaults.storage_appearance;
+            s.storage_drive_filter = defaults.storage_drive_filter;
+            s.storage_metric = defaults.storage_metric;
+            s.storage_capacity_unit = defaults.storage_capacity_unit;
+            s.storage_alert_colors = defaults.storage_alert_colors;
+            &["StorageCompactMode"]
+        }
+        "netspeed" => {
+            s.net_speed_appearance = defaults.net_speed_appearance;
+            s.net_speed_unit = defaults.net_speed_unit;
+            s.net_speed_poll_seconds = defaults.net_speed_poll_seconds;
+            s.net_speed_show_icon = defaults.net_speed_show_icon;
+            s.net_speed_show_decimals = defaults.net_speed_show_decimals;
+            &["NetSpeedCompactMode", "NetSpeedPerAppUsage"]
+        }
         "audio" => &[
             widgets::AUDIO_WHEEL_VOLUME_SETTING,
             widgets::VOLUME_WHEEL_STEP_SETTING,
@@ -232,8 +268,16 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
             ] {
                 s.extra.remove(&ai::provider_setting_key(key, id));
             }
+            s.set_ai_widget_style(id, opentaskbar_core::settings::AiWidgetStyle::default());
             if id == "aiusage_claude" {
                 s.extra.remove(ai::AI_CLAUDE_OPEN_APP_SETTING);
+            }
+            if id == "aiusage_opencode" {
+                s.opencode_appearance = defaults.opencode_appearance;
+                s.opencode_focus_period = defaults.opencode_focus_period;
+                s.opencode_warning_threshold = defaults.opencode_warning_threshold;
+                s.opencode_show_reset = defaults.opencode_show_reset;
+                s.opencode_compact = defaults.opencode_compact;
             }
             &[]
         }
@@ -246,12 +290,12 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
 
 impl SettingsView {
     fn reset_widget_editor(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.widget_panel.as_ref().map(|panel| panel.editor) else {
+        let Some(editor) = self.widget_panel.as_ref().map(|panel| panel.editor.clone()) else {
             return;
         };
         self.cancel_stepper_edit(cx);
         self.open_dropdown = None;
-        reset_widget_settings(&mut self.settings, editor);
+        reset_widget_settings(&mut self.settings, editor.clone());
         self.sync_widget_editor_inputs(editor, cx);
         self.auto_save(cx);
     }
@@ -269,14 +313,14 @@ impl SettingsView {
         let scope = segmented_item(
             t,
             self.resolve_is_dark(),
-            loc::t("WidgetDensity"),
+            loc::t(loc::Key::WidgetDensity),
             self.switch_focus_handle(&"widget-density-scope".into(), cx),
             usize::from(per_widget),
             [
-                ("widget-density-scope-general", loc::t("General")),
+                ("widget-density-scope-general", loc::t(loc::Key::General)),
                 (
                     "widget-density-scope-per-widget",
-                    loc::t("WidgetDensityPerWidget"),
+                    loc::t(loc::Key::WidgetDensityPerWidget),
                 ),
             ],
             move |index, win, app| select(&index, win, app),
@@ -286,8 +330,8 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E8B0}"),
-                loc::t("WidgetDensity"),
-                Some(loc::t("SettingDescWidgetDensityScope").into()),
+                loc::t(loc::Key::WidgetDensity),
+                Some(loc::t(loc::Key::SettingDescWidgetDensityScope).into()),
                 scope,
                 SettingRowLayout::Inline,
             )
@@ -295,9 +339,12 @@ impl SettingsView {
         ];
         if !per_widget {
             let density_opts: Vec<DropdownOption> = [
-                (WidgetDensityMode::Auto, loc::t("WidgetDensityAuto")),
-                (WidgetDensityMode::Compact, loc::t("WidgetDensityCompact")),
-                (WidgetDensityMode::Full, loc::t("WidgetDensityFull")),
+                (WidgetDensityMode::Auto, loc::t(loc::Key::WidgetDensityAuto)),
+                (
+                    WidgetDensityMode::Compact,
+                    loc::t(loc::Key::WidgetDensityCompact),
+                ),
+                (WidgetDensityMode::Full, loc::t(loc::Key::WidgetDensityFull)),
             ]
             .into_iter()
             .map(|(mode, label)| {
@@ -321,7 +368,7 @@ impl SettingsView {
                 Some("WidgetDensityCompact"),
                 t,
                 Some("\u{E80A}"),
-                loc::t("General"),
+                loc::t(loc::Key::General),
                 None,
                 self.make_dropdown("widget-density", t, density_opts, cx),
                 SettingRowLayout::Inline,
@@ -331,11 +378,11 @@ impl SettingsView {
         let trigger_opts: Vec<DropdownOption> = [
             (
                 opentaskbar_core::settings::WidgetFlyoutTrigger::Click,
-                loc::t("WidgetFlyoutTriggerClick"),
+                loc::t(loc::Key::WidgetFlyoutTriggerClick),
             ),
             (
                 opentaskbar_core::settings::WidgetFlyoutTrigger::Hover,
-                loc::t("WidgetFlyoutTriggerHover"),
+                loc::t(loc::Key::WidgetFlyoutTriggerHover),
             ),
         ]
         .into_iter()
@@ -360,8 +407,8 @@ impl SettingsView {
             Some("WidgetFlyoutTrigger"),
             t,
             Some("\u{E8B0}"),
-            loc::t("WidgetFlyoutTrigger"),
-            Some(loc::t("SettingDescWidgetFlyoutTrigger").into()),
+            loc::t(loc::Key::WidgetFlyoutTrigger),
+            Some(loc::t(loc::Key::SettingDescWidgetFlyoutTrigger).into()),
             self.make_dropdown("widget-flyout-trigger", t, trigger_opts, cx),
             SettingRowLayout::Inline,
         ));
@@ -379,8 +426,8 @@ impl SettingsView {
             Some("ShrinkPriority"),
             t,
             Some("\u{E80A}"),
-            loc::t("ShrinkPriority"),
-            Some(loc::t("ShrinkPriorityDesc").into()),
+            loc::t(loc::Key::ShrinkPriority),
+            Some(loc::t(loc::Key::ShrinkPriorityDesc).into()),
             shrink_priority,
             SettingRowLayout::Inline,
         ));
@@ -411,13 +458,14 @@ impl SettingsView {
             self.settings_motion_reduced() || self.search_transition.active,
         );
         let entries = (!query.is_empty()).then(|| self.search_catalog());
-        let mut matches = HashSet::new();
+        let mut matches: HashSet<String> = HashSet::new();
         if let Some(entries) = &entries {
             let mut general = false;
             for entry in settings_search::search_widgets(entries, query) {
                 if let Some(id) = entry
                     .expand_widget
-                    .or_else(|| entry.row_id.strip_prefix("widget-"))
+                    .clone()
+                    .or_else(|| entry.row_id.strip_prefix("widget-").map(str::to_owned))
                 {
                     matches.insert(id);
                 } else {
@@ -432,7 +480,7 @@ impl SettingsView {
                         div().w_full().opacity(opacity).child(
                             Button::with_id(
                                 "widget-general-result",
-                                loc::t("WidgetGeneralSettings"),
+                                loc::t(loc::Key::WidgetGeneralSettings),
                             )
                             .variant(PlainButtonVariant::Secondary)
                             .size(PlainButtonSize::Md)
@@ -451,11 +499,12 @@ impl SettingsView {
             if !matches!(self.widget_category, "All" | "Active") && self.widget_category != cat {
                 continue;
             }
-            let mut items: Vec<&'static widgets::WidgetDescriptor> = widgets::catalog_widgets()
+            let mut items: Vec<widgets::WidgetDescriptorHandle> = widgets::catalog_widgets()
                 .filter(|w| w.category == cat)
-                .filter(|w| entries.is_none() || matches.contains(w.id))
+                .filter(|w| entries.is_none() || matches.contains(w.id.as_ref()))
                 .filter(|w| {
-                    self.widget_category != "Active" || self.settings.is_widget_enabled(w.id)
+                    self.widget_category != "Active"
+                        || self.settings.is_widget_enabled(w.id.as_ref())
                 })
                 .collect();
             if cat == "Productivity" {
@@ -464,7 +513,7 @@ impl SettingsView {
             if items.is_empty() {
                 continue;
             }
-            let slot = grid.show(Key::Heading(cat), now);
+            let slot = grid.show(Key::Heading(cat.to_owned()), now);
             let opacity = slot.opacity;
             out.push(
                 slot.wrap(
@@ -502,7 +551,7 @@ impl SettingsView {
                     .gap(px(widget_card::COLUMN_GAP));
                 // Give GPUI a definite measurement width even on a partially filled row.
                 for widget in cards {
-                    let slot = grid.show(Key::Card(widget.id), now);
+                    let slot = grid.show(Key::Card(widget.id.to_string()), now);
                     let opacity = slot.opacity;
                     row = row.child(
                         slot.wrap(
@@ -511,7 +560,7 @@ impl SettingsView {
                                 .w(px(slot_width))
                                 .min_w_0()
                                 .flex()
-                                .child(self.render_widget_card(widget.id, 1.0, t, cx)),
+                                .child(self.render_widget_card(widget.id.as_ref(), 1.0, t, cx)),
                             scroll,
                         ),
                     );
@@ -521,7 +570,7 @@ impl SettingsView {
         }
         if out.is_empty() {
             out.push(
-                Typography::new(loc::t("SettingsSearchEmpty"))
+                Typography::new(loc::t(loc::Key::SettingsSearchEmpty))
                     .color(SemanticColor::MutedForeground)
                     .style(
                         Style::new()
@@ -588,10 +637,11 @@ impl SettingsView {
             .overflow_y_scroll()
             .track_scroll(&panel.scroll);
         let mut rows = Vec::new();
-        match panel.editor {
+        match &panel.editor {
             WidgetEditor::General => {
-                heading =
-                    heading.child(widget_editor_heading_title(loc::t("WidgetGeneralSettings")));
+                heading = heading.child(widget_editor_heading_title(loc::t(
+                    loc::Key::WidgetGeneralSettings,
+                )));
                 rows = self.render_general_widget_rows(t, cx);
             }
             WidgetEditor::Widget(id) => {
@@ -608,7 +658,7 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E8A1}"),
-                        loc::t("DynamicIslandWidgetLocation"),
+                        loc::t(loc::Key::DynamicIslandWidgetLocation),
                         None,
                         self.render_widget_placement_dropdown(
                             format!("widget-placement-{id}"),
@@ -635,7 +685,7 @@ impl SettingsView {
                 ..ButtonStyleOverride::default()
             })
             .style(Style::new().rounded(6.0))
-            .accessible_label(loc::t("Cancel"))
+            .accessible_label(loc::t(loc::Key::Cancel))
             .on_click(
                 cx.listener(|this, _, window, cx| this.finish_widget_editor(false, window, cx)),
             ),
@@ -651,7 +701,7 @@ impl SettingsView {
             .border_t_1()
             .border_color(rgba(t.border))
             .child(
-                Button::with_id("widget-editor-reset", loc::t("ThemeEditorReset"))
+                Button::with_id("widget-editor-reset", loc::t(loc::Key::ThemeEditorReset))
                     .variant(PlainButtonVariant::Secondary)
                     .size(PlainButtonSize::Md)
                     .style_override(crate::plainui_theme::secondary_button_override(t))
@@ -659,7 +709,7 @@ impl SettingsView {
             )
             .child(div().flex_1())
             .child(
-                Button::with_id("widget-editor-cancel", loc::t("Cancel"))
+                Button::with_id("widget-editor-cancel", loc::t(loc::Key::Cancel))
                     .variant(PlainButtonVariant::Secondary)
                     .size(PlainButtonSize::Md)
                     .style_override(crate::plainui_theme::secondary_button_override(t))
@@ -668,7 +718,7 @@ impl SettingsView {
                     })),
             )
             .child(
-                Button::with_id("widget-editor-apply", loc::t("Ok"))
+                Button::with_id("widget-editor-apply", loc::t(loc::Key::Ok))
                     .variant(PlainButtonVariant::Solid)
                     .size(PlainButtonSize::Md)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -756,8 +806,25 @@ mod tests {
             .dynamic_island_placements
             .insert("Clock".into(), "island".into());
         write_density_override(&mut settings, "Clock", WidgetDensityMode::Compact);
-        reset_widget_settings(&mut settings, WidgetEditor::Widget("clock"));
+        reset_widget_settings(&mut settings, WidgetEditor::Widget("clock".to_owned()));
         assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn wireless_reset_restores_classic() {
+        let mut settings = DockSettings {
+            wireless_battery_appearance:
+                opentaskbar_core::settings::WirelessBatteryAppearance::Ring,
+            ..DockSettings::default()
+        };
+        reset_widget_settings(
+            &mut settings,
+            WidgetEditor::Widget("bluetoothbattery".to_owned()),
+        );
+        assert_eq!(
+            settings.wireless_battery_appearance,
+            opentaskbar_core::settings::WirelessBatteryAppearance::Classic
+        );
     }
 
     #[test]
@@ -776,5 +843,285 @@ mod tests {
     fn backdrop_click_yields_to_open_dropdown_before_dismissing_editor() {
         assert!(!should_dismiss_widget_panel_on_backdrop_click(true));
         assert!(should_dismiss_widget_panel_on_backdrop_click(false));
+    }
+
+    #[test]
+    fn reset_restores_netspeed_appearance_and_options_to_defaults() {
+        use opentaskbar_core::settings::{NetSpeedAppearance, NetSpeedUnit};
+        let mut settings = DockSettings::default();
+        settings.set_widget_enabled("netspeed", true);
+        let expected = settings.clone();
+        settings.net_speed_appearance = NetSpeedAppearance::FilledCapsule;
+        settings.net_speed_unit = NetSpeedUnit::Bits;
+        settings.net_speed_poll_seconds = 5;
+        settings.net_speed_show_icon = false;
+        settings.net_speed_show_decimals = false;
+        settings
+            .extra
+            .insert("NetSpeedCompactMode".into(), serde_json::Value::Bool(true));
+        settings
+            .extra
+            .insert("NetSpeedPerAppUsage".into(), serde_json::Value::Bool(true));
+        reset_widget_settings(&mut settings, WidgetEditor::Widget("netspeed".to_owned()));
+        assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn reset_restores_stats_and_storage_style_customizations_to_original() {
+        use opentaskbar_core::settings::{
+            StorageAppearance, StorageCapacityUnit, StorageMetric, SystemStatsAppearance,
+            TemperatureUnit,
+        };
+        let mut settings = DockSettings {
+            weather_unit: TemperatureUnit::Fahrenheit,
+            stats_appearance: SystemStatsAppearance::Rings,
+            stats_alert_colors: false,
+            stats_temperature_unit: Some(TemperatureUnit::Celsius),
+            stats_meters: 1,
+            storage_appearance: StorageAppearance::DriveBar,
+            storage_drive_filter: "D".to_owned(),
+            storage_metric: StorageMetric::Percent,
+            storage_capacity_unit: StorageCapacityUnit::GbOnly,
+            storage_alert_colors: false,
+            ..Default::default()
+        };
+
+        reset_widget_settings(&mut settings, WidgetEditor::Widget("stats".to_owned()));
+        assert_eq!(settings.stats_appearance, SystemStatsAppearance::Original);
+        assert!(settings.stats_alert_colors);
+        assert_eq!(settings.stats_temperature_unit, None);
+        assert_eq!(settings.weather_unit, TemperatureUnit::Fahrenheit);
+        assert_eq!(settings.storage_appearance, StorageAppearance::DriveBar);
+
+        reset_widget_settings(&mut settings, WidgetEditor::Widget("storage".to_owned()));
+        assert_eq!(settings.storage_appearance, StorageAppearance::Original);
+        assert_eq!(settings.storage_drive_filter, "");
+        assert_eq!(settings.storage_metric, StorageMetric::Free);
+        assert_eq!(settings.storage_capacity_unit, StorageCapacityUnit::Auto);
+        assert!(settings.storage_alert_colors);
+    }
+
+    #[test]
+    fn reset_media_widget_restores_style_and_title_width_to_original_defaults() {
+        use opentaskbar_core::settings::{MediaChipStyle, MediaTitleWidth};
+        let mut settings = DockSettings::default();
+        settings.set_widget_enabled("media", true);
+        let expected = settings.clone();
+        settings.set_media_chip_style(MediaChipStyle::CoverRing);
+        settings.set_media_title_width(MediaTitleWidth::Wide);
+        settings.set_media_color_intensity(65);
+        reset_widget_settings(&mut settings, WidgetEditor::Widget("media".to_owned()));
+        assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn reset_opencode_restores_defaults_without_touching_other_ai_providers() {
+        use opentaskbar_core::settings::{OpenCodeAppearance, OpenCodeFocusPeriod};
+        let mut settings = DockSettings::default();
+        settings.set_widget_enabled("aiusage_opencode", true);
+        settings.extra.insert(
+            "AiUsageRingOverrides".into(),
+            serde_json::json!({
+                "aiusage_claude": "Weekly",
+                "aiusage_opencode": "Session"
+            }),
+        );
+        let mut expected = settings.clone();
+        expected.extra.insert(
+            "AiUsageRingOverrides".into(),
+            serde_json::json!({ "aiusage_claude": "Weekly" }),
+        );
+
+        settings.opencode_appearance = OpenCodeAppearance::Reset;
+        settings.opencode_focus_period = OpenCodeFocusPeriod::Monthly;
+        settings.opencode_warning_threshold = 90;
+        settings.opencode_show_reset = false;
+        settings.opencode_compact = true;
+
+        reset_widget_settings(
+            &mut settings,
+            WidgetEditor::Widget("aiusage_opencode".to_owned()),
+        );
+        assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn reset_ai_provider_clears_only_its_own_style() {
+        use opentaskbar_core::settings::{AiChipAppearance, AiWidgetStyle};
+        let style = |appearance| AiWidgetStyle {
+            appearance,
+            show_reset: false,
+        };
+        let mut settings = DockSettings::default();
+        settings.set_ai_widget_style("aiusage_codex", style(AiChipAppearance::Columns));
+        let expected = settings.clone();
+        settings.set_ai_widget_style("aiusage_claude", style(AiChipAppearance::Rings));
+        reset_widget_settings(
+            &mut settings,
+            WidgetEditor::Widget("aiusage_claude".to_owned()),
+        );
+        assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn reset_restores_the_original_chip_look_of_one_widget_and_all_its_locations() {
+        use opentaskbar_core::settings::ChipLook;
+        let mut settings = DockSettings::default();
+        settings.set_chip_look("focus", ChipLook::Ring);
+        let expected = settings.clone();
+        for id in ["countdown", "dayprogress", "prayer", "stopwatch"] {
+            settings.set_chip_look(id, ChipLook::Minimal);
+            reset_widget_settings(&mut settings, WidgetEditor::Widget(id.to_owned()));
+            assert_eq!(settings, expected, "{id}");
+        }
+        for (id, look) in [
+            ("battery", ChipLook::Bar),
+            ("audio", ChipLook::Slider),
+            ("brightness", ChipLook::Icon),
+            ("quicksettings", ChipLook::Count),
+            ("keyboard", ChipLook::Keycap),
+            ("awake", ChipLook::Stripe),
+            ("screenshot", ChipLook::Split),
+            ("currency:EUR-TRY", ChipLook::Trend),
+            ("crypto:ETH", ChipLook::Arrow),
+            ("stockmarket", ChipLook::Badge),
+            ("dev_github_notifications", ChipLook::Count),
+            ("dev_github_activity", ChipLook::Streak),
+            ("dev_github_overview", ChipLook::Capsule),
+            ("githubactivity@primary", ChipLook::Stacked),
+            ("gitstatus@primary", ChipLook::Commit),
+            ("dev_resend", ChipLook::Badge),
+            ("dev_linear", ChipLook::Capsule),
+            ("dev_supabase", ChipLook::Stacked),
+            ("dev_leetcode", ChipLook::Days),
+            ("dev_plausible", ChipLook::Bar),
+            ("dev_datafast", ChipLook::Trend),
+            ("dev_dub", ChipLook::Dot),
+            ("twitch", ChipLook::Stacked),
+            ("kick", ChipLook::Count),
+            ("social_youtube", ChipLook::Labels),
+            ("social_twitch", ChipLook::Badge),
+            ("social_kick", ChipLook::Minimal),
+            ("social_instagram", ChipLook::Split),
+            ("social_x", ChipLook::Single),
+            ("quicknotes", ChipLook::Badge),
+            ("stickynotes", ChipLook::Capsule),
+            ("todo", ChipLook::Stripe),
+            ("filedrop", ChipLook::Stacked),
+            ("clipboardhistory", ChipLook::Icon),
+            ("email:1", ChipLook::Minimal),
+            ("custom:usd-try", ChipLook::Ring),
+        ] {
+            settings.set_chip_look(id, look);
+            assert_ne!(settings, expected, "{id}");
+            let widget = if id.starts_with("custom:") {
+                id
+            } else {
+                id.split([':', '@']).next().unwrap_or(id)
+            };
+            reset_widget_settings(&mut settings, WidgetEditor::Widget(widget.to_owned()));
+            assert_eq!(settings, expected, "{id}");
+        }
+        settings.set_chip_look("worldclock", ChipLook::City);
+        settings.set_chip_look("worldclock@tokyo", ChipLook::UtcBadge);
+        reset_widget_settings(&mut settings, WidgetEditor::Widget("worldclock".to_owned()));
+        assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn resetting_screen_time_restores_style_goal_format_and_tracking() {
+        use opentaskbar_core::settings::{ScreenTimeChipStyle, ScreenTimeDurationFormat};
+
+        let mut settings = DockSettings::default();
+        settings.set_widget_enabled("screentime", true);
+        settings.set_screen_time_chip_style(ScreenTimeChipStyle::FocusCapsule);
+        settings.set_screen_time_daily_goal_secs(10 * 3600);
+        settings.set_screen_time_duration_format(ScreenTimeDurationFormat::Decimal);
+        settings.set_screen_time_tracking_enabled(false);
+
+        reset_widget_settings(&mut settings, WidgetEditor::Widget("screentime".to_owned()));
+
+        assert!(settings.is_widget_enabled("screentime"));
+        assert_eq!(
+            settings.screen_time_chip_style(),
+            ScreenTimeChipStyle::AppStack
+        );
+        assert_eq!(
+            settings.screen_time_daily_goal_secs(),
+            DockSettings::SCREEN_TIME_DAILY_GOAL_DEFAULT_SECS
+        );
+        assert_eq!(
+            settings.screen_time_duration_format(),
+            ScreenTimeDurationFormat::Short
+        );
+        assert!(settings.screen_time_tracking_enabled());
+    }
+
+    #[test]
+    fn weather_reset_restores_appearance_and_detail_mode() {
+        use opentaskbar_core::settings::{WeatherAppearance, WeatherDetailMode};
+
+        let mut settings = DockSettings {
+            weather_appearance: WeatherAppearance::Hourly,
+            weather_detail_mode: WeatherDetailMode::PrecipWind,
+            weather_unit: opentaskbar_core::settings::TemperatureUnit::Fahrenheit,
+            ..DockSettings::default()
+        };
+        settings
+            .extra
+            .insert("WeatherCompactMode".into(), serde_json::Value::Bool(true));
+        reset_widget_settings(&mut settings, WidgetEditor::Widget("weather".to_owned()));
+        assert_eq!(settings.weather_appearance, WeatherAppearance::Original);
+        assert_eq!(settings.weather_detail_mode, WeatherDetailMode::City);
+        assert_eq!(
+            settings.weather_unit,
+            opentaskbar_core::settings::TemperatureUnit::Celsius
+        );
+        assert!(!settings.extra.contains_key("WeatherCompactMode"));
+    }
+
+    #[test]
+    fn reset_restores_clock_and_power_mode_appearances_independently() {
+        use opentaskbar_core::settings::{
+            ClockAppearance, ClockDateFormat, ClockDateLayout, ClockDateStyle, PowerModeAppearance,
+            PowerModeLabelMode,
+        };
+        let defaults = DockSettings::default();
+        let mut settings = DockSettings {
+            clock_24_hour: !defaults.clock_24_hour,
+            clock_show_seconds: !defaults.clock_show_seconds,
+            date_style: ClockDateStyle::NumericDate,
+            clock_date_layout: ClockDateLayout::Below,
+            date_format: ClockDateFormat::YyyyMmDd,
+            clock_appearance: ClockAppearance::AnalogDial,
+            power_mode_appearance: PowerModeAppearance::DualStack,
+            power_mode_label_mode: PowerModeLabelMode::Plan,
+            power_mode_color_emphasis: true,
+            ..Default::default()
+        };
+
+        reset_widget_settings(&mut settings, WidgetEditor::Widget("clock".to_owned()));
+        assert_eq!(settings.clock_24_hour, defaults.clock_24_hour);
+        assert_eq!(settings.clock_show_seconds, defaults.clock_show_seconds);
+        assert_eq!(settings.date_style, defaults.date_style);
+        assert_eq!(settings.clock_date_layout, defaults.clock_date_layout);
+        assert_eq!(settings.date_format, defaults.date_format);
+        assert_eq!(settings.clock_appearance, ClockAppearance::Original);
+        assert_eq!(
+            settings.power_mode_appearance,
+            PowerModeAppearance::DualStack
+        );
+        assert_eq!(settings.power_mode_label_mode, PowerModeLabelMode::Plan);
+        assert!(settings.power_mode_color_emphasis);
+
+        settings.clock_appearance = ClockAppearance::DayProgress;
+        reset_widget_settings(&mut settings, WidgetEditor::Widget("powermode".to_owned()));
+        assert_eq!(settings.clock_appearance, ClockAppearance::DayProgress);
+        assert_eq!(
+            settings.power_mode_appearance,
+            PowerModeAppearance::GaugeLabel
+        );
+        assert_eq!(settings.power_mode_label_mode, PowerModeLabelMode::Short);
+        assert!(!settings.power_mode_color_emphasis);
     }
 }

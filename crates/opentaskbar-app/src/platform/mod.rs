@@ -7,9 +7,10 @@
 
 pub use opentaskbar_platform::{
     command_bridge, core_audio, explorer_tray, hud_monitor, jumplist, live_tray, logon_task,
-    notification_listener, pins, privacy_dots, radio, render_mode, shell_files, shell_shortcuts_ex,
-    start_menu_state, startup_registration, taskbar_overlay, taskbar_pin_monitor, toast, tray_host,
-    update, uri_protocol, volume_watch, win32_ex, win32_helpers,
+    notification_listener, pins, power_mode, privacy_dots, radio, render_mode, shell_files,
+    shell_shortcuts_ex, start_menu_state, startup_registration, taskbar_overlay,
+    taskbar_pin_monitor, toast, tray_host, update, uri_protocol, volume_watch, win32_ex,
+    win32_helpers,
 };
 
 pub mod gpu_preference;
@@ -62,18 +63,21 @@ pub mod win32 {
 /// receives the finished label as data).
 pub(crate) fn widget_settings_menu_label(widget_id: &str) -> String {
     if let Some(desc) = crate::widgets::registry::widget_descriptor(widget_id) {
-        let localized = opentaskbar_core::i18n::t(desc.name_key);
-        let widget_label = if localized.is_empty() || localized == desc.name_key {
-            desc.name
+        let localized = opentaskbar_core::i18n::t(desc.name_key.as_ref());
+        let widget_label = if localized.is_empty() || localized == desc.name_key.as_ref() {
+            desc.name.as_ref()
         } else {
-            localized.as_str()
+            localized
         };
-        format!("{widget_label} — {}", opentaskbar_core::i18n::t("Settings"))
+        format!(
+            "{widget_label} — {}",
+            opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::Settings)
+        )
     } else {
         format!(
             "{} — {}",
-            opentaskbar_core::i18n::t("Widgets"),
-            opentaskbar_core::i18n::t("Settings")
+            opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::Widgets),
+            opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::Settings)
         )
     }
 }

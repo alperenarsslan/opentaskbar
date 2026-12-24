@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::*;
+use opentaskbar_design::tokens::{ElevationTokens, TypeRole};
 
 const SV_FIELD_W: f32 = 384.0;
 const SV_FIELD_H: f32 = 144.0;
@@ -284,10 +285,10 @@ impl SettingsView {
         let alpha_pct = ((f32::from(self.brush_alpha) / 255.0) * 100.0).round() as i32;
 
         let modal_title = match self.brush_picker_target {
-            BrushPickerTarget::ThemeToken => loc::t("ThemeBrushPicker"),
-            BrushPickerTarget::BorderSurface(_) => loc::t("BorderColorLabel"),
+            BrushPickerTarget::ThemeToken => loc::t(loc::Key::ThemeBrushPicker),
+            BrushPickerTarget::BorderSurface(_) => loc::t(loc::Key::BorderColorLabel),
             BrushPickerTarget::ShellButton(kind) => loc::t(shell_color_key(kind)),
-            BrushPickerTarget::DynamicIslandBackground => loc::t("DynamicIslandBackground"),
+            BrushPickerTarget::DynamicIslandBackground => loc::t(loc::Key::DynamicIslandBackground),
         };
 
         // 2D Saturation / Value field (Figma-style crisp interactive square).
@@ -312,7 +313,7 @@ impl SettingsView {
             .track_focus(&sv_focus)
             .tab_index(0)
             .role(gpui::Role::Slider)
-            .aria_label(modal_title.clone())
+            .aria_label(modal_title)
             .aria_value(active_color.hex())
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 // The SV field is the keyboard path for saturation/value now
@@ -437,7 +438,7 @@ impl SettingsView {
                 RAMP_STEPS,
                 move |f| ramp_between(alpha_start, alpha_end, f),
                 BrushComponent::Alpha,
-                Some(loc::t("SurfaceOpacityLabel").into()),
+                Some(loc::t(loc::Key::SurfaceOpacityLabel).into()),
                 self.switch_focus_handle(&gpui::ElementId::from("figma-alpha-slider"), cx),
                 cx.entity().downgrade(),
             ));
@@ -491,22 +492,15 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .rounded(px(14.0))
+            .rounded(px(crate::components::DIALOG_RADIUS))
             .bg(rgba(menu_fill))
             .when(menu_border_w > 0.0, |el| {
                 el.border(px(menu_border_w)).border_color(rgba(menu_border))
             })
-            .shadow(vec![gpui::BoxShadow {
-                color: crate::group_editor::shadow_hsla(if is_dark {
-                    0x0000_0073
-                } else {
-                    0x0000_0033
-                }),
-                blur_radius: px(28.0),
-                spread_radius: px(0.0),
-                offset: gpui::point(px(0.0), px(10.0)),
-                inset: false,
-            }])
+            .shadow(vec![crate::components::shadow_layer(
+                crate::group_editor::shadow_hsla(if is_dark { 0x0000_0073 } else { 0x0000_0033 }),
+                ElevationTokens::POPOVER,
+            )])
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             });
@@ -522,7 +516,7 @@ impl SettingsView {
                 .child(
                     div().flex().items_center().gap(px(8.0)).child(
                         div()
-                            .text_size(px(fonts::scaled_size(14.0)))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Body)))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgba(t.text_primary))
                             .child(modal_title),
@@ -590,12 +584,12 @@ impl SettingsView {
             modal = modal.child(segmented_item(
                 t,
                 is_dark,
-                loc::t("Gradient"),
+                loc::t(loc::Key::Gradient),
                 mode_focus,
                 usize::from(is_gradient),
                 [
-                    ("figma-mode-solid", loc::t("SurfaceSolid")),
-                    ("figma-mode-gradient", loc::t("Gradient")),
+                    ("figma-mode-solid", loc::t(loc::Key::SurfaceSolid)),
+                    ("figma-mode-gradient", loc::t(loc::Key::Gradient)),
                 ],
                 move |index, window, app| select_mode(&index, window, app),
             ));
@@ -678,7 +672,7 @@ impl SettingsView {
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .role(gpui::Role::Slider)
-                .aria_label(loc::t("Gradient"))
+                .aria_label(loc::t(loc::Key::Gradient))
                 .aria_value(selected_color.hex())
                 .aria_numeric_value(self.brush_selected_stop as f64)
                 .aria_min_numeric_value(0.0)
@@ -739,7 +733,7 @@ impl SettingsView {
                                 .child(button_with_state(
                                     "figma-stop-add",
                                     t,
-                                    loc::t("ColorAddStop"),
+                                    loc::t(loc::Key::ColorAddStop),
                                     ButtonVariant::Secondary,
                                     self.brush_stops.len() < MAX_GRADIENT_STOPS,
                                     cx.listener(|this, _, _, cx| this.add_brush_stop(cx)),
@@ -747,7 +741,7 @@ impl SettingsView {
                                 .child(button_with_state(
                                     "figma-stop-remove",
                                     t,
-                                    loc::t("ColorRemove"),
+                                    loc::t(loc::Key::ColorRemove),
                                     ButtonVariant::DangerSubtle,
                                     self.brush_stops.len() > 2,
                                     cx.listener(|this, _, _, cx| this.remove_brush_stop(cx)),
@@ -755,7 +749,7 @@ impl SettingsView {
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(px(fonts::scaled_role_size(TypeRole::Metadata)))
                                 .text_color(rgba(t.text_secondary))
                                 .child(format!(
                                     "{}/{}",
@@ -772,9 +766,9 @@ impl SettingsView {
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(fonts::scaled_size(12.0)))
+                                .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                                 .text_color(rgba(t.text_secondary))
-                                .child(loc::t("ColorAngle")),
+                                .child(loc::t(loc::Key::ColorAngle)),
                         )
                         .child(self.setting_slider(
                             "figma-brush-angle",
@@ -796,6 +790,7 @@ impl SettingsView {
 
         // Editable HEX box + Opacity % readout
         let hex_focused = self.brush_hex_focus.is_focused(window);
+        let input_height = (fonts::scaled_role_line_height(TypeRole::Caption) + 12.0).max(30.0);
         let (hex_before, hex_selected, hex_after) = opentaskbar_ui::text_input::selection_slices(
             &self.brush_hex,
             self.brush_hex_selection.clone(),
@@ -803,7 +798,7 @@ impl SettingsView {
         let hex_span = |content: &str| {
             div()
                 .whitespace_nowrap()
-                .text_size(px(12.0))
+                .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(rgba(t.text_primary))
                 .child(content.to_owned())
@@ -847,7 +842,7 @@ impl SettingsView {
                             .track_focus(&self.brush_hex_focus)
                             .tab_index(0)
                             .flex_1()
-                            .h(px(30.0))
+                            .h(px(input_height))
                             .px(px(10.0))
                             .rounded(px(7.0))
                             .bg(rgba(t.surface_muted))
@@ -879,16 +874,17 @@ impl SettingsView {
                     }))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Metadata)))
                             .text_color(rgba(t.text_secondary))
-                            .child(loc::t("ColorHEX")),
+                            .child(loc::t(loc::Key::ColorHEX)),
                     )
                     .child(hex_line),
                 )
                 .child(
                     div()
-                        .w(px(54.0))
-                        .h(px(30.0))
+                        .min_w(px(54.0))
+                        .px(px(8.0))
+                        .h(px(input_height))
                         .rounded(px(7.0))
                         .bg(rgba(t.surface_muted))
                         .border_1()
@@ -896,9 +892,9 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(12.0))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                         .text_color(rgba(t.text_secondary))
-                        .child(loc::t_fmt("Percent", &[&alpha_pct.to_string()])),
+                        .child(loc::t(loc::Key::Percent.arg(&alpha_pct.to_string()))),
                 ),
         );
 
@@ -907,7 +903,7 @@ impl SettingsView {
         let channel_hsv = active_hsv;
         let channel_text = |text: String, t: &UiTheme| {
             div()
-                .text_size(px(fonts::scaled_size(11.0)))
+                .text_size(px(fonts::scaled_role_size(TypeRole::Metadata)))
                 .text_color(rgba(t.text_secondary))
                 .child(text)
         };
@@ -916,6 +912,8 @@ impl SettingsView {
                 .w_full()
                 .flex()
                 .items_center()
+                .flex_wrap()
+                .gap(px(4.0))
                 .justify_between()
                 .child(channel_text(
                     format!(
@@ -979,7 +977,7 @@ impl SettingsView {
                 footer = footer.child(button(
                     "figma-brush-reset",
                     t,
-                    loc::t("Reset"),
+                    loc::t(loc::Key::Reset),
                     ButtonVariant::Secondary,
                     cx.listener(move |this, _, window, cx| {
                         this.reset_border_picker_color(index, window, cx)
@@ -990,7 +988,7 @@ impl SettingsView {
                 footer = footer.child(button(
                     "figma-brush-reset",
                     t,
-                    loc::t("Reset"),
+                    loc::t(loc::Key::Reset),
                     ButtonVariant::Secondary,
                     cx.listener(move |this, _, window, cx| {
                         this.reset_shell_button_color(kind, window, cx);
@@ -1001,7 +999,7 @@ impl SettingsView {
                 footer = footer.child(button(
                     "figma-brush-reset",
                     t,
-                    loc::t("Reset"),
+                    loc::t(loc::Key::Reset),
                     ButtonVariant::Secondary,
                     cx.listener(|this, _, window, cx| {
                         this.settings.dynamic_island_background_color = None;
@@ -1021,7 +1019,7 @@ impl SettingsView {
                 .child(button(
                     "figma-brush-cancel",
                     t,
-                    loc::t("Close"),
+                    loc::t(loc::Key::Close),
                     ButtonVariant::Secondary,
                     cx.listener(|this, _, window, cx| {
                         this.close_brush_picker(window, cx);
@@ -1030,7 +1028,7 @@ impl SettingsView {
                 .child(button(
                     "figma-brush-apply",
                     t,
-                    loc::t("Apply"),
+                    loc::t(loc::Key::Apply),
                     ButtonVariant::Primary,
                     cx.listener(|this, _, window, cx| {
                         this.apply_brush_picker_selection(window, cx)

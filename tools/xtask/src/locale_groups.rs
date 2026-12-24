@@ -106,8 +106,10 @@ const RULES: &[(&str, &[&str])] = &[
             "Brightness",
             "Social",
             "Awake",
+            "ScreenTime",
             "Finance",
             "Calendar",
+            "PowerMode",
         ],
     ),
     (
@@ -214,6 +216,14 @@ mod tests {
             "widgets.SocialYoutubeChannelLabel"
         );
         assert_eq!(path_for("AwakeKeepDisplay"), "widgets.AwakeKeepDisplay");
+        assert_eq!(
+            path_for("ScreenTimeClearHistory"),
+            "widgets.ScreenTimeClearHistory"
+        );
+        assert_eq!(
+            path_for("SettingDescScreenTime"),
+            "settings.SettingDescScreenTime"
+        );
         assert_eq!(category_for("Calendar"), "other");
         assert_eq!(category_for("CalendarJoinProvider"), "widgets");
         assert_eq!(category_for("MiddleClickClose"), "dock");
@@ -222,6 +232,8 @@ mod tests {
         assert_eq!(category_for("DockEditUngroupItem"), "dock");
         assert_eq!(category_for("ThemeFieldName"), "themes");
         assert_eq!(path_for("BrightnessLinkAll"), "widgets.BrightnessLinkAll");
+        assert_eq!(path_for("PowerModeOnBattery"), "widgets.PowerModeOnBattery");
+        assert_eq!(category_for("WidgetPowerMode"), "widgets");
         assert_eq!(category_for("CompletelyUnknown"), "other");
     }
 }

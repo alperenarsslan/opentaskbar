@@ -4,7 +4,10 @@
 //! cells, header and button actions, app-group tiles and title, folder-stack
 //! rows) get a real `BUTTON` child window carrying that name, so assistive
 //! technology sees a named, invokable control at the right place. Tray list
-//! rows (`AppRow`) still get no element. The children paint nothing and are
+//! exposes named children for `tray` (including `AppRow` entries and their
+//! pin/stop/close actions), `screen_time_panel`, `power_mode_panel`,
+//! `wireless_battery_panel`, `stack:*`, `AppTileGrid`, and `EditableTitle`.
+//! The children paint nothing and are
 //! transparent to hit-testing: the flyout keeps all drawing, pointer and
 //! keyboard handling.
 use super::model::{FlyoutTargetKey, flyout_target_id, flyout_target_key};
@@ -45,6 +48,9 @@ pub(crate) struct AccessibleItems {
 /// technology would otherwise see only an empty popup.
 pub(crate) fn mirrors_targets(tag: &str, spec: &FlyoutSpec) -> bool {
     tag == "tray"
+        || is_screen_time_panel(spec)
+        || has_power_mode_panel(spec)
+        || is_wireless_battery_panel(spec)
         || tag.starts_with("stack:")
         // App group flyouts carry their id as the tag; their spec is the
         // editable title plus the member tile grid.
@@ -59,6 +65,56 @@ pub(crate) fn mirrors_targets(tag: &str, spec: &FlyoutSpec) -> bool {
 /// Accessible name of the target `id`, or `None` when it gets no element.
 pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
     spec.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::ScreenTimePanel(panel) => {
+            if id >= SCREEN_TIME_ROW_BASE {
+                panel
+                    .apps
+                    .get((id - SCREEN_TIME_ROW_BASE) as usize)
+                    .map(|row| row.accessible_name.as_str())
+            } else {
+                panel
+                    .days
+                    .get(id.checked_sub(SCREEN_TIME_DAY_BASE)? as usize)
+                    .map(|day| day.accessible_name.as_str())
+            }
+        }
+        FlyoutBlock::WirelessBatteryPanel(panel) => match id {
+            WIRELESS_BATTERY_BT_SETTINGS_ID => Some(panel.bt_settings_accessible_name.as_str()),
+            WIRELESS_BATTERY_BACK_ID => Some(panel.back_label.as_str()),
+            WIRELESS_BATTERY_REFRESH_ID => Some(panel.refresh_accessible_name.as_str()),
+            WIRELESS_BATTERY_SETTINGS_ID => Some(panel.settings_accessible_name.as_str()),
+            WIRELESS_BATTERY_DETAIL_HIDE_ID => Some(panel.hide_accessible_name.as_str()),
+            WIRELESS_BATTERY_EMPTY_ACTION_ID => Some(panel.empty_action_label.as_str()),
+            WIRELESS_BATTERY_EMPTY_BT_SETTINGS_ID => Some(panel.empty_bt_settings_label.as_str()),
+            WIRELESS_BATTERY_UNDO_HIDE_ID => panel.toast.as_ref().map(|t| t.undo_label.as_str()),
+            WIRELESS_BATTERY_CHART_ID => Some(panel.chart_labels.chart_accessible_name.as_str()),
+            id if (WIRELESS_BATTERY_BUD_TAB_BASE..WIRELESS_BATTERY_BUD_TAB_BASE + 3)
+                .contains(&id) =>
+            {
+                let WirelessFlyoutView::Detail(dev_idx) = panel.view else {
+                    return None;
+                };
+                panel
+                    .devices
+                    .get(dev_idx)
+                    .and_then(|d| d.earbuds.as_ref())
+                    .and_then(|parts| parts.get((id - WIRELESS_BATTERY_BUD_TAB_BASE) as usize))
+                    .map(|part| part.accessible_name.as_str())
+            }
+            id if (WIRELESS_BATTERY_HIDE_BASE..WIRELESS_BATTERY_HIDE_BASE + 32).contains(&id) => {
+                panel
+                    .devices
+                    .get((id - WIRELESS_BATTERY_HIDE_BASE) as usize)
+                    .map(|dev| dev.hide_accessible_name.as_str())
+            }
+            id if (WIRELESS_BATTERY_CARD_BASE..WIRELESS_BATTERY_CARD_BASE + 32).contains(&id) => {
+                panel
+                    .devices
+                    .get((id - WIRELESS_BATTERY_CARD_BASE) as usize)
+                    .map(|dev| dev.accessible_name.as_str())
+            }
+            _ => None,
+        },
         FlyoutBlock::TrayIconGrid(cells) => cells
             .iter()
             .find(|cell| cell.id == id)
@@ -69,7 +125,7 @@ pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
         FlyoutBlock::ButtonBar(buttons) => buttons
             .iter()
             .find(|button| button.id == id)
-            .map(|button| button.label.as_str()),
+            .map(|button| button.label.as_ref()),
         FlyoutBlock::ActionRow { id: row, title, .. } if *row == id => Some(title),
         FlyoutBlock::AppTileGrid(tiles) => tiles
             .iter()
@@ -83,6 +139,7 @@ pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
         FlyoutBlock::TextInput {
             id: field, label, ..
         } if *field == id => Some(label),
+        FlyoutBlock::PowerModePanel(panel) => panel.accessible_name_for(id),
         _ => None,
     })
 }
@@ -96,7 +153,7 @@ fn element_name(spec: &FlyoutSpec, id: u32) -> Option<Cow<'_, str>> {
     }
     spec.blocks.iter().find_map(|block| match block {
         FlyoutBlock::EditableTitle { edit_id, .. } if *edit_id == id => {
-            Some(Cow::Owned(loc::t("Edit")))
+            Some(Cow::Borrowed(loc::t(loc::Key::Edit)))
         }
         _ => None,
     })
@@ -124,22 +181,39 @@ fn tray_row_accessible_name(spec: &FlyoutSpec, id: u32) -> Option<Cow<'_, str>> 
         }
         let key = if *pin_id == id {
             Some(if *pinned {
-                "UnpinTrayIcon"
+                loc::Key::UnpinTrayIcon
             } else {
-                "PinTrayIcon"
+                loc::Key::PinTrayIcon
             })
         } else if *stop_id == Some(id) {
-            Some("Terminate")
+            Some(loc::Key::Terminate)
         } else if *close_id == Some(id) {
-            Some("CloseWindow")
+            Some(loc::Key::CloseWindow)
         } else {
             None
         };
         if let Some(key) = key {
-            return Some(Cow::Owned(loc::t(key)));
+            return Some(Cow::Borrowed(loc::t(key)));
         }
     }
     None
+}
+
+fn element_key(spec: &FlyoutSpec, id: u32) -> Option<FlyoutTargetKey<&str>> {
+    if let Some(panel) = power_mode_panel(spec) {
+        return panel
+            .accessible_name_for(id)
+            .map(|_| FlyoutTargetKey::action(id));
+    }
+    flyout_target_key(spec, id)
+}
+
+fn element_id(spec: &FlyoutSpec, key: FlyoutTargetKey<&str>) -> Option<u32> {
+    if let Some(panel) = power_mode_panel(spec) {
+        let id = key.action_id()?;
+        return panel.accessible_name_for(id).is_some().then_some(id);
+    }
+    flyout_target_id(spec, key)
 }
 
 impl AccessibleItems {
@@ -147,7 +221,7 @@ impl AccessibleItems {
     /// `None` when its icon or button is no longer there.
     pub(crate) fn invocation_target(&self, token: usize, spec: &FlyoutSpec) -> Option<u32> {
         let item = self.items.iter().find(|item| item.token == token)?;
-        flyout_target_id(spec, item.key.as_key())
+        element_id(spec, item.key.as_key())
     }
 
     /// Brings the child windows in line with the painted targets. Does nothing,
@@ -163,7 +237,7 @@ impl AccessibleItems {
             targets.iter().filter_map(|target| {
                 let name = element_name(spec, target.id)
                     .or_else(|| tray_row_accessible_name(spec, target.id))?;
-                let key = flyout_target_key(spec, target.id)?;
+                let key = element_key(spec, target.id)?;
                 let scroll = scroll_of(target);
                 let rc = target.rect;
                 Some((
@@ -223,7 +297,13 @@ impl AccessibleItems {
             } else {
                 self.last_token += 1;
                 let token = self.last_token;
-                let class = wide("BUTTON");
+                let class = wide(
+                    if is_screen_time_panel(spec) && id >= SCREEN_TIME_ROW_BASE {
+                        "STATIC"
+                    } else {
+                        "BUTTON"
+                    },
+                );
                 // SAFETY: standard child-window creation under this thread's flyout
                 // window; both strings are NUL-terminated and outlive the call.
                 unsafe {

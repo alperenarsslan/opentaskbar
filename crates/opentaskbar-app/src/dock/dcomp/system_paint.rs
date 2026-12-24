@@ -68,10 +68,25 @@ impl DcompEngine {
             let accent_fg = ink.accent_foreground();
             let soft = if is_dark { 0.07 } else { 0.05 };
 
+            let dir = opentaskbar_ui::direction::direction();
             let title = sys.title;
+            let (t_gl, t_gr) = opentaskbar_ui::direction::mirror_span(
+                dir,
+                title.0,
+                title.2,
+                title.0,
+                title.0 + 18.0,
+            );
+            let (t_xl, t_xr) = opentaskbar_ui::direction::mirror_span(
+                dir,
+                title.0,
+                title.2,
+                title.0 + 26.0,
+                title.2,
+            );
             ink.glyph(
                 card_glyph(card, &spec.widget_id),
-                (title.0, title.1, title.0 + 18.0, title.3),
+                (t_gl, title.1, t_gr, title.3),
                 15.0,
                 fg,
                 0.92,
@@ -81,7 +96,7 @@ impl DcompEngine {
                 13.0,
                 true,
                 1,
-                (title.0 + 26.0, title.1, title.2, title.3),
+                (t_xl, title.1, t_xr, title.3),
                 fg,
                 0.98,
             )?;
@@ -91,39 +106,76 @@ impl DcompEngine {
 
             match card {
                 SystemCard::Wireless { devices, empty } => {
+                    use opentaskbar_ui::chip_spec::WirelessChipState;
                     if devices.is_empty()
                         && let Some(&row) = sys.rows.first()
                     {
                         ink.text(empty, 13.0, false, 1, row, muted, 0.92)?;
                     }
                     for (device, &row) in devices.iter().zip(&sys.rows) {
+                        let mr = |l: f32, r: f32| {
+                            opentaskbar_ui::direction::mirror_span(dir, row.0, row.2, l, r)
+                        };
                         let cap_w = 30.0;
-                        let cap = (row.2 - cap_w, row.1 + 6.0, row.2, row.3 - 6.0);
-                        ink.battery(cap, device.percent, device.charging)?;
-                        let pct = crate::widgets::format_percent(device.percent);
+                        let cap_l = row.2 - cap_w;
+                        let (cl, cr) = mr(cap_l, row.2);
+                        let cap = (cl, row.1 + 6.0, cr, row.3 - 6.0);
+                        ink.battery(
+                            cap,
+                            if device.state == WirelessChipState::Disconnected {
+                                0
+                            } else {
+                                device.percent
+                            },
+                            device.charging,
+                        )?;
+                        let pct = match device.state {
+                            WirelessChipState::Disconnected => "—".to_owned(),
+                            WirelessChipState::Sleeping => {
+                                format!("~{}", crate::widgets::format_percent(device.percent))
+                            }
+                            WirelessChipState::Low => {
+                                format!("△ {}", crate::widgets::format_percent(device.percent))
+                            }
+                            WirelessChipState::Critical => {
+                                format!("! {}", crate::widgets::format_percent(device.percent))
+                            }
+                            WirelessChipState::Charging => {
+                                format!("⚡ {}", crate::widgets::format_percent(device.percent))
+                            }
+                            WirelessChipState::Normal => {
+                                crate::widgets::format_percent(device.percent)
+                            }
+                        };
+                        let pct_col = match device.state {
+                            WirelessChipState::Charging => {
+                                crate::dock::dcomp::chips::wireless_battery::emerald_rgb(is_dark)
+                            }
+                            WirelessChipState::Low => {
+                                crate::dock::dcomp::chips::wireless_battery::warning_text_rgb(
+                                    &pal, is_dark,
+                                )
+                            }
+                            WirelessChipState::Critical => {
+                                crate::dock::dcomp::chips::wireless_battery::danger_text_rgb(
+                                    &pal, is_dark,
+                                )
+                            }
+                            WirelessChipState::Sleeping | WirelessChipState::Disconnected => muted,
+                            WirelessChipState::Normal => fg,
+                        };
                         let pct_w = ink.measure(&pct, 13.0, true);
-                        ink.text(
-                            &pct,
-                            13.0,
-                            true,
-                            2,
-                            (cap.0 - 8.0 - pct_w - 4.0, row.1, cap.0 - 8.0, row.3),
-                            fg,
-                            0.98,
-                        )?;
-                        ink.glyph(
-                            device.glyph,
-                            (row.0, row.1, row.0 + 18.0, row.3),
-                            15.0,
-                            fg,
-                            0.9,
-                        )?;
+                        let (pl, pr) = mr(cap_l - 8.0 - pct_w - 4.0, cap_l - 8.0);
+                        ink.text(&pct, 13.0, true, 2, (pl, row.1, pr, row.3), pct_col, 0.98)?;
+                        let (gl, gr) = mr(row.0, row.0 + 18.0);
+                        ink.glyph(device.glyph, (gl, row.1, gr, row.3), 15.0, fg, 0.9)?;
+                        let (nl, nr) = mr(row.0 + 26.0, cap_l - pct_w - 20.0);
                         ink.text(
                             &device.name,
                             13.0,
                             false,
                             1,
-                            (row.0 + 26.0, row.1, cap.0 - pct_w - 20.0, row.3),
+                            (nl, row.1, nr, row.3),
                             fg,
                             0.98,
                         )?;
@@ -189,7 +241,11 @@ impl DcompEngine {
                     match &stats.processes {
                         ProcessList::Ready(rows) => {
                             for (process, &row) in rows.iter().zip(&sys.rows) {
-                                let icon_rect = (row.0, row.1 + 2.0, row.0 + 18.0, row.1 + 20.0);
+                                let mr = |l: f32, r: f32| {
+                                    opentaskbar_ui::direction::mirror_span(dir, row.0, row.2, l, r)
+                                };
+                                let (il, ir) = mr(row.0, row.0 + 18.0);
+                                let icon_rect = (il, row.1 + 2.0, ir, row.1 + 20.0);
                                 let drew = match &process.icon {
                                     Some(icon) => ink.icon(icon, icon_rect)?,
                                     None => false,
@@ -198,12 +254,13 @@ impl DcompEngine {
                                     ink.glyph("\u{ECAA}", icon_rect, 14.0, muted, 0.9)?;
                                 }
                                 ink.text(&process.value, 13.0, true, 2, row, fg, 0.98)?;
+                                let (nl, nr) = mr(row.0 + 26.0, row.2 - 56.0);
                                 ink.text(
                                     &process.name,
                                     13.0,
                                     false,
                                     1,
-                                    (row.0 + 26.0, row.1, row.2 - 56.0, row.3),
+                                    (nl, row.1, nr, row.3),
                                     fg,
                                     0.98,
                                 )?;
@@ -256,33 +313,39 @@ impl DcompEngine {
                         ink.text(&audio.device_label, 12.0, false, 1, caption, muted, 0.92)?;
                     }
                     if let Some(&drop) = layout.buttons.first() {
+                        let md = |l: f32, r: f32| {
+                            opentaskbar_ui::direction::mirror_span(dir, drop.0, drop.2, l, r)
+                        };
                         ink.button(drop, 10.0, false, hovered(0), pressed(0))?;
                         ink.outline(drop, 10.0, pal.border_rgb, 0.8)?;
+                        let (sl, sr) = md(drop.0 + 10.0, drop.0 + 28.0);
                         ink.glyph(
                             speaker_glyph(audio.volume, audio.muted),
-                            (drop.0 + 10.0, drop.1, drop.0 + 28.0, drop.3),
+                            (sl, drop.1, sr, drop.3),
                             15.0,
                             fg,
                             0.92,
                         )?;
+                        let (tl, tr) = md(drop.0 + 36.0, drop.2 - 32.0);
                         ink.text(
                             &audio.device,
                             13.0,
                             false,
                             1,
-                            (drop.0 + 36.0, drop.1, drop.2 - 32.0, drop.3),
+                            (tl, drop.1, tr, drop.3),
                             fg,
                             0.98,
                         )?;
+                        let (cl, cr) = md(drop.2 - 28.0, drop.2 - 10.0);
                         ink.glyph(
                             glyph::CHEVRON_DOWN,
-                            (drop.2 - 28.0, drop.1, drop.2 - 10.0, drop.3),
+                            (cl, drop.1, cr, drop.3),
                             11.0,
                             muted,
                             0.9,
                         )?;
                     }
-                    for slider in &sys.sliders {
+                    for (index, slider) in sys.sliders.iter().enumerate() {
                         let value = if audio.muted { 0 } else { audio.volume };
                         ink.text(&audio.volume_label, 13.0, false, 1, slider.label, fg, 0.98)?;
                         ink.text(
@@ -295,6 +358,9 @@ impl DcompEngine {
                             0.98,
                         )?;
                         paint_thumb_slider(&ink, slider.track, value as f32 / 100.0, accent)?;
+                        if hovered(layout.buttons.len() + index) {
+                            ink.outline(slider.track, 10.0, accent, 1.0)?;
+                        }
                     }
                 }
                 SystemCard::Quick(quick) => {
@@ -306,7 +372,10 @@ impl DcompEngine {
                         else {
                             continue;
                         };
-                        let whole = (main.0, main.1, more.2, more.3);
+                        let whole = (main.0.min(more.0), main.1, main.2.max(more.2), main.3);
+                        let main_span = |left, right| {
+                            opentaskbar_ui::direction::mirror_span(dir, main.0, main.2, left, right)
+                        };
                         ink.button(whole, 12.0, tile.on, false, false)?;
                         if !tile.on {
                             ink.outline(whole, 12.0, pal.border_rgb, 0.8)?;
@@ -322,24 +391,33 @@ impl DcompEngine {
                                 )?;
                             }
                         }
-                        ink.vline(more.0, more.1 + 8.0, more.3 - 8.0, ink_c, 0.28)?;
+                        let divider = if dir.is_rtl() { more.2 } else { more.0 };
+                        ink.vline(divider, more.1 + 8.0, more.3 - 8.0, ink_c, 0.28)?;
+                        let (glyph_left, glyph_right) = main_span(main.0 + 10.0, main.0 + 28.0);
                         ink.glyph(
                             tile.glyph,
-                            (main.0 + 10.0, main.1, main.0 + 28.0, main.3),
+                            (glyph_left, main.1, glyph_right, main.3),
                             15.0,
                             ink_c,
                             0.95,
                         )?;
+                        let (text_left, text_right) = main_span(main.0 + 34.0, main.2 - 4.0);
                         ink.text(
-                            &tile.label,
+                            tile.label,
                             13.0,
                             true,
                             1,
-                            (main.0 + 34.0, main.1, main.2 - 4.0, main.3),
+                            (text_left, main.1, text_right, main.3),
                             ink_c,
                             0.98,
                         )?;
-                        ink.glyph(glyph::CHEVRON_RIGHT, more, 10.0, ink_c, 0.9)?;
+                        ink.glyph(
+                            opentaskbar_ui::direction::glyph(glyph::CHEVRON_RIGHT),
+                            more,
+                            10.0,
+                            ink_c,
+                            0.9,
+                        )?;
                     }
                     for (offset, tile) in [&quick.night_light, &quick.do_not_disturb]
                         .into_iter()
@@ -354,24 +432,29 @@ impl DcompEngine {
                             ink.outline(rect, 12.0, pal.border_rgb, 0.8)?;
                         }
                         let ink_c = if tile.on { pal.selected_fg } else { fg };
+                        let span = |left, right| {
+                            opentaskbar_ui::direction::mirror_span(dir, rect.0, rect.2, left, right)
+                        };
+                        let (glyph_left, glyph_right) = span(rect.0 + 10.0, rect.0 + 28.0);
                         ink.glyph(
                             tile.glyph,
-                            (rect.0 + 10.0, rect.1, rect.0 + 28.0, rect.3),
+                            (glyph_left, rect.1, glyph_right, rect.3),
                             15.0,
                             ink_c,
                             0.95,
                         )?;
+                        let (text_left, text_right) = span(rect.0 + 34.0, rect.2 - 6.0);
                         ink.text(
-                            &tile.label,
+                            tile.label,
                             13.0,
                             true,
                             1,
-                            (rect.0 + 34.0, rect.1, rect.2 - 6.0, rect.3),
+                            (text_left, rect.1, text_right, rect.3),
                             ink_c,
                             0.98,
                         )?;
                     }
-                    for slider in &sys.sliders {
+                    for (index, slider) in sys.sliders.iter().enumerate() {
                         let (label, value, ratio, glyph_s) = match slider.kind {
                             SystemSlider::Brightness => {
                                 let value = quick.brightness.unwrap_or(0);
@@ -400,6 +483,9 @@ impl DcompEngine {
                             0.98,
                         )?;
                         paint_pill_slider(&ink, slider.track, ratio, glyph_s)?;
+                        if hovered(layout.buttons.len() + index) {
+                            ink.outline(slider.track, 10.0, accent, 1.0)?;
+                        }
                     }
                 }
                 SystemCard::Timer { clock, countdown } => {
@@ -413,7 +499,14 @@ impl DcompEngine {
                     }
                     if let Some(countdown) = countdown {
                         let chip_w = ink.measure(&countdown.status, 11.0, true) + 16.0;
-                        let chip = (title.2 - chip_w, title.1, title.2, title.3);
+                        let (ml, mr) = opentaskbar_ui::direction::mirror_span(
+                            dir,
+                            title.0,
+                            title.2,
+                            title.2 - chip_w,
+                            title.2,
+                        );
+                        let chip = (ml, title.1, mr, title.3);
                         let (chip_color, chip_fill) = if countdown.running {
                             (accent, 0.18)
                         } else {
@@ -485,7 +578,12 @@ impl DcompEngine {
                         let gap = if count > 24 { 2.0 } else { 3.0 };
                         let cell = ((line.2 - line.0) - gap * (count - 1) as f32) / count as f32;
                         for idx in 0..count {
-                            let x = line.0 + idx as f32 * (cell + gap);
+                            let visual = opentaskbar_ui::direction::grid_col(
+                                dir,
+                                idx as usize,
+                                count as usize,
+                            );
+                            let x = line.0 + visual as f32 * (cell + gap);
                             let passed = (idx as f32) < *hours;
                             let (color, alpha) = if passed {
                                 (accent, 0.9)
@@ -551,6 +649,8 @@ impl DcompEngine {
         let seg_top = (cy - seg_h * 0.5).round();
         let lit = (ratio.clamp(0.0, 1.0) * 10.0).round() as usize;
 
+        let dir = opentaskbar_ui::direction::direction();
+        let m = |l: f32, r: f32| opentaskbar_ui::direction::mirror_span(dir, 0.0, width_dips, l, r);
         // SAFETY: caller guarantees `dc` is live between BeginDraw and EndDraw.
         unsafe {
             match mode {
@@ -576,30 +676,19 @@ impl DcompEngine {
                         if left + seg_w > width_dips - pad + 1.0 {
                             break;
                         }
+                        let (ml, mr) = m(left, left + seg_w);
                         let (color, alpha) = if i < lit {
                             (accent, 0.95)
                         } else {
                             (ink.theme_ink(), if ink.is_dark { 0.14 } else { 0.10 })
                         };
-                        ink.fill(
-                            (left, seg_top, left + seg_w, seg_top + seg_h),
-                            1.5,
-                            color,
-                            alpha,
-                        )?;
+                        ink.fill((ml, seg_top, mr, seg_top + seg_h), 1.5, color, alpha)?;
                     }
                 }
                 PeriodProgressChipMode::Both => {
                     let pct_w = ink.measure(percent, 12.5, true);
-                    ink.text(
-                        percent,
-                        12.5,
-                        true,
-                        1,
-                        (pad, 0.0, pad + pct_w + 1.0, height_dips),
-                        fg,
-                        0.98,
-                    )?;
+                    let (pl, pr) = m(pad, pad + pct_w + 1.0);
+                    ink.text(percent, 12.5, true, 1, (pl, 0.0, pr, height_dips), fg, 0.98)?;
                     let dx = pad + pct_w + 7.0;
                     let avail_w = (width_dips - pad - dx).max(30.0);
                     let gap = 2.0_f32;
@@ -609,17 +698,13 @@ impl DcompEngine {
                         if left + seg_w > width_dips - pad + 1.0 {
                             break;
                         }
+                        let (ml, mr) = m(left, left + seg_w);
                         let (color, alpha) = if i < lit {
                             (accent, 0.95)
                         } else {
                             (ink.theme_ink(), if ink.is_dark { 0.14 } else { 0.10 })
                         };
-                        ink.fill(
-                            (left, seg_top, left + seg_w, seg_top + seg_h),
-                            1.5,
-                            color,
-                            alpha,
-                        )?;
+                        ink.fill((ml, seg_top, mr, seg_top + seg_h), 1.5, color, alpha)?;
                     }
                 }
             }
@@ -662,8 +747,8 @@ impl DcompEngine {
             &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>,
         ) -> Result<R>,
     ) -> Result<R> {
-        let w_px = (width_dips * dpi).ceil().max(1.0) as u32;
-        let h_px = (height_dips * dpi).ceil().max(1.0) as u32;
+        let w_px = surface_px(width_dips, dpi);
+        let h_px = surface_px(height_dips, dpi);
         let flex = (width_dips - self.system_pill_width(pill)).max(0.0);
         self.draw_chip_to(target, w_px, h_px, |dc| unsafe {
             let prev = set_dpi_transform(dc, dpi);
@@ -803,7 +888,15 @@ unsafe fn paint_pill(
     let accent = pal.widget_accent;
     let accent_fg = ink.accent_foreground();
     let cy = height * 0.5;
-    let full = |l: f32, r: f32| (l, 0.0, r, height);
+    let dir = opentaskbar_ui::direction::direction();
+    let full = |l: f32, r: f32| -> Rect {
+        let (ml, mr) = opentaskbar_ui::direction::mirror_span(dir, 0.0, width, l, r);
+        (ml, 0.0, mr, height)
+    };
+    let flip = |r: Rect| -> Rect {
+        let (ml, mr) = opentaskbar_ui::direction::mirror_span(dir, 0.0, width, r.0, r.2);
+        (ml, r.1, mr, r.3)
+    };
     let mut x = PILL_PAD;
     // Draws text at the cursor and advances it.
     let put =
@@ -815,18 +908,21 @@ unsafe fn paint_pill(
         };
     let separator = |x: &mut f32| -> Result<()> {
         *x += 8.0;
-        unsafe { ink.vline(*x, cy - 8.0, cy + 8.0, pal.border_rgb, 0.9)? };
+        let (sx, _) = opentaskbar_ui::direction::mirror_span(dir, 0.0, width, *x, *x);
+        unsafe { ink.vline(sx, cy - 8.0, cy + 8.0, pal.border_rgb, 0.9)? };
         *x += 9.0;
         Ok(())
     };
     unsafe {
         match pill {
             SystemPill::Wireless(row) => {
+                use opentaskbar_ui::chip_spec::WirelessChipState;
                 let Some(WirelessRow {
                     glyph: device_glyph,
                     name,
                     percent,
-                    charging,
+                    state,
+                    ..
                 }) = row
                 else {
                     ink.glyph("\u{E702}", full(x, x + 18.0), 15.0, fg, 0.9)?;
@@ -841,6 +937,24 @@ unsafe fn paint_pill(
                     )?;
                     return Ok(());
                 };
+                let pct_col = match state {
+                    WirelessChipState::Charging => {
+                        crate::dock::dcomp::chips::wireless_battery::emerald_rgb(ink.is_dark)
+                    }
+                    WirelessChipState::Low => {
+                        crate::dock::dcomp::chips::wireless_battery::warning_text_rgb(
+                            &pal,
+                            ink.is_dark,
+                        )
+                    }
+                    WirelessChipState::Critical => {
+                        crate::dock::dcomp::chips::wireless_battery::danger_text_rgb(
+                            &pal,
+                            ink.is_dark,
+                        )
+                    }
+                    _ => muted,
+                };
                 ink.glyph(device_glyph, full(x, x + 18.0), 15.0, fg, 0.92)?;
                 x += 24.0;
                 let cap = (
@@ -849,11 +963,34 @@ unsafe fn paint_pill(
                     width - PILL_PAD,
                     cy + 6.0,
                 );
-                ink.battery(cap, *percent, *charging)?;
-                let pct = crate::widgets::format_percent(*percent);
+                ink.battery(
+                    flip(cap),
+                    if *state == WirelessChipState::Disconnected {
+                        0
+                    } else {
+                        *percent
+                    },
+                    *state == WirelessChipState::Charging,
+                )?;
+                let pct = match state {
+                    WirelessChipState::Disconnected => "—".to_owned(),
+                    WirelessChipState::Sleeping => {
+                        format!("~{}", crate::widgets::format_percent(*percent))
+                    }
+                    WirelessChipState::Low => {
+                        format!("△ {}", crate::widgets::format_percent(*percent))
+                    }
+                    WirelessChipState::Critical => {
+                        format!("! {}", crate::widgets::format_percent(*percent))
+                    }
+                    WirelessChipState::Charging => {
+                        format!("⚡ {}", crate::widgets::format_percent(*percent))
+                    }
+                    WirelessChipState::Normal => crate::widgets::format_percent(*percent),
+                };
                 let pct_w = ink.measure(&pct, 12.0, true);
                 let pct_l = cap.0 - 6.0 - pct_w;
-                ink.text(&pct, 12.0, true, 1, full(pct_l, cap.0), muted, 0.98)?;
+                ink.text(&pct, 12.0, true, 1, full(pct_l, cap.0), pct_col, 0.98)?;
                 ink.text(name, 13.0, true, 1, full(x, pct_l - 10.0), fg, 0.98)?;
             }
             SystemPill::Storage {
@@ -865,7 +1002,11 @@ unsafe fn paint_pill(
                 x += 24.0;
                 put(&mut x, label, 13.0, true, fg, 8.0)?;
                 let bar_w = FLEX_BAR_MIN + flex;
-                ink.bar((x, cy - 3.0, x + bar_w, cy + 3.0), *used_ratio, accent)?;
+                ink.bar(
+                    flip((x, cy - 3.0, x + bar_w, cy + 3.0)),
+                    *used_ratio,
+                    accent,
+                )?;
                 x += bar_w + 8.0;
                 put(&mut x, capacity, 12.0, false, muted, 0.0)?;
             }
@@ -880,7 +1021,7 @@ unsafe fn paint_pill(
                 put(&mut x, cpu_label, 11.0, false, muted, 4.0)?;
                 put(&mut x, cpu, 13.0, true, fg, 8.0)?;
                 ink.sparkline(
-                    (x, cy - 9.0, x + PILL_SPARK_W, cy + 9.0),
+                    flip((x, cy - 9.0, x + PILL_SPARK_W, cy + 9.0)),
                     history,
                     accent,
                     0.0,
@@ -914,7 +1055,7 @@ unsafe fn paint_pill(
                 put(&mut x, unit, 11.0, false, muted, 0.0)?;
                 let spark_l = width - PILL_PAD - PILL_SPARK_W;
                 ink.sparkline(
-                    (spark_l, cy - 9.0, width - PILL_PAD, cy + 9.0),
+                    flip((spark_l, cy - 9.0, width - PILL_PAD, cy + 9.0)),
                     history,
                     pal.success,
                     0.0,
@@ -936,7 +1077,11 @@ unsafe fn paint_pill(
                 let pct = crate::widgets::format_percent(value);
                 let pct_w = ink.measure(&pct, 12.0, true);
                 let bar_r = width - PILL_PAD - pct_w - 8.0;
-                ink.bar((x, cy - 3.0, bar_r, cy + 3.0), value as f32 / 100.0, accent)?;
+                ink.bar(
+                    flip((x, cy - 3.0, bar_r, cy + 3.0)),
+                    value as f32 / 100.0,
+                    accent,
+                )?;
                 ink.text(
                     &pct,
                     12.0,
@@ -964,7 +1109,13 @@ unsafe fn paint_pill(
                     ink.fill(whole, 13.0, fill, alpha)?;
                     ink.vline(more.0, more.1 + 6.0, more.3 - 6.0, ink_c, 0.35)?;
                     ink.glyph(g, main, 14.0, ink_c, 0.98)?;
-                    ink.glyph(glyph::CHEVRON_RIGHT, more, 9.0, ink_c, 0.95)?;
+                    ink.glyph(
+                        opentaskbar_ui::direction::glyph(glyph::CHEVRON_RIGHT),
+                        more,
+                        9.0,
+                        ink_c,
+                        0.95,
+                    )?;
                     Ok(())
                 };
                 split(regions.wifi, regions.wifi_more, *wifi, glyph::WIFI)?;
@@ -1056,12 +1207,9 @@ unsafe fn paint_pill(
                     } else {
                         (ink.theme_ink(), if ink.is_dark { 0.14 } else { 0.10 })
                     };
-                    ink.fill(
-                        (left, seg_top, left + seg_w, seg_top + seg_h),
-                        1.5,
-                        color,
-                        alpha,
-                    )?;
+                    let (ml, mr) =
+                        opentaskbar_ui::direction::mirror_span(dir, 0.0, width, left, left + seg_w);
+                    ink.fill((ml, seg_top, mr, seg_top + seg_h), 1.5, color, alpha)?;
                 }
             }
         }
@@ -1076,13 +1224,23 @@ unsafe fn paint_thumb_slider(ink: &Ink<'_>, track: Rect, ratio: f32, color: Rgb)
     } else {
         0.0
     };
+    let rtl = opentaskbar_ui::direction::direction().is_rtl();
     let cy = (track.1 + track.3) * 0.5;
     let radius = 7.0;
     let usable = (track.2 - track.0 - radius * 2.0).max(1.0);
-    let thumb_x = track.0 + radius + usable * ratio;
+    let thumb_x = if rtl {
+        track.2 - radius - usable * ratio
+    } else {
+        track.0 + radius + usable * ratio
+    };
+    let (fl, fr) = if rtl {
+        (thumb_x, track.2)
+    } else {
+        (track.0, thumb_x)
+    };
     unsafe {
         ink.bar((track.0, cy - 2.5, track.2, cy + 2.5), 0.0, color)?;
-        ink.fill((track.0, cy - 2.5, thumb_x, cy + 2.5), 2.5, color, 0.95)?;
+        ink.fill((fl, cy - 2.5, fr, cy + 2.5), 2.5, color, 0.95)?;
         let brush = ink.brush(color, 1.0);
         ink.dc.FillEllipse(
             &D2D1_ELLIPSE {
@@ -1103,6 +1261,7 @@ unsafe fn paint_pill_slider(ink: &Ink<'_>, track: Rect, ratio: f32, g: &str) -> 
     } else {
         0.0
     };
+    let dir = opentaskbar_ui::direction::direction();
     let radius = (track.3 - track.1) * 0.5;
     let pal = ink.pal;
     let fill = if ink.is_dark {
@@ -1120,25 +1279,28 @@ unsafe fn paint_pill_slider(ink: &Ink<'_>, track: Rect, ratio: f32, g: &str) -> 
             ink.theme_ink(),
             if ink.is_dark { 0.16 } else { 0.10 },
         )?;
-        let fill_r = track.0 + (track.2 - track.0) * ratio;
-        if fill_r - track.0 >= 1.0 {
-            ink.fill(
-                (
-                    track.0,
-                    track.1,
-                    fill_r.max(track.0 + radius * 2.0),
-                    track.3,
-                ),
-                radius,
-                fill,
-                1.0,
-            )?;
+        let fill_w = (track.2 - track.0) * ratio;
+        if fill_w >= 1.0 {
+            let clamped = fill_w.max(radius * 2.0).min(track.2 - track.0);
+            let (fl, fr) = if dir.is_rtl() {
+                (track.2 - clamped, track.2)
+            } else {
+                (track.0, track.0 + clamped)
+            };
+            ink.fill((fl, track.1, fr, track.3), radius, fill, 1.0)?;
         }
         ink.outline(track, radius, pal.border_rgb, 0.9)?;
         let glyph_on_fill = ratio >= 0.14;
+        let (gl, gr) = opentaskbar_ui::direction::mirror_span(
+            dir,
+            track.0,
+            track.2,
+            track.0 + 10.0,
+            track.0 + 32.0,
+        );
         ink.glyph(
             g,
-            (track.0 + 10.0, track.1, track.0 + 32.0, track.3),
+            (gl, track.1, gr, track.3),
             15.0,
             if glyph_on_fill {
                 glyph_c

@@ -52,11 +52,9 @@ pub fn show_flyout_impl<'a>(
     // Size and clamp against the anchor monitor's *work area* (never behind the
     // taskbar) at that monitor's DPI, so multi-monitor flyouts are not scaled for
     // the dock's display when they open on another one.
-    let (screen, monitor_dpi) = monitor_work_area_at(anchor_center_x_px, anchor_bottom_y_px);
-    let dpi = monitor_dpi
-        .filter(|d| d.is_finite() && *d > 0.0)
-        .unwrap_or_else(|| win32::dpi_scale(owner_hwnd))
-        .max(0.5);
+    let (screen, dpi) = monitor_work_area_and_dpi(anchor_center_x_px, anchor_bottom_y_px, || {
+        win32::dpi_scale(owner_hwnd)
+    });
     let s = |v: f32| (v * dpi).round() as i32;
     let margin = s(10.0);
     let work_w = (screen.right - screen.left - 2 * margin).max(1);
@@ -65,6 +63,7 @@ pub fn show_flyout_impl<'a>(
     let (content_top_px, content_h_px, targets) = layout_flyout(&spec, width_px, dpi);
     let (strip_viewport, strip_content_w_px) =
         image_strip_bounds(&spec, width_px, dpi).map_or((None, 0), |(vp, w)| (Some(vp), w));
+    let process_bounds = process_table_bounds(&spec, width_px, dpi);
     let available_h = flyout_available_height(
         options.edge,
         options.use_anchor_position,
@@ -126,14 +125,32 @@ pub fn show_flyout_impl<'a>(
         CreateWindowExW(
             ex_style,
             class_name.as_ptr(),
-            wide(&if !is_tray {
-                String::new()
-            } else if spec.title.is_empty() {
-                // The icon grid has no heading; the window keeps its name.
-                loc::t("TrayApps")
-            } else {
-                spec.title.clone()
-            })
+            wide(
+                &if let Some(FlyoutBlock::ScreenTimePanel(panel)) = spec.blocks.first() {
+                    std::borrow::Cow::Owned(format!(
+                        "{} · {}",
+                        panel.header_title, panel.today_total_text
+                    ))
+                } else if let Some(panel) = power_mode_panel(&spec) {
+                    std::borrow::Cow::Owned(panel.title.clone())
+                } else if let Some(FlyoutBlock::WirelessBatteryPanel(panel)) = spec.blocks.first() {
+                    if panel.header_pill.is_empty() {
+                        std::borrow::Cow::Owned(panel.header_title.clone())
+                    } else {
+                        std::borrow::Cow::Owned(format!(
+                            "{} · {}",
+                            panel.header_title, panel.header_pill
+                        ))
+                    }
+                } else if !is_tray {
+                    std::borrow::Cow::Borrowed("")
+                } else if spec.title.is_empty() {
+                    // The icon grid has no heading; the window keeps its name.
+                    std::borrow::Cow::Borrowed(loc::t(loc::Key::TrayApps))
+                } else {
+                    std::borrow::Cow::Borrowed(spec.title.as_ref())
+                },
+            )
             .as_ptr(),
             WS_POPUP,
             x + dx,
@@ -230,6 +247,29 @@ pub fn show_flyout_impl<'a>(
     } else {
         None
     };
+    let screen_time_anim = spec.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::ScreenTimePanel(panel) => Some(Box::new(ScreenTimeMotion::open(
+            panel,
+            decorative_motion_enabled(),
+        ))),
+        _ => None,
+    });
+    let screen_time_active = screen_time_anim
+        .as_ref()
+        .is_some_and(|anim| anim.is_active());
+    let pm_motion = animate && power_mode_motion_enabled();
+    let power_mode_anim = power_mode_panel(&spec)
+        .map(|panel| PowerModeAnimState::new(panel, pm_motion, Instant::now()));
+    let wireless_battery_anim = spec.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::WirelessBatteryPanel(panel) => Some(Box::new(WirelessBatteryMotion::open(
+            panel,
+            decorative_motion_enabled(),
+        ))),
+        _ => None,
+    });
+    let wireless_battery_active = wireless_battery_anim
+        .as_ref()
+        .is_some_and(|anim| anim.is_active());
     let mut state = Box::new(FlyoutState {
         hwnd,
         tag: tag.to_owned(),
@@ -279,19 +319,28 @@ pub fn show_flyout_impl<'a>(
         strip_viewport,
         strip_content_w_px,
         strip_scroll_x: 0,
+        process_bounds,
+        process_scroll_y: 0,
         targets,
         tray_click: TrayClickState::default(),
         hovered_id: None,
+        pressed_id: None,
         hover_pt: None,
         hover_t: HashMap::new(),
         hover_anim: false,
         hover_frame: Instant::now(),
+        screen_time_anim,
+        screen_time_frame: Instant::now(),
+        power_mode_anim,
+        wireless_battery_anim,
+        wireless_battery_frame: Instant::now(),
         row_drag: None,
         dragging_slider: None,
         editing: None,
         editing_all_selected: false,
         revealed_password: None,
         caps_lock_on: false,
+        pending_surrogate: None,
         keyboard_index: None,
         keyboard_navigation: true,
         tracking: false,
@@ -324,8 +373,25 @@ pub fn show_flyout_impl<'a>(
         );
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
-        if animate && SetTimer(hwnd, TIMER_ANIM, flyout_anim_interval_ms(), None) == 0 {
+        if (animate
+            || screen_time_active
+            || state.power_mode_anim_active()
+            || wireless_battery_active)
+            && SetTimer(hwnd, TIMER_ANIM, flyout_anim_interval_ms(), None) == 0
+        {
             state.animating = false;
+            if let Some(anim) = state.screen_time_anim.as_mut() {
+                anim.snap_all();
+            }
+            if let (Some(panel), Some(anim)) = (
+                power_mode_panel(&state.spec),
+                state.power_mode_anim.as_mut(),
+            ) {
+                anim.sync_spec(panel, false, Instant::now());
+            }
+            if let Some(anim) = state.wireless_battery_anim.as_mut() {
+                anim.snap_all();
+            }
             state.apply_alpha(1.0);
             SetWindowPos(
                 hwnd,
@@ -406,6 +472,11 @@ pub fn show_flyout_impl<'a>(
         }
     }
 
+    // A teardown that bypassed `begin_close` (owner destroyed the flyout) must
+    // still let live handlers flush pending state before the callback is dropped.
+    if !state.closing {
+        state.dispatch_live(LiveEvent::Closing);
+    }
     let selected = state.selected;
     if let Some(hook) = state.hook.take() {
         unsafe {

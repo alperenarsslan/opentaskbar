@@ -8,6 +8,15 @@ use crate::dock::*;
 /// Explorer's native taskbar is still enabled.
 pub(crate) const STANDALONE_APPBAR_REASON: &str = "main-standalone-dock";
 
+/// Identity of the settings file as last written by this dock: length plus
+/// modification time. A reload compares it before reusing the saved snapshot;
+/// any other writer changes at least one of the two.
+fn settings_file_stamp(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|metadata| (metadata.len(), metadata.modified().ok()))
+}
+
 /// Find a visible maximized application on this monitor, even when another
 /// monitor owns the foreground. Used only for explicit geometry diagnostics.
 fn maximized_monitor_frame(monitor: usize) -> Option<(usize, RECT)> {
@@ -84,19 +93,32 @@ fn maximized_monitor_frame(monitor: usize) -> Option<(usize, RECT)> {
 
 impl DockState {
     fn replace_settings(&mut self, next: DockSettings) {
+        let previous_show_desktop_mode = self.settings.show_desktop_mode;
+        let mut next = next;
+        crate::runtime_mode::apply_overrides(&mut next);
         if self.settings != next {
             self.cancel_genie(true);
+            self.invalidate_layout();
         }
-        self.bump_layout_revision();
         let had_widgets = !self.renders_no_widgets();
         self.icon_animations = next.icon_animations.sanitized();
         self.settings = next;
+        self.overflow_runtime_settings = None;
+        self.overflow_last_check = None;
         self.effective.window.set(None);
         alt_tab_3d::apply_settings(&self.settings);
         super::super::genie::update_renderer(&self.settings);
         self.release_genie_snapshots_if_disabled();
         if had_widgets && self.renders_no_widgets() {
             self.release_widget_runtime_state();
+        }
+        // Turning `Win+D` interception off hands the shortcut back to Windows,
+        // which cannot restore windows this engine minimized: put them back first.
+        if crate::dock::layout::show_desktop_mode_change_needs_restore(
+            previous_show_desktop_mode,
+            self.settings.show_desktop_mode,
+        ) {
+            self.restore_show_desktop_after_mode_change();
         }
     }
 
@@ -118,15 +140,14 @@ impl DockState {
     }
 
     /// Writes this dock's settings change after merging it onto the current file,
-    /// so a concurrent Settings edit is kept instead of overwritten. Returns the
-    /// merged snapshot that was persisted.
+    /// so a concurrent Settings edit is kept instead of overwritten.
     ///
     /// When the file changed since this dock last loaded or wrote it (typically a
     /// Settings edit), the local snapshot is first rebased onto the newer file so
     /// the follow-up reload keeps every field instead of reverting the other edit.
     /// A file that is absent is a clean first run and is written normally; a file
     /// that exists but cannot be read is protected from being overwritten.
-    pub(crate) fn save_settings_change(&mut self, path: &Path) -> std::io::Result<DockSettings> {
+    pub(crate) fn save_settings_change(&mut self, path: &Path) -> std::io::Result<()> {
         // Local edits (including widget removal and reorder) precede the save.
         self.effective.refresh_widget_list(&self.settings);
         // A file that is still unreadable must not be replaced by the defaults
@@ -144,7 +165,11 @@ impl DockState {
         let mut edited = self.settings.clone();
         if !self.settings.mirror_main_dock {
             let id = self.monitor.settings_id();
-            let baseline = scoped_dock_settings(self.settings_baseline.clone(), id);
+            let baseline = scoped_dock_settings(
+                self.settings_baseline.clone(),
+                &self.monitor,
+                self.is_secondary,
+            );
             let pins = monitor_pin_snapshot(&edited);
             if pins != monitor_pin_snapshot(&baseline) {
                 edited.monitor_dock_pins.insert(id.to_owned(), pins);
@@ -153,14 +178,134 @@ impl DockState {
             // intact when merging the edit into the persisted settings.
             apply_monitor_pin_snapshot(&mut edited, &monitor_pin_snapshot(&self.settings_baseline));
         }
+        if self.is_secondary && self.monitor.stable_id.is_some() {
+            let id = self.monitor.settings_id();
+            if let Some(profile) = self.settings_baseline.monitor_dock_profile(id).cloned() {
+                let baseline = &self.settings_baseline;
+                let scoped_baseline = scoped_dock_settings(baseline.clone(), &self.monitor, true);
+                if matches!(
+                    profile.mode,
+                    settings::MonitorDockMode::FullDock | settings::MonitorDockMode::WidgetsOnly
+                ) {
+                    let widgets_changed = edited.enabled_widgets != scoped_baseline.enabled_widgets
+                        || edited.show_clock_widget != scoped_baseline.show_clock_widget
+                        || edited.show_system_stats_widget
+                            != scoped_baseline.show_system_stats_widget;
+                    let order_changed = edited.widget_order != scoped_baseline.widget_order;
+                    if widgets_changed || order_changed {
+                        if widgets_changed {
+                            let mut widgets = edited.enabled_widgets.clone();
+                            for (name, enabled) in [
+                                ("Clock", edited.show_clock_widget),
+                                ("SystemStats", edited.show_system_stats_widget),
+                            ] {
+                                if enabled
+                                    && !widgets.iter().any(|widget| {
+                                        settings::canonical_widget_setting_id(widget)
+                                            .eq_ignore_ascii_case(name)
+                                    })
+                                {
+                                    widgets.push(name.to_owned());
+                                }
+                            }
+                            edited.monitor_dock_profile_mut(id).widgets = Some(widgets);
+                        }
+                        if order_changed {
+                            let order = edited.widget_order.clone();
+                            edited.monitor_dock_profile_mut(id).widget_order = Some(order);
+                        }
+                    }
+                }
+                if profile.mode != settings::MonitorDockMode::Inherit {
+                    edited.show_on_all_monitors = baseline.show_on_all_monitors;
+                    edited.mirror_main_dock = baseline.mirror_main_dock;
+                    edited.secondary_widgets = baseline.secondary_widgets;
+                    edited.show_start_button = baseline.show_start_button;
+                    edited.show_search_button = baseline.show_search_button;
+                    edited.show_task_view_button = baseline.show_task_view_button;
+                    edited.show_desktop_button = baseline.show_desktop_button;
+                    edited.show_tray_button = baseline.show_tray_button;
+                    edited.show_recycle_bin = baseline.show_recycle_bin;
+                    match baseline.extra.get("secondary_light_strip") {
+                        Some(value) => {
+                            edited
+                                .extra
+                                .insert("secondary_light_strip".into(), value.clone());
+                        }
+                        None => {
+                            edited.extra.remove("secondary_light_strip");
+                        }
+                    }
+                }
+                if profile.background.is_some() {
+                    edited.dock_background = baseline.dock_background;
+                }
+                if profile.opacity.is_some() {
+                    edited.dock_opacity = baseline.dock_opacity;
+                }
+                if profile.size.is_some() {
+                    edited.size = baseline.size;
+                }
+                if profile.edge.is_some() {
+                    edited.edge = baseline.edge;
+                }
+                if profile.shell_style.is_some() {
+                    edited.dock_shell_style = baseline.dock_shell_style;
+                }
+                if profile.auto_hide.is_some() {
+                    edited.auto_hide = baseline.auto_hide;
+                }
+                if profile.width_mode.is_some() {
+                    edited.dock_width_mode = baseline.dock_width_mode;
+                }
+                if profile.width_pixels.is_some() {
+                    edited.dock_width_pixels = baseline.dock_width_pixels;
+                }
+                if profile.width_percent.is_some() {
+                    edited.dock_width_percent = baseline.dock_width_percent;
+                }
+                if profile.height_mode.is_some() {
+                    edited.dock_height_mode = baseline.dock_height_mode;
+                }
+                if profile.height_pixels.is_some() {
+                    edited.dock_height_pixels = baseline.dock_height_pixels;
+                }
+                if profile.height_percent.is_some() {
+                    edited.dock_height_percent = baseline.dock_height_percent;
+                }
+                if profile.apps.is_some() {
+                    edited.secondary_apps = baseline.secondary_apps;
+                }
+                if profile.widgets.is_some()
+                    || matches!(
+                        profile.mode,
+                        settings::MonitorDockMode::FullDock
+                            | settings::MonitorDockMode::WidgetsOnly
+                    )
+                {
+                    edited.enabled_widgets.clone_from(&baseline.enabled_widgets);
+                    edited.show_clock_widget = baseline.show_clock_widget;
+                    edited.show_system_stats_widget = baseline.show_system_stats_widget;
+                }
+                if profile.widget_order.is_some()
+                    || matches!(
+                        profile.mode,
+                        settings::MonitorDockMode::FullDock
+                            | settings::MonitorDockMode::WidgetsOnly
+                    )
+                {
+                    edited.widget_order.clone_from(&baseline.widget_order);
+                }
+            }
+        }
         let merged = settings::update_settings(path, |latest| {
             let merged = match latest {
                 Ok(latest) if latest != self.settings_baseline => {
                     settings::merge_edited_settings(&self.settings_baseline, &edited, latest)
                         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?
                 }
-                Ok(_) => edited.clone(),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => edited.clone(),
+                Ok(_) => edited,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => edited,
                 // The file became unreadable between load and save. Writing the in-memory
                 // snapshot would replace a recoverable file (and its `extra` keys) with
                 // defaults, so refuse until the user chooses to overwrite it.
@@ -176,18 +321,39 @@ impl DockState {
             Ok(Some(merged))
         })?
         .ok_or_else(|| std::io::Error::other("settings update did not produce a snapshot"))?;
-        self.settings = scoped_dock_settings(merged.clone(), self.monitor.settings_id());
+        let mut reloaded = scoped_dock_settings(merged.clone(), &self.monitor, self.is_secondary);
+        crate::runtime_mode::apply_overrides(&mut reloaded);
+        self.settings = reloaded;
         self.effective.refresh_widget_list(&self.settings);
         // Only a successful write becomes the new baseline: on failure memory and
         // disk still agree on the old baseline, so the next attempt re-merges.
-        self.settings_baseline = merged.clone();
-        Ok(merged)
+        self.settings_baseline = merged;
+        // The reload that follows a save can apply this snapshot instead of
+        // reading the same bytes back, as long as no other writer touched the file.
+        self.saved_settings_stamp = settings_file_stamp(path);
+        Ok(())
     }
 
     pub(crate) fn reload_settings_live(&mut self) {
         // Display/DPI changes rebuild the docks with a fresh monitor snapshot.
         // Ordinary live edits can arrive every 33 ms; reuse that snapshot here.
         let path = settings::settings_path();
+        // A save by this dock already put the merged snapshot into the baseline.
+        // Applying it directly avoids a second read and two JSON parses; the
+        // stamp check keeps a concurrent writer's newer file authoritative.
+        if let Some(stamp) = self.saved_settings_stamp.take()
+            && settings_file_stamp(&path) == Some(stamp)
+            && !crate::dock::monitors::migrate_reloaded_monitor_bindings(
+                &path,
+                &mut self.settings_baseline,
+                &self.all_monitors,
+            )
+        {
+            self.settings_unreadable = None;
+            let saved = self.settings_baseline.clone();
+            self.apply_settings_snapshot(saved);
+            return;
+        }
         let mut loaded = settings::load_with_recovery(&path);
         if self.settings_unreadable.is_none()
             && loaded.unreadable.is_none()
@@ -208,7 +374,14 @@ impl DockState {
         // defaults it is running on.
         self.settings_unreadable = loaded.unreadable;
         self.settings_baseline = loaded.settings.clone();
-        let next = scoped_dock_settings(loaded.settings, self.monitor.settings_id());
+        self.apply_settings_snapshot(loaded.settings);
+    }
+
+    /// Applies one settings snapshot to the dock: rebuilds every surface that
+    /// depends on it and refreshes the derived state. The caller owns
+    /// [`Self::settings_baseline`].
+    fn apply_settings_snapshot(&mut self, settings: DockSettings) {
+        let next = scoped_dock_settings(settings, &self.monitor, self.is_secondary);
         crate::widgets::developer::poll(&next, true);
         if self.settings != next {
             let _ = self.cancel_widget_or_stack_drag();
@@ -219,9 +392,7 @@ impl DockState {
                     || self.settings.auto_hide != next.auto_hide))
         {
             self.replace_settings(next);
-            if !crate::dock::run::shutdown_requested()
-                && !REBUILD_DOCKS.swap(true, Ordering::SeqCst)
-            {
+            if crate::dock::run::request_rebuild(crate::dock::run::RebuildReason::Settings) {
                 opentaskbar_core::log::info(
                     "Dock rebuild requested: monitor topology or auto-hide settings changed.",
                 );
@@ -233,7 +404,8 @@ impl DockState {
         }
         // A dragged slider reloads many times a second. Redraw only what depends
         // on size, and ignore a queued broadcast for a value already applied.
-        let theme_changed = self.is_dark != resolve_is_dark(next.theme);
+        let appearance = SystemAppearance::read(next.theme);
+        let theme_changed = self.applied_appearance() != appearance;
         if !theme_changed && is_animation_only_change(&self.settings, &next) {
             self.apply_animations_live(next);
             return;
@@ -253,6 +425,7 @@ impl DockState {
         self.effective = EffectiveMetrics::for_monitor(&next, self.mon_w_dips(), self.dpi);
         self.replace_settings(next);
         self.sync_clipboard_history_listener();
+        self.sync_screen_time_tracking();
         // Settings reload is a full rebuild: styles/visibility may have changed
         // outside the per-frame sync, so force a fresh native-state read.
         self.invalidate_native_visibility();
@@ -262,6 +435,7 @@ impl DockState {
         publish_win_key_settings(&self.settings);
         sync_replace_volume_osd(&self.settings);
         crate::dock::run::set_tray_keyboard_gate(&self.settings);
+        crate::dock::run::sync_show_desktop_shortcut(&self.settings);
         sync_keyboard_hook(keyboard_hook_required_for(&self.settings));
         crate::apply_native_flyout_reposition(&self.settings);
         self.refresh_shell_button_anchors();
@@ -288,7 +462,8 @@ impl DockState {
         let updated_fps = Self::compute_target_fps(&self.settings, &self.monitor.device_name);
         self.target_fps.store(updated_fps, Ordering::Relaxed);
         crate::ui::flyout::set_motion_prefs(self.animations_effective(), updated_fps);
-        self.is_dark = resolve_is_dark(self.settings.theme);
+        self.is_dark = appearance.is_dark;
+        self.system_colors = appearance.system_colors;
         if let Some(ref mut island) = self.dynamic_island {
             island.apply(&self.settings, &self.all_monitors, self.is_dark);
         }
@@ -343,6 +518,7 @@ impl DockState {
             self.scroll_target = clamped_scroll;
         }
         // Settings reload is a deliberate full rebuild, not a hot-path wake-up.
+        self.widget_runtime.poll_now();
         let _ = self.refresh_widgets();
         self.evaluate_auto_hide();
         self.update_visuals();
@@ -415,9 +591,12 @@ impl DockState {
             self.rebuild_theme_surfaces();
         }
         let mut awake_animating = false;
-        for (index, (id, width_dips)) in self.measured_widget_widths().into_iter().enumerate() {
+        for (index, width_dips) in self.measured_widget_widths().into_iter().enumerate() {
+            let is_awake =
+                widgets::registry::canonical_widget_id(self.widget_visuals[index].id.as_str())
+                    == "awake";
             if !chip_geometry_changed
-                && widgets::registry::canonical_widget_id(id) == "awake"
+                && self.animates_awake_chip(&self.widget_visuals[index].id)
                 && self.awake_motion_enabled()
             {
                 let (animating, _) = self.sync_awake_transition(index, width_dips);
@@ -431,7 +610,8 @@ impl DockState {
                 || self.widget_visuals[index].awake_anim.is_some();
             self.widget_visuals[index].width_dips = width_dips;
             self.widget_visuals[index].awake_anim = None;
-            if widgets::registry::canonical_widget_id(id) == "awake" {
+            if is_awake {
+                let id = self.widget_visuals[index].id.as_str();
                 let spec = self
                     .widget_runtime
                     .chip_spec(id, &self.settings, self.is_dark);
@@ -549,6 +729,11 @@ impl DockState {
     /// Matches the show-desktop corner and reserved work area to the dock.
     fn sync_shell_reservation(&mut self) {
         let corner_visible = self.desired_show_desktop_visible();
+        if self.show_desktop_corner.is_none() {
+            // No corner yet (deferred, disabled or failed): let the next
+            // visibility sync try again with the current settings.
+            self.startup_corner_attempted = false;
+        }
         if let Some(ref corner) = self.show_desktop_corner {
             let corner_h = self.effective.corner_height_dips(&self.settings);
             if corner.update_for_edge(
@@ -638,7 +823,7 @@ impl DockState {
     /// Capture physical geometry only when verbose logging is explicitly enabled.
     /// Called on shell transitions, never from the render or polling path.
     pub(crate) fn log_monitor_geometry(&self, phase: &str) {
-        if std::env::var_os("OT_VERBOSE_LOG").is_none_or(|value| value != "1") {
+        if !opentaskbar_core::log::debug_enabled() {
             return;
         }
         use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
@@ -813,5 +998,30 @@ mod monitor_appbar_tests {
             layout::appbar_position_flags(DockEdge::Left),
             rc
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings_file_stamp;
+
+    #[test]
+    fn settings_file_stamp_tracks_file_changes() {
+        let dir = std::env::temp_dir().join(format!(
+            "otb-settings-stamp-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let first = settings_file_stamp(&path).expect("stamp after write");
+        assert_eq!(first.0, 2);
+        // A different length is always detected.
+        std::fs::write(&path, b"{\"a\":1}").unwrap();
+        let changed = settings_file_stamp(&path).expect("stamp after change");
+        assert_ne!(first.0, changed.0);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(settings_file_stamp(&path).is_none());
     }
 }

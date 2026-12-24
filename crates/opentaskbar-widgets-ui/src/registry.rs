@@ -15,7 +15,9 @@
     clippy::struct_excessive_bools
 )]
 
-use std::sync::LazyLock;
+use std::borrow::Cow;
+use std::ops::Deref;
+use std::sync::{Arc, LazyLock};
 
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
@@ -44,12 +46,12 @@ pub enum HardwareNeed {
 
 /// All metadata for one built-in widget. `name` is the English fallback and
 /// search keyword; `name_key` resolves the localized name through `i18n`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct WidgetDescriptor {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub name_key: &'static str,
-    pub category: &'static str,
+    pub id: Cow<'static, str>,
+    pub name: Cow<'static, str>,
+    pub name_key: Cow<'static, str>,
+    pub category: Cow<'static, str>,
     pub width_dips: f32,
     /// Has a Settings catalog card.
     pub catalog: bool,
@@ -61,6 +63,40 @@ pub struct WidgetDescriptor {
     pub live_preview: bool,
     pub shrink_priority: ShrinkPriority,
     pub hardware: HardwareNeed,
+}
+
+/// Owner-carrying descriptor handle. Built-in descriptors remain borrowed from
+/// the process-lifetime [`BUILTINS`] table, while dynamic descriptors are owned
+/// by the generation or bounded instance cache that publishes them. No
+/// descriptor API returns a borrowed pointer whose lifetime outlives its owner.
+#[derive(Clone, Debug)]
+pub enum WidgetDescriptorHandle {
+    /// Immutable process-lifetime metadata declared in [`BUILTINS`]. This variant is a
+    /// pointer copy and never allocates or clones an `Arc` on lookup.
+    Builtin(&'static WidgetDescriptor),
+    /// Metadata owned by a custom-widget generation or bounded instance cache.
+    Owned(Arc<WidgetDescriptor>),
+}
+
+impl Deref for WidgetDescriptorHandle {
+    type Target = WidgetDescriptor;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Builtin(descriptor) => descriptor,
+            Self::Owned(descriptor) => descriptor,
+        }
+    }
+}
+
+impl WidgetDescriptorHandle {
+    fn builtin(descriptor: &'static WidgetDescriptor) -> Self {
+        Self::Builtin(descriptor)
+    }
+
+    pub(crate) fn owned(descriptor: WidgetDescriptor) -> Self {
+        Self::Owned(Arc::new(descriptor))
+    }
 }
 
 // Const table builder: a named-field literal would repeat all 13 fields for every widget.
@@ -77,10 +113,10 @@ const fn catalog_wd(
     shrink_priority: ShrinkPriority,
 ) -> WidgetDescriptor {
     WidgetDescriptor {
-        id,
-        name,
-        name_key,
-        category,
+        id: Cow::Borrowed(id),
+        name: Cow::Borrowed(name),
+        name_key: Cow::Borrowed(name_key),
+        category: Cow::Borrowed(category),
         width_dips,
         catalog: true,
         dock_descriptor: true,
@@ -100,10 +136,10 @@ const fn dock_wd(
     width_dips: f32,
 ) -> WidgetDescriptor {
     WidgetDescriptor {
-        id,
-        name,
-        name_key,
-        category,
+        id: Cow::Borrowed(id),
+        name: Cow::Borrowed(name),
+        name_key: Cow::Borrowed(name_key),
+        category: Cow::Borrowed(category),
         width_dips,
         catalog: false,
         dock_descriptor: true,
@@ -123,10 +159,10 @@ const fn shell_wd(
     width_dips: f32,
 ) -> WidgetDescriptor {
     WidgetDescriptor {
-        id,
-        name,
-        name_key,
-        category,
+        id: Cow::Borrowed(id),
+        name: Cow::Borrowed(name),
+        name_key: Cow::Borrowed(name_key),
+        category: Cow::Borrowed(category),
         width_dips,
         catalog: false,
         dock_descriptor: false,
@@ -168,12 +204,15 @@ pub const WIDGET_ALIASES: &[(&str, &str)] = &[
     ("dub", "dev_dub"),
     ("screenbrightness", "brightness"),
     ("monitorbrightness", "brightness"),
+    ("power_mode", "powermode"),
+    ("power", "powermode"),
     ("youtube", "social_youtube"),
     ("instagram", "social_instagram"),
     ("twitter", "social_x"),
     ("x", "social_x"),
     ("market", "markets"),
     ("fx", "markets"),
+    ("screen_time", "screentime"),
 ];
 
 /// Every built-in descriptor in one table.
@@ -274,7 +313,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Time & Weather",
         116.0,
         true,
-        false,
+        true,
         HardwareNeed::None,
         ShrinkPriority::Normal,
     ),
@@ -319,8 +358,19 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "System & Hardware",
         96.0,
         false,
-        false,
+        true,
         HardwareNeed::Battery,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "powermode",
+        "Power mode",
+        "WidgetPowerMode",
+        "System & Hardware",
+        112.0,
+        true,
+        false,
+        HardwareNeed::None,
         ShrinkPriority::Normal,
     ),
     catalog_wd(
@@ -329,7 +379,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetBluetoothBattery",
         "System & Hardware",
         78.0,
-        false,
+        true,
         true,
         HardwareNeed::Bluetooth,
         ShrinkPriority::Normal,
@@ -574,7 +624,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Media & Controls",
         60.0,
         true,
-        false,
+        true,
         HardwareNeed::None,
         ShrinkPriority::Normal,
     ),
@@ -596,6 +646,17 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetAwake",
         "Productivity",
         136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "screentime",
+        "Screen time",
+        "WidgetScreenTime",
+        "Productivity",
+        120.0,
         true,
         true,
         HardwareNeed::None,
@@ -863,32 +924,48 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
 pub static WIDGET_CATEGORIES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     let mut out: Vec<&'static str> = Vec::new();
     for w in BUILTINS.iter().filter(|w| w.catalog) {
-        if !out.contains(&w.category) {
-            out.push(w.category);
+        if !out.contains(&w.category.as_ref()) {
+            out.push(w.category.as_ref());
         }
     }
     out
 });
 
 /// Built-in catalog cards followed by the dynamically registered custom widgets.
-pub fn catalog_widgets() -> impl Iterator<Item = &'static WidgetDescriptor> {
+pub fn catalog_widgets() -> impl Iterator<Item = WidgetDescriptorHandle> {
     BUILTINS
         .iter()
         .filter(|w| w.catalog)
-        .chain(super::custom_widgets::descriptors())
+        .map(WidgetDescriptorHandle::builtin)
+        .chain(super::custom_widgets::descriptor_iter())
 }
 
 /// Resolves a widget that owns a dock chip. Case-insensitive, matching the old
 /// `widget_descriptor` behavior for `stacks` / `groups`.
-pub fn widget_descriptor(id: &str) -> Option<&'static WidgetDescriptor> {
+pub fn widget_descriptor(id: &str) -> Option<WidgetDescriptorHandle> {
     BUILTINS
         .iter()
         .find(|w| w.dock_descriptor && w.id.eq_ignore_ascii_case(id))
+        .map(WidgetDescriptorHandle::builtin)
         .or_else(|| {
-            super::custom_widgets::descriptors()
-                .into_iter()
+            super::custom_widgets::descriptors_arc()
+                .iter()
                 .find(|w| w.id.eq_ignore_ascii_case(id))
+                .cloned()
         })
+}
+
+/// Returns the process-lifetime ID for an exact built-in descriptor lookup.
+///
+/// This is intentionally narrower than [`descriptor_for`]: aliases, compact
+/// spellings, custom widgets, and instance IDs do not produce a static string.
+/// Static-only integrations can therefore use this helper without borrowing
+/// from a dynamic generation or leaking an owned ID.
+pub fn builtin_widget_id(id: &str) -> Option<&'static str> {
+    BUILTINS
+        .iter()
+        .find(|descriptor| descriptor.id.eq_ignore_ascii_case(id))
+        .map(|descriptor| descriptor.id.as_ref())
 }
 
 /// Zero-allocation comparison ignoring `_`/`-` and ASCII/Unicode case, matching `compact_id`.
@@ -912,32 +989,35 @@ fn eq_compact_id(a: &str, b: &str) -> bool {
 
 /// Resolves a user-facing / legacy widget ID to its canonical catalog ID without heap allocation.
 pub fn canonical_widget_id(id: &str) -> &str {
-    // Virtual per-account email pages (`email:0`, `email:1`, ...) share the `email` descriptor.
-    if super::email::email_page_account_index(id).is_some() {
-        return "email";
-    }
-    // Additional finance widget instances (`currency:EUR-TRY`, `markets:ETH`, `crypto:SOL`, `stockmarket:NVDA`).
-    if opentaskbar_core::settings::parse_currency_instance_id(id).is_some() {
-        return "currency";
-    }
-    if opentaskbar_core::settings::parse_markets_instance_id(id).is_some() {
-        return "markets";
-    }
-    if opentaskbar_core::settings::parse_crypto_instance_id(id).is_some() {
-        return "crypto";
-    }
-    if opentaskbar_core::settings::parse_stock_market_instance_id(id).is_some() {
-        return "stockmarket";
-    }
-    if opentaskbar_core::settings::parse_git_status_instance_id(id).is_some() {
-        return "gitstatus";
-    }
-    if opentaskbar_core::settings::parse_github_activity_instance_id(id).is_some() {
-        return "githubactivity";
-    }
     // Fast path: exact case-insensitive match against built-in IDs (covers 99% of hot-path calls).
+    // All virtual/instance IDs contain ':' so skip the 7 instance parsers when none is present.
+    if id.as_bytes().contains(&b':') {
+        // Virtual per-account email pages (`email:0`, `email:1`, ...) share the `email` descriptor.
+        if super::email::email_page_account_index(id).is_some() {
+            return "email";
+        }
+        // Additional finance widget instances (`currency:EUR-TRY`, `markets:ETH`, `crypto:SOL`, `stockmarket:NVDA`).
+        if opentaskbar_core::settings::parse_currency_instance_id(id).is_some() {
+            return "currency";
+        }
+        if opentaskbar_core::settings::parse_markets_instance_id(id).is_some() {
+            return "markets";
+        }
+        if opentaskbar_core::settings::parse_crypto_instance_id(id).is_some() {
+            return "crypto";
+        }
+        if opentaskbar_core::settings::parse_stock_market_instance_id(id).is_some() {
+            return "stockmarket";
+        }
+        if opentaskbar_core::settings::parse_git_status_instance_id(id).is_some() {
+            return "gitstatus";
+        }
+        if opentaskbar_core::settings::parse_github_activity_instance_id(id).is_some() {
+            return "githubactivity";
+        }
+    }
     if let Some(w) = BUILTINS.iter().find(|w| w.id.eq_ignore_ascii_case(id)) {
-        return w.id;
+        return w.id.as_ref();
     }
     if let Some((_, canonical)) = WIDGET_ALIASES
         .iter()
@@ -948,14 +1028,14 @@ pub fn canonical_widget_id(id: &str) -> &str {
     // Reference writes `AiUsageClaude` / `KeyboardLayout` while the catalog uses
     // `aiusage_claude` / `keyboard`; ignore word separators so both spellings
     // resolve to the same card. Only catalog IDs participate, exactly as before.
-    if let Some(w) = BUILTINS.iter().find(|w| eq_compact_id(w.id, id)) {
-        return w.id;
+    if let Some(w) = BUILTINS.iter().find(|w| eq_compact_id(w.id.as_ref(), id)) {
+        return w.id.as_ref();
     }
     // Dynamic Island instances such as `worldclock@tokyo` belong to their widget.
     if let (base, Some(_)) = super::island_productivity::split_instance(id) {
         let canonical = canonical_widget_id(base);
-        if let Some(w) = BUILTINS.iter().find(|w| w.id == canonical) {
-            return w.id;
+        if let Some(w) = BUILTINS.iter().find(|w| w.id.as_ref() == canonical) {
+            return w.id.as_ref();
         }
     }
     id
@@ -963,16 +1043,18 @@ pub fn canonical_widget_id(id: &str) -> &str {
 
 /// The single ID lookup used by names, flyout gates, options and hardware gating.
 /// Accepts canonical IDs, legacy PascalCase spellings and custom widget IDs.
-pub fn descriptor_for(id: &str) -> Option<&'static WidgetDescriptor> {
+pub fn descriptor_for(id: &str) -> Option<WidgetDescriptorHandle> {
     let canonical = canonical_widget_id(id);
-    let matches = |w: &&'static WidgetDescriptor| {
-        w.id.eq_ignore_ascii_case(id) || w.id.eq_ignore_ascii_case(canonical)
-    };
-    BUILTINS.iter().find(|w| matches(w)).or_else(|| {
-        super::custom_widgets::descriptors()
-            .into_iter()
-            .find(|w| matches(w))
-    })
+    BUILTINS
+        .iter()
+        .find(|w| w.id.eq_ignore_ascii_case(id) || w.id.eq_ignore_ascii_case(canonical))
+        .map(WidgetDescriptorHandle::builtin)
+        .or_else(|| {
+            super::custom_widgets::descriptors_arc()
+                .iter()
+                .find(|w| w.id.eq_ignore_ascii_case(id) || w.id.eq_ignore_ascii_case(canonical))
+                .cloned()
+        })
 }
 
 /// Category → i18n key, shared with `ui::settings::category_label`.
@@ -994,7 +1076,7 @@ pub fn widget_name(id: &str) -> String {
     if super::custom_widgets::is_custom(id) {
         return super::custom_widgets::display_name(id);
     }
-    descriptor_for(id).map_or_else(|| id.to_owned(), |w| loc::t(w.name_key))
+    descriptor_for(id).map_or_else(|| id.to_owned(), |w| loc::t(w.name_key.as_ref()).to_owned())
 }
 
 /// Single source of truth for widgets that open a popup flyout via direct
@@ -1016,31 +1098,75 @@ pub fn widget_has_flyout(id: &str) -> bool {
 pub fn widget_opens_no_dock_popup(id: &str) -> bool {
     matches!(
         canonical_widget_id(id),
-        "worldclock" | "bluetoothbattery" | "battery" | "markets"
+        "worldclock" | "battery" | "markets"
     ) || canonical_widget_id(id).starts_with("aiusage_")
 }
 
 /// Descriptor of an additional multi-instance widget chip (`currency:EUR-TRY`,
-/// `worldclock@tokyo`, …), interned so the dock can keep using
-/// `&'static WidgetDescriptor` like for built-in widgets.
-fn instance_descriptor(base_id: &str, id: &str) -> Option<&'static WidgetDescriptor> {
-    static INTERNED: LazyLock<std::sync::Mutex<Vec<&'static WidgetDescriptor>>> =
-        LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
-    let mut interned = INTERNED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(found) = interned.iter().find(|w| w.id.eq_ignore_ascii_case(id)) {
-        return Some(found);
+/// `worldclock@tokyo`, …). The returned handle owns the dynamic ID and keeps it
+/// alive for exactly as long as the published widget snapshot does.
+const MAX_INSTANCE_DESCRIPTORS: usize = 256;
+
+/// Per-dock owner for expanded instance descriptors. The map is deliberately
+/// local to the active dock snapshot: no global lock, no process-lifetime IDs,
+/// and no retention beyond the bounded cache budget.
+#[derive(Default)]
+pub struct WidgetInstanceCache {
+    descriptors: std::collections::HashMap<String, WidgetDescriptorHandle>,
+}
+
+impl WidgetInstanceCache {
+    fn instance_descriptor(&mut self, base_id: &str, id: &str) -> Option<WidgetDescriptorHandle> {
+        let base = BUILTINS.iter().find(|w| w.id == base_id)?;
+        if let Some(descriptor) = self.descriptors.get(id) {
+            return Some(descriptor.clone());
+        }
+
+        if self.descriptors.len() >= MAX_INSTANCE_DESCRIPTORS {
+            let evicted = self.descriptors.keys().next().cloned()?;
+            self.descriptors.remove(&evicted);
+        }
+        let descriptor = WidgetDescriptorHandle::owned(WidgetDescriptor {
+            id: Cow::Owned(id.to_owned()),
+            catalog: false,
+            ..base.clone()
+        });
+        self.descriptors.insert(id.to_owned(), descriptor.clone());
+        Some(descriptor)
     }
-    let base = BUILTINS.iter().find(|w| w.id == base_id)?;
-    let descriptor: &'static WidgetDescriptor = Box::leak(Box::new(WidgetDescriptor {
-        id: Box::leak(id.to_owned().into_boxed_str()),
-        catalog: false,
-        ..*base
-    }));
-    interned.push(descriptor);
-    drop(interned);
-    Some(descriptor)
+
+    /// Returns a cached email page without formatting its ID on the refresh
+    /// path. Formatting is only needed for a newly observed account index.
+    fn email_instance_descriptor(&mut self, index: usize) -> Option<WidgetDescriptorHandle> {
+        if let Some(descriptor) = self.descriptors.iter().find_map(|(id, descriptor)| {
+            let suffix = id.strip_prefix("email:")?;
+            (suffix.parse::<usize>().ok() == Some(index)).then(|| descriptor.clone())
+        }) {
+            return Some(descriptor);
+        }
+        self.instance_descriptor("email", &format!("email:{index}"))
+    }
+
+    /// Returns a cached World Clock page without rebuilding its `worldclock@…`
+    /// ID on every refresh. The owned ID is formatted only for a new city.
+    fn worldclock_instance_descriptor(&mut self, city_id: &str) -> Option<WidgetDescriptorHandle> {
+        if let Some(descriptor) = self.descriptors.iter().find_map(|(id, descriptor)| {
+            id.strip_prefix("worldclock@")
+                .filter(|cached_city| *cached_city == city_id)
+                .map(|_| descriptor.clone())
+        }) {
+            return Some(descriptor);
+        }
+        let mut id = String::with_capacity("worldclock@".len() + city_id.len());
+        id.push_str("worldclock@");
+        id.push_str(city_id);
+        self.instance_descriptor("worldclock", &id)
+    }
+
+    fn prune_to(&mut self, active: &[WidgetDescriptorHandle]) {
+        self.descriptors
+            .retain(|id, _| active.iter().any(|descriptor| descriptor.id.as_ref() == id));
+    }
 }
 
 /// Expands multi-instance dock widgets into one chip per configured instance: the
@@ -1048,87 +1174,103 @@ fn instance_descriptor(base_id: &str, id: &str) -> Option<&'static WidgetDescrip
 /// follows it (`<widget>:<INSTANCE>` for finance, `worldclock@<city>` for the
 /// World Clock watchlist).
 pub fn expand_widget_instances(
-    widgets: Vec<&'static WidgetDescriptor>,
+    widgets: Vec<WidgetDescriptorHandle>,
     settings: &DockSettings,
-) -> Vec<&'static WidgetDescriptor> {
+) -> Vec<WidgetDescriptorHandle> {
+    expand_widget_instances_with_cache(widgets, settings, &mut WidgetInstanceCache::default())
+}
+
+/// Expands instances using the caller-owned bounded cache. Production docks
+/// keep this cache across refreshes, so unchanged IDs reuse their descriptors.
+pub fn expand_widget_instances_with_cache(
+    widgets: Vec<WidgetDescriptorHandle>,
+    settings: &DockSettings,
+    cache: &mut WidgetInstanceCache,
+) -> Vec<WidgetDescriptorHandle> {
     let mut out = Vec::with_capacity(widgets.len());
     for widget in widgets {
+        let instance_base = match widget.id.as_ref() {
+            "currency" => Some("currency"),
+            "crypto" => Some("crypto"),
+            "stockmarket" => Some("stockmarket"),
+            "gitstatus" => Some("gitstatus"),
+            "githubactivity" => Some("githubactivity"),
+            "weather" => Some("weather"),
+            "prayer" => Some("prayer"),
+            "worldclock" if !settings.worldclock_cities.is_empty() => Some("worldclock"),
+            _ => None,
+        };
         out.push(widget);
-        match widget.id {
-            "currency" => {
+        match instance_base {
+            Some("currency") => {
                 out.extend(
                     settings
                         .currency_instance_ids()
                         .iter()
                         .skip(1)
-                        .filter_map(|id| instance_descriptor("currency", id)),
+                        .filter_map(|id| cache.instance_descriptor("currency", id)),
                 );
             }
-            "crypto" => {
+            Some("crypto") => {
                 out.extend(
                     settings
                         .crypto_instance_ids()
                         .iter()
                         .skip(1)
-                        .filter_map(|id| instance_descriptor("crypto", id)),
+                        .filter_map(|id| cache.instance_descriptor("crypto", id)),
                 );
             }
-            "stockmarket" => {
+            Some("stockmarket") => {
                 out.extend(
                     settings
                         .stock_market_instance_ids()
                         .iter()
                         .skip(1)
-                        .filter_map(|id| instance_descriptor("stockmarket", id)),
+                        .filter_map(|id| cache.instance_descriptor("stockmarket", id)),
                 );
             }
-            "gitstatus" => {
+            Some("gitstatus") => {
                 out.extend(
                     settings
                         .git_status_instance_ids()
                         .iter()
                         .skip(1)
-                        .filter_map(|id| instance_descriptor("gitstatus", id)),
+                        .filter_map(|id| cache.instance_descriptor("gitstatus", id)),
                 );
             }
-            "githubactivity" => {
+            Some("githubactivity") => {
                 out.extend(
                     settings
                         .github_activity_instance_ids()
                         .iter()
                         .skip(1)
-                        .filter_map(|id| instance_descriptor("githubactivity", id)),
+                        .filter_map(|id| cache.instance_descriptor("githubactivity", id)),
                 );
             }
-            "weather" => {
+            Some("weather") => {
                 out.extend(
                     settings
                         .weather_instance_ids()
                         .iter()
                         .skip(1)
-                        .filter_map(|id| instance_descriptor("weather", id)),
+                        .filter_map(|id| cache.instance_descriptor("weather", id)),
                 );
             }
-            "prayer" => {
+            Some("prayer") => {
                 out.extend(
                     settings
                         .prayer_instance_ids()
                         .iter()
                         .skip(1)
-                        .filter_map(|id| instance_descriptor("prayer", id)),
+                        .filter_map(|id| cache.instance_descriptor("prayer", id)),
                 );
             }
-            "worldclock" if !settings.worldclock_cities.is_empty() => {
+            Some("worldclock") => {
                 out.extend(
                     super::telemetry::tracked_world_cities(settings)
                         .iter()
                         .skip(1)
-                        .filter_map(|city| {
-                            instance_descriptor(
-                                "worldclock",
-                                &super::island_productivity::worldclock_page_id(city.id),
-                            )
-                        }),
+                        .filter_map(|city| cache.worldclock_instance_descriptor(city.id)),
                 );
             }
             _ => {}
@@ -1137,28 +1279,42 @@ pub fn expand_widget_instances(
     out
 }
 
-/// Expands the plain `email` descriptor into one interned chip per connected
+/// Expands the plain `email` descriptor into one cache-owned chip per connected
 /// account (`email:0`, `email:1`, …) at its order position, mirroring
 /// `expand_email_island_pages`: with 0 or 1 account the plain descriptor is
 /// kept unchanged.
 pub fn expand_email_dock_instances(
-    widgets: Vec<&'static WidgetDescriptor>,
+    widgets: Vec<WidgetDescriptorHandle>,
     email_account_count: usize,
-) -> Vec<&'static WidgetDescriptor> {
+) -> Vec<WidgetDescriptorHandle> {
+    expand_email_dock_instances_with_cache(
+        widgets,
+        email_account_count,
+        &mut WidgetInstanceCache::default(),
+    )
+}
+
+/// Email expansion using the caller-owned bounded instance cache.
+pub fn expand_email_dock_instances_with_cache(
+    widgets: Vec<WidgetDescriptorHandle>,
+    email_account_count: usize,
+    cache: &mut WidgetInstanceCache,
+) -> Vec<WidgetDescriptorHandle> {
     if email_account_count <= 1 {
+        cache.prune_to(&widgets);
         return widgets;
     }
     let mut out = Vec::with_capacity(widgets.len() + email_account_count - 1);
     for widget in widgets {
-        if widget.id == "email" {
+        if widget.id.as_ref() == "email" {
             out.extend(
-                (0..email_account_count)
-                    .filter_map(|idx| instance_descriptor("email", &format!("email:{idx}"))),
+                (0..email_account_count).filter_map(|idx| cache.email_instance_descriptor(idx)),
             );
         } else {
             out.push(widget);
         }
     }
+    cache.prune_to(&out);
     out
 }
 
@@ -1183,25 +1339,30 @@ pub fn widget_has_hover_flyout(id: &str) -> bool {
 /// (folder icons and stacked app-group slots) rather than as `"stacks"` /
 /// `"groups"` widget chips, so neither is pushed here (their metadata
 /// descriptors remain in [`BUILTINS`] for legacy lookups).
-pub fn active_widgets(settings: &DockSettings) -> Vec<&'static WidgetDescriptor> {
+pub fn active_widgets(settings: &DockSettings) -> Vec<WidgetDescriptorHandle> {
     catalog_widgets()
-        .filter(|w| settings.is_widget_enabled(w.id))
+        .filter(|w| settings.is_widget_enabled(w.id.as_ref()))
         .collect()
 }
 
 /// Dynamic Clock chip width accounting for seconds, 12-hour AM/PM suffix, date style,
-/// and beside-vs-below layout.
+/// opt-in appearance, and beside-vs-below layout.
 pub fn clock_width_dips(settings: &DockSettings) -> f32 {
-    use opentaskbar_core::settings::{ClockDateLayout, ClockDateStyle};
+    clock_width_dips_for(settings, settings.clock_appearance)
+}
+
+/// [`clock_width_dips`] for a host that paints `appearance` instead of the selected one.
+pub(crate) fn clock_width_dips_for(
+    settings: &DockSettings,
+    appearance: opentaskbar_core::settings::ClockAppearance,
+) -> f32 {
+    use opentaskbar_core::settings::{ClockAppearance, ClockDateLayout, ClockDateStyle};
     let time_w: f32 = match (settings.clock_24_hour, settings.clock_show_seconds) {
         (true, false) => 50.0,
         (true, true) => 70.0,
         (false, false) => 68.0,
         (false, true) => 88.0,
     };
-    if settings.date_style == ClockDateStyle::Hidden {
-        return (34.0 + time_w + 10.0).max(88.0);
-    }
     let date_w: f32 = match settings.date_style {
         ClockDateStyle::Hidden => 0.0,
         ClockDateStyle::ShortDateOnly => 60.0,
@@ -1209,10 +1370,40 @@ pub fn clock_width_dips(settings: &DockSettings) -> f32 {
         ClockDateStyle::NumericDate => 78.0,
         ClockDateStyle::MonthDayWeekday => 78.0,
     };
-    match settings.clock_date_layout {
-        ClockDateLayout::Below => (32.0 + time_w.max(date_w) + 12.0).clamp(92.0, 128.0),
-        ClockDateLayout::Beside | ClockDateLayout::DateFirst | ClockDateLayout::Unknown => {
-            (32.0 + time_w + 12.0 + date_w + 8.0).clamp(142.0, 224.0)
+    match appearance.resolved() {
+        ClockAppearance::Original | ClockAppearance::Unknown => {
+            if settings.date_style == ClockDateStyle::Hidden {
+                return (34.0 + time_w + 10.0).max(88.0);
+            }
+            match settings.clock_date_layout {
+                ClockDateLayout::Below => (32.0 + time_w.max(date_w) + 12.0).clamp(92.0, 128.0),
+                ClockDateLayout::Beside | ClockDateLayout::DateFirst | ClockDateLayout::Unknown => {
+                    (32.0 + time_w + 12.0 + date_w + 8.0).clamp(142.0, 224.0)
+                }
+            }
+        }
+        ClockAppearance::StackedClassic => {
+            if settings.date_style == ClockDateStyle::Hidden {
+                (22.0 + time_w).max(68.0)
+            } else {
+                (22.0 + time_w.max(date_w)).clamp(84.0, 136.0)
+            }
+        }
+        ClockAppearance::BesideSplit => {
+            if settings.date_style == ClockDateStyle::Hidden {
+                (22.0 + time_w).max(68.0)
+            } else {
+                (22.0 + time_w + 17.0 + date_w).clamp(132.0, 220.0)
+            }
+        }
+        ClockAppearance::CalendarLeaf | ClockAppearance::AnalogDial => {
+            (22.0 + 22.0 + 8.0 + time_w.max(date_w)).clamp(108.0, 168.0)
+        }
+        ClockAppearance::DayProgress => {
+            (22.0 + time_w.max(date_w) + 8.0 + 34.0).clamp(120.0, 186.0)
+        }
+        ClockAppearance::TimezoneCapsule => {
+            (22.0 + time_w.max(date_w) + 8.0 + 54.0).clamp(138.0, 210.0)
         }
     }
 }
@@ -1230,6 +1421,10 @@ pub fn weather_icon_only(settings: &DockSettings) -> bool {
 
 /// Resolve the icon-only switch independently of the shared widget density.
 pub fn weather_width_dips_for(settings: &DockSettings) -> f32 {
+    let appearance = settings.weather_appearance.resolved();
+    if !appearance.is_original() {
+        return opentaskbar_ui::weather_style::weather_styled_base_width(appearance, false);
+    }
     if weather_icon_only(settings) {
         90.0
     } else {
@@ -1270,6 +1465,11 @@ pub fn weather_width_for_content(
     else {
         return base_width;
     };
+    if let Some(styled_width) =
+        opentaskbar_ui::weather_style::weather_styled_width_dips(spec, base_width, &measure)
+    {
+        return styled_width;
+    }
     if !available {
         return base_width
             .max(36.0 + measure(condition, scaled_role_size(TypeRole::ChipSecondary), false));
@@ -1325,6 +1525,77 @@ pub fn netspeed_compact(settings: &DockSettings) -> bool {
 /// Dynamic Net Speed chip width (`156` with the sparkline lanes, `88` compact speeds only).
 pub fn netspeed_width_dips(compact: bool) -> f32 {
     if compact { 88.0 } else { 156.0 }
+}
+
+/// Dynamic Net Speed chip width for a specific appearance, compact mode, and icon toggle.
+#[must_use]
+pub fn netspeed_width_dips_for(
+    appearance: opentaskbar_core::settings::NetSpeedAppearance,
+    compact: bool,
+    show_icon: bool,
+) -> f32 {
+    use opentaskbar_core::settings::NetSpeedAppearance as Look;
+    let resolved = appearance.resolved();
+    if matches!(resolved, Look::Original | Look::Unknown) {
+        return netspeed_width_dips(compact);
+    }
+    let icon_extra = if show_icon { 18.0 } else { 0.0 };
+    let base = match resolved {
+        Look::Original | Look::Unknown => return netspeed_width_dips(compact),
+        Look::Stacked => {
+            if compact {
+                88.0
+            } else {
+                96.0
+            }
+        }
+        Look::Horizontal => {
+            if compact {
+                144.0
+            } else {
+                160.0
+            }
+        }
+        Look::DirectionBars => {
+            if compact {
+                140.0
+            } else {
+                156.0
+            }
+        }
+        Look::CompactColumns => {
+            if compact {
+                90.0
+            } else {
+                102.0
+            }
+        }
+        Look::FilledCapsule => {
+            if compact {
+                148.0
+            } else {
+                168.0
+            }
+        }
+        Look::SingleFocus => {
+            if compact {
+                134.0
+            } else {
+                150.0
+            }
+        }
+    };
+    base + icon_extra
+}
+
+/// Dynamic Net Speed chip width resolved from the user's current settings.
+#[must_use]
+pub fn netspeed_width_dips_for_settings(settings: &DockSettings) -> f32 {
+    netspeed_width_dips_for(
+        settings.net_speed_appearance,
+        netspeed_compact(settings),
+        settings.net_speed_show_icon,
+    )
 }
 
 /// Dynamic Brightness chip width (`136` with warm bar + percentage readout, `48` icon-only sun pill).

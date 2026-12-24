@@ -38,7 +38,7 @@ fn vertical_dock_flag_defaults_true_and_can_be_disabled() {
 fn side_edges_swap_along_and_cross_axes() {
     let rect = window_rect_for_edge(
         DockEdge::Left,
-        monitor(),
+        &monitor(),
         DockPosition::Center,
         700.0,
         60.0,
@@ -48,7 +48,7 @@ fn side_edges_swap_along_and_cross_axes() {
     assert_eq!(rect, (12, 190, 60, 700));
     let rect = window_rect_for_edge(
         DockEdge::Right,
-        monitor(),
+        &monitor(),
         DockPosition::Center,
         700.0,
         60.0,
@@ -117,7 +117,7 @@ fn vertical_widget_cells_keep_the_reference_38_by_60_dip_geometry() {
 fn bottom_edge_stays_bottom_and_honours_position() {
     let rect = window_rect_for_edge(
         DockEdge::Bottom,
-        monitor(),
+        &monitor(),
         DockPosition::Right,
         600.0,
         60.0,
@@ -127,7 +127,7 @@ fn bottom_edge_stays_bottom_and_honours_position() {
     assert_eq!(rect, (1920 - 600 - 12, 1020, 600, 60));
     let rect = window_rect_for_edge(
         DockEdge::Bottom,
-        monitor(),
+        &monitor(),
         DockPosition::Left,
         600.0,
         60.0,
@@ -153,7 +153,7 @@ fn display_dock_scale_composes_with_dpi_without_scaling_physical_origin() {
 
     let rect = window_rect_for_edge(
         DockEdge::Bottom,
-        MonitorInfo {
+        &MonitorInfo {
             dpi_scale: dock_scale,
             ..display.clone()
         },
@@ -173,7 +173,7 @@ fn display_dock_scale_preserves_each_dock_edge_geometry() {
 
     let bottom = window_rect_for_edge(
         DockEdge::Bottom,
-        display.clone(),
+        &display,
         DockPosition::Center,
         600.0,
         60.0,
@@ -184,7 +184,7 @@ fn display_dock_scale_preserves_each_dock_edge_geometry() {
 
     let left = window_rect_for_edge(
         DockEdge::Left,
-        display.clone(),
+        &display,
         DockPosition::Center,
         600.0,
         60.0,
@@ -195,7 +195,7 @@ fn display_dock_scale_preserves_each_dock_edge_geometry() {
 
     let right = window_rect_for_edge(
         DockEdge::Right,
-        display.clone(),
+        &display,
         DockPosition::Center,
         600.0,
         60.0,
@@ -209,7 +209,7 @@ fn display_dock_scale_preserves_each_dock_edge_geometry() {
 fn full_width_side_dock_fills_monitor_height() {
     let rect = window_rect_for_edge(
         DockEdge::Left,
-        monitor(),
+        &monitor(),
         DockPosition::Center,
         700.0,
         60.0,
@@ -248,15 +248,9 @@ fn show_desktop_strip_and_edge_trigger_follow_edge() {
     assert_eq!(bottom, (1910, 1014, 10, 66));
     let left = show_desktop_strip_rect(DockEdge::Left, m.clone(), 10.0, 40.0, 1.0);
     assert_eq!(left, (0, 1070, 40, 10));
-    assert!(is_at_edge_trigger(DockEdge::Left, m.clone(), 3, 500, 1.0));
-    assert!(is_at_edge_trigger(
-        DockEdge::Bottom,
-        m.clone(),
-        900,
-        1078,
-        1.0
-    ));
-    assert!(!is_at_edge_trigger(DockEdge::Right, m, 900, 500, 1.0));
+    assert!(is_at_edge_trigger(DockEdge::Left, &m, 3, 500, 1.0));
+    assert!(is_at_edge_trigger(DockEdge::Bottom, &m, 900, 1078, 1.0));
+    assert!(!is_at_edge_trigger(DockEdge::Right, &m, 900, 500, 1.0));
 }
 
 #[test]
@@ -286,6 +280,161 @@ fn win_key_gate_rejects_injected_and_modified_taps() {
     assert!(win_key_modifier_pressed(LLKHF_ALTDOWN, 0, 0));
     assert!(win_key_modifier_pressed(0, -32768, 0));
     assert!(win_key_modifier_pressed(0, 0, -1));
+}
+
+#[test]
+fn reconcile_pointer_recovers_a_swallowed_mouse_leave() {
+    use PointerReconcile::{Leave, None as Nothing, RearmTracking};
+
+    // Pointer left while a modal loop owned the window procedure: the lost
+    // WM_MOUSELEAVE must still end the hover and clear the tracking flag.
+    assert_eq!(reconcile_pointer_action(true, true, true), Leave);
+    // Hover state was already empty, but tracking stayed set: also leave.
+    assert_eq!(reconcile_pointer_action(false, true, true), Leave);
+    // Pointer still over the dock: the one-shot leave notification was
+    // consumed by the modal loop, so re-arm it instead of dropping tracking.
+    assert_eq!(reconcile_pointer_action(true, true, false), RearmTracking);
+    assert_eq!(reconcile_pointer_action(false, true, false), RearmTracking);
+    // Nothing tracked: no work.
+    assert_eq!(reconcile_pointer_action(false, false, true), Nothing);
+    assert_eq!(reconcile_pointer_action(false, false, false), Nothing);
+}
+
+#[test]
+fn win_slot_latch_suppresses_only_the_held_digit() {
+    let bit = win_slot_latch_bit;
+    assert_eq!(bit(u32::from(b'D')), 0, "non-digits never latch");
+    assert_eq!(bit(0x31), 1 << 1);
+    let mut latch = 0u16;
+    assert!(!win_slot_is_repeat(latch, 0x31));
+    // A dispatched digit repeats until its key-up.
+    latch |= bit(0x31);
+    assert!(win_slot_is_repeat(latch, 0x31));
+    // Another digit is still a fresh press (multi-digit chords).
+    assert!(!win_slot_is_repeat(latch, 0x32));
+    latch |= bit(0x32);
+    assert!(win_slot_is_repeat(latch, 0x31));
+    assert!(win_slot_is_repeat(latch, 0x32));
+    // Key-up releases exactly one digit.
+    latch &= !bit(0x31);
+    assert!(!win_slot_is_repeat(latch, 0x31));
+    assert!(win_slot_is_repeat(latch, 0x32));
+}
+
+#[test]
+fn show_desktop_win_d_interception_policy() {
+    const D: u32 = 0x44;
+    let event = |mode, vk: u32, phase, injected, win_held, modifier| ShowDesktopShortcutEvent {
+        mode,
+        vk,
+        d_vk: D,
+        phase,
+        injected,
+        win_held,
+        modifier,
+    };
+    use ShowDesktopKeyPhase::{Down, Repeat, Up};
+    use ShowDesktopMode::{ActiveWindowMonitor, MonitorUnderCursor, WindowsDefault};
+    use ShowDesktopShortcutAction::{Dispatch, Pass, SwallowRepeat};
+    use opentaskbar_core::settings::ShowDesktopMode;
+
+    // Native mode never owns the key.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(WindowsDefault, D, Down, false, true, false)),
+        Pass
+    );
+    // Both Win sides are equivalent: only the held modifier matters.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, true, false)),
+        Dispatch
+    );
+    // Other keys, key-ups, injected events and chords with a modifier pass.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, 0x45, Down, false, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Up, false, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, true, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, true, true)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, false, false)),
+        Pass
+    );
+    // Auto-repeat of an owned press is swallowed without dispatching again.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(ActiveWindowMonitor, D, Repeat, false, true, false)),
+        SwallowRepeat
+    );
+}
+
+#[test]
+fn show_desktop_win_d_targets_the_configured_monitor() {
+    use ShowDesktopMode::{ActiveWindowMonitor, MonitorUnderCursor, Unknown, WindowsDefault};
+    use opentaskbar_core::settings::ShowDesktopMode;
+
+    assert_eq!(show_desktop_shortcut_target(WindowsDefault, 1, 2), None);
+    assert_eq!(show_desktop_shortcut_target(Unknown, 1, 2), None);
+    assert_eq!(
+        show_desktop_shortcut_target(MonitorUnderCursor, 1, 2),
+        Some(1)
+    );
+    assert_eq!(
+        show_desktop_shortcut_target(ActiveWindowMonitor, 1, 2),
+        Some(2)
+    );
+    // No eligible active window: the cursor monitor is the fallback.
+    assert_eq!(
+        show_desktop_shortcut_target(ActiveWindowMonitor, 1, 0),
+        Some(1)
+    );
+    // Unresolvable positions stay 0: the receiving dock uses its own monitor.
+    assert_eq!(
+        show_desktop_shortcut_target(MonitorUnderCursor, 0, 0),
+        Some(0)
+    );
+}
+
+#[test]
+fn show_desktop_sessions_are_restored_only_when_interception_stops() {
+    use opentaskbar_core::settings::ShowDesktopMode::{
+        ActiveWindowMonitor, MonitorUnderCursor, Unknown, WindowsDefault,
+    };
+
+    // Leaving interception strands our minimized windows behind native Win+D.
+    assert!(show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        WindowsDefault
+    ));
+    assert!(show_desktop_mode_change_needs_restore(
+        ActiveWindowMonitor,
+        WindowsDefault
+    ));
+    assert!(show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        Unknown
+    ));
+    // Sessions stay reachable while interception continues.
+    assert!(!show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        ActiveWindowMonitor
+    ));
+    assert!(!show_desktop_mode_change_needs_restore(
+        WindowsDefault,
+        MonitorUnderCursor
+    ));
+    assert!(!show_desktop_mode_change_needs_restore(
+        WindowsDefault,
+        WindowsDefault
+    ));
 }
 
 #[test]
@@ -590,6 +739,72 @@ fn no_overlap_max_scale_never_exceeds_configured() {
     assert!((1.08..=1.5).contains(&max));
     assert_eq!(compute_no_overlap_max_scale(45.0, 38.0, 1.0), 1.0);
     assert_eq!(compute_no_overlap_max_scale(0.0, 38.0, 1.5), 1.0);
+}
+
+#[test]
+fn no_overlap_max_scale_handles_small_peaks_and_non_finite_values() {
+    // Regression test for #653: peaks in (1.0, 1.08) previously inverted
+    // clamp(1.08, configured_max) and panicked on hover.
+    for peak in [1.01_f32, 1.04, 1.07, 1.08] {
+        let result = compute_no_overlap_max_scale(45.0, 38.0, peak);
+        assert!(result.is_finite());
+        assert!((1.0..=peak).contains(&result));
+    }
+    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0] {
+        assert_eq!(compute_no_overlap_max_scale(45.0, 38.0, invalid), 1.0);
+    }
+}
+
+#[test]
+fn no_overlap_max_scale_survives_a_peak_below_the_default_floor() {
+    // #653: `(1.0 + delta).clamp(1.08, configured_max)` ters sınırlarla
+    // panikliyordu: configured_max 1.0..1.08 aralığındayken min > max olur
+    // (MagnifySize 101..107). Her değer sonlu ve [1.0, configured_max]
+    // içinde kalmalı.
+    for configured in [1.001, 1.01, 1.05, 1.079, 1.08] {
+        let max = compute_no_overlap_max_scale(45.0, 38.0, configured);
+        assert!(max.is_finite(), "{configured} -> {max}");
+        assert!((1.0..=configured).contains(&max), "{configured} -> {max}");
+        // Aynı tepe değeri hover bütçesi yolundan (capture_expansion_budget ->
+        // compute_effective_max_scale -> compute_no_overlap_max_scale) da
+        // paniklememeli.
+        let budget = capture_expansion_budget(40.0, 34.0, configured, 500.0, 100.0, 0.0, 2.0);
+        assert!(budget.effective_max_scale.is_finite());
+        assert!(budget.effective_max_scale <= configured);
+    }
+}
+
+#[test]
+fn no_overlap_max_scale_follows_the_real_magnify_size_setting() {
+    // #653 REV-MAG-001: drive the hover budget from the real `MagnifySize`
+    // setting instead of a hand-picked `configured_max`, so a broken
+    // setting -> peak mapping fails here too.
+    let mut settings = DockSettings::default();
+    for percent in 101..=107 {
+        settings.icon_animations.magnify_size = Some(percent);
+        let configured = crate::dock::slots::profile_max_scale_with_animations(
+            &settings,
+            &settings.icon_animations.sanitized(),
+        );
+        assert!(
+            (configured - percent as f32 / 100.0).abs() < 1e-6,
+            "{percent} -> {configured}"
+        );
+        assert!(configured < 1.08, "{percent} -> {configured}");
+        // No panic is the primary check: the old inverted clamp panicked for
+        // every peak in (1.0, 1.08). The budget must stay within the peak.
+        let budget = capture_expansion_budget(40.0, 34.0, configured, 500.0, 100.0, 0.0, 2.0);
+        assert!(
+            budget.effective_max_scale.is_finite(),
+            "{percent} -> {}",
+            budget.effective_max_scale
+        );
+        assert!(
+            budget.effective_max_scale <= configured,
+            "{percent} -> {}",
+            budget.effective_max_scale
+        );
+    }
 }
 
 #[test]
@@ -1455,18 +1670,6 @@ fn vsync_repost_is_single_shot() {
 #[test]
 fn window_snapshot_and_widget_refresh_are_throttled() {
     let now = Instant::now();
-    assert!(window_snapshot_due(None, false, now));
-    assert!(!window_snapshot_due(None, true, now));
-    assert!(!window_snapshot_due(
-        Some(now - Duration::from_millis(100)),
-        false,
-        now
-    ));
-    assert!(window_snapshot_due(
-        Some(now - WINDOW_SNAPSHOT_MIN_INTERVAL),
-        false,
-        now
-    ));
     assert!(widget_refresh_due(None, now));
     assert!(!widget_refresh_due(
         Some(now - Duration::from_millis(20)),
@@ -1488,7 +1691,7 @@ fn creation_event_arms_a_bounded_follow_up_chain() {
     let first = chain.arm(false).expect("creation must arm a follow-up");
     assert!(chain.is_active());
     assert!(first <= Duration::from_millis(100));
-    assert!(first < WINDOW_SNAPSHOT_MIN_INTERVAL);
+    assert!(first < Duration::from_millis(750));
 
     // The sequence terminates: each completion yields the next delay, then None.
     let mut delays = vec![first];
@@ -1582,13 +1785,18 @@ fn suspended_dock_arms_no_creation_follow_up() {
 }
 
 #[test]
-fn creation_follow_up_bypasses_poll_throttle_but_poll_keeps_it() {
-    // Event-driven follow-ups request scans explicitly; only the periodic poll
-    // must respect the 750 ms window snapshot throttle.
+fn creation_follow_up_requests_scans_explicitly() {
+    // Event-driven follow-ups request scans explicitly; the periodic path is
+    // the only one that waits for the reconciliation deadline.
     let now = Instant::now();
-    let fresh = Some(now - Duration::from_millis(10));
-    assert!(!window_snapshot_due(fresh, false, now));
-    assert!(!window_snapshot_due(Some(now), true, now));
+    assert!(!window_snapshot_reconcile_due(
+        Some(now - Duration::from_millis(10)),
+        now
+    ));
+    assert!(window_snapshot_reconcile_due(
+        Some(now - PERIODIC_WINDOW_SNAPSHOT_RECONCILE),
+        now
+    ));
 }
 
 #[test]
@@ -1757,9 +1965,6 @@ fn content_alignment_and_gesture_toggles_are_decided_by_policy() {
         content_alignment_offset(300.0, 500.0, DockContentAlignment::Center),
         (0.0, 0.0)
     );
-    assert!(use_hover_icon(true, true, true));
-    assert!(!use_hover_icon(true, false, true));
-    assert!(!use_hover_icon(true, true, false));
 }
 
 #[test]
@@ -2264,6 +2469,31 @@ fn the_bell_badge_hides_at_zero_and_caps_at_nine() {
 }
 
 #[test]
+fn screenshot_looks_capture_the_mode_under_the_pointer() {
+    use crate::widgets::widget_screenshot::screenshot_chip_zone;
+    use opentaskbar_core::settings::ChipLook;
+
+    let captured = |look, x| screenshot_chip_zone(screenshot_click_x(look, x, 150.0), 150.0);
+    for x in [0.0, 49.0, 51.0, 99.0, 101.0, 150.0] {
+        let original = screenshot_chip_zone(x, 150.0);
+        assert_eq!(captured(ChipLook::Original, x), original);
+        assert_eq!(captured(ChipLook::Labels, x), original);
+        assert_eq!(captured(ChipLook::Single, x), 0);
+    }
+    // Region first, then two 30 DIP buttons at the end.
+    for (x, zone) in [
+        (5.0, 0),
+        (80.0, 0),
+        (90.0, 1),
+        (114.0, 1),
+        (118.0, 2),
+        (150.0, 2),
+    ] {
+        assert_eq!(captured(ChipLook::Split, x), zone, "{x}");
+    }
+}
+
+#[test]
 fn portrait_quick_settings_keeps_its_single_wifi_action() {
     for x in [1.0, 19.0, 37.0] {
         let rel_x = widget_direct_click_x("quicksettings", x, true);
@@ -2588,7 +2818,19 @@ fn urgent_window_snapshots_force_a_fresh_pass() {
         Some(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE)
     );
     // A shared pass must stay well inside one poll interval.
-    assert!(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE < WINDOW_SNAPSHOT_MIN_INTERVAL);
+    assert!(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE < Duration::from_millis(800));
+
+    // The periodic safety net is slow; events request urgent passes instead.
+    let now = Instant::now();
+    assert!(window_snapshot_reconcile_due(None, now));
+    assert!(!window_snapshot_reconcile_due(
+        Some(now - Duration::from_millis(800)),
+        now
+    ));
+    assert!(window_snapshot_reconcile_due(
+        Some(now - PERIODIC_WINDOW_SNAPSHOT_RECONCILE),
+        now
+    ));
 }
 
 #[test]
@@ -2611,7 +2853,7 @@ fn horizontal_dock_origin_x_interpolates_and_clamps_inside_monitor() {
     };
     let (x, _, w, _) = window_rect_for_edge_with_ratio(
         DockEdge::Bottom,
-        left_mon.clone(),
+        &left_mon,
         DockPosition::Center,
         Some(0.25),
         600.0,
@@ -2826,4 +3068,21 @@ fn closed_unpinned_apps_lose_their_place_between_the_pins() {
             "tray-group",
         ])
     );
+}
+
+#[test]
+fn expanded_widths_reused_buffer_matches_fresh_and_clears_on_early_exit() {
+    let scales = [1.0, 1.5, 2.0];
+    let mut fresh = Vec::new();
+    expanded_widths(&mut fresh, scales.iter().copied(), 40.0, || 10.0);
+    assert_eq!(fresh.len(), scales.len());
+    // Stale, longer content in a reused buffer must not survive.
+    let mut reused = vec![99.0; 8];
+    expanded_widths(&mut reused, scales.iter().copied(), 40.0, || 10.0);
+    assert_eq!(reused, fresh);
+    // The no-magnification and no-budget early exits leave it empty.
+    expanded_widths(&mut reused, [1.0, 1.0].into_iter(), 40.0, || 10.0);
+    assert_eq!(reused, [] as [f32; 0]);
+    expanded_widths(&mut reused, scales.iter().copied(), 40.0, || 0.0);
+    assert_eq!(reused, [] as [f32; 0]);
 }

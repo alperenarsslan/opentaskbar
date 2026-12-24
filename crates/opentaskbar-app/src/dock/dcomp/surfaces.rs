@@ -2,9 +2,157 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
+use crate::dock::dcomp::counters::{Counter, record};
 use crate::dock::dcomp::ink::Ink;
 use crate::dock::dcomp::*;
 use opentaskbar_ui::motion::Curve;
+
+// Engine-independent DirectWrite objects and the DirectComposition device,
+// shared by every engine built on one thread. A dock per monitor, the Dynamic
+// Island and preview engines all live on the UI thread, so a thread-local
+// cache dedupes the per-monitor device stack without crossing COM apartments.
+// Keys cover every input that shapes the cached objects, so a font, scale,
+// language or graphics-generation change rebuilds them instead of reusing
+// stale state. HWND targets, visuals and the WinRT `Compositor` stay per
+// engine: they are bound to one window, not duplicated work.
+thread_local! {
+    static SHARED_TEXT: RefCell<Option<SharedText>> = const { RefCell::new(None) };
+    static SHARED_DCOMP: RefCell<Option<(u64, IDCompositionDevice)>> = const { RefCell::new(None) };
+}
+
+/// DirectWrite objects that only depend on the UI font, locale and language
+/// direction, never on the engine's device or window.
+#[derive(Clone)]
+struct SharedText {
+    key: TextKey,
+    factory: IDWriteFactory,
+    tooltip: IDWriteTextFormat,
+    fallback: IDWriteTextFormat,
+    tnum: windows::Win32::Graphics::DirectWrite::IDWriteTypography,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TextKey {
+    family: String,
+    locale: String,
+    tooltip_size: u32,
+    fallback_size: u32,
+    rtl: bool,
+}
+
+fn shared_text() -> Result<SharedText> {
+    shared_text_for(TextKey {
+        family: design::fonts::dwrite_ui_family_for_weight(500),
+        locale: design::fonts::ui_locale(),
+        tooltip_size: design::fonts::scaled_size(12.0).to_bits(),
+        fallback_size: design::fonts::scaled_size(18.0).to_bits(),
+        rtl: opentaskbar_core::i18n::direction().is_rtl(),
+    })
+}
+
+fn shared_text_for(key: TextKey) -> Result<SharedText> {
+    SHARED_TEXT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(shared) = slot.as_ref()
+            && shared.key == key
+        {
+            return Ok(shared.clone());
+        }
+        let created = create_shared_text(&key)?;
+        *slot = Some(created.clone());
+        Ok(created)
+    })
+}
+
+fn create_shared_text(key: &TextKey) -> Result<SharedText> {
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let font_name = HSTRING::from(key.family.as_str());
+    let locale = HSTRING::from(key.locale.as_str());
+    let reading = if key.rtl {
+        windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+    } else {
+        windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+    };
+    // SAFETY: the factory is alive for the returned formats and typography;
+    // all objects are created and configured on this thread.
+    unsafe {
+        let tooltip = factory.CreateTextFormat(
+            &font_name,
+            None,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            f32::from_bits(key.tooltip_size),
+            &locale,
+        )?;
+        tooltip.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        tooltip.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        tooltip.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        tooltip.SetReadingDirection(reading)?;
+        let trim = DWRITE_TRIMMING {
+            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+            delimiter: 0,
+            delimiterCount: 0,
+        };
+        if let Ok(ellipsis) = factory.CreateEllipsisTrimmingSign(&tooltip) {
+            let _ = tooltip.SetTrimming(&trim, &ellipsis);
+        }
+        let fallback = factory.CreateTextFormat(
+            &font_name,
+            None,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            f32::from_bits(key.fallback_size),
+            &locale,
+        )?;
+        fallback.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        fallback.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        fallback.SetReadingDirection(reading)?;
+        let tnum = factory.CreateTypography()?;
+        let _ = tnum.AddFontFeature(windows::Win32::Graphics::DirectWrite::DWRITE_FONT_FEATURE {
+            nameTag: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+            parameter: 1,
+        });
+        Ok(SharedText {
+            key: key.clone(),
+            factory,
+            tooltip,
+            fallback,
+            tnum,
+        })
+    }
+}
+
+/// One DirectComposition device per thread and graphics generation. A device
+/// can serve many HWND targets, so a second monitor no longer creates another
+/// one; a recreated D3D/D2D device bumps the generation and invalidates it.
+fn shared_dcomp_device(d2d_device: &ID2D1Device) -> Result<IDCompositionDevice> {
+    let generation = design::spatial_glass::graphics_generation();
+    SHARED_DCOMP.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some((cached_generation, device)) = slot.as_ref()
+            && *cached_generation == generation
+        {
+            return Ok(device.clone());
+        }
+        // The app builds engines on its UI thread only, but parallel tests build
+        // them on many threads over one D2D device. Overlapping creation left that
+        // device dropping rounded fills for the rest of the process.
+        #[cfg(test)]
+        let _creation = {
+            static CREATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            CREATION
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        // SAFETY: the D2D device outlives the DirectComposition device's use on
+        // this thread, and the caller holds the same graphics generation.
+        let device: IDCompositionDevice = unsafe { DCompositionCreateDevice2(d2d_device)? };
+        *slot = Some((generation, device.clone()));
+        Ok(device)
+    })
+}
 
 impl DcompEngine {
     /// Read back a static chip only when a settings tile first becomes visible.
@@ -45,10 +193,20 @@ impl DcompEngine {
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             dc.BeginDraw();
             dc.Clear(None);
-            let result = paint(&dc);
-            let end = dc.EndDraw(None, None);
-            result?;
-            end?;
+            // Always EndDraw before propagating an error so the surface is not
+            // left locked; both failures are classified for recovery.
+            design::d2d::with_surface_draw(
+                || {
+                    paint(&dc).inspect_err(|err| {
+                        self.note_failure(err);
+                    })
+                },
+                || {
+                    dc.EndDraw(None, None).inspect_err(|err| {
+                        self.note_failure(err);
+                    })
+                },
+            )?;
             dc.SetTarget(None);
             props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
             let staging = dc.CreateBitmap(size, None, 0, &raw const props)?;
@@ -92,59 +250,14 @@ impl DcompEngine {
         // fail with D2DERR_WRONG_FACTORY.
         let (d2d_factory, d2d_device) = design::spatial_glass::shared_d2d_resources()?;
 
-        let dwrite_factory: IDWriteFactory =
-            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        let font_name = HSTRING::from(design::fonts::dwrite_ui_family_for_weight(500).as_str());
-        let locale = HSTRING::from(design::fonts::ui_locale().as_str());
-        let tooltip_format = unsafe {
-            let fmt = dwrite_factory.CreateTextFormat(
-                &font_name,
-                None,
-                DWRITE_FONT_WEIGHT_MEDIUM,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                design::fonts::scaled_size(12.0),
-                &locale,
-            )?;
-            fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let trim = DWRITE_TRIMMING {
-                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                delimiter: 0,
-                delimiterCount: 0,
-            };
-            if let Ok(ellipsis) = dwrite_factory.CreateEllipsisTrimmingSign(&fmt) {
-                let _ = fmt.SetTrimming(&trim, &ellipsis);
-            }
-            fmt
-        };
-        let fallback_format = unsafe {
-            let fmt = dwrite_factory.CreateTextFormat(
-                &font_name,
-                None,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                design::fonts::scaled_size(18.0),
-                &locale,
-            )?;
-            fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            fmt
-        };
-
-        // OpenType `tnum` (tabular lining figures) cached once per engine instance.
-        let tnum_typo = unsafe {
-            let typo = dwrite_factory.CreateTypography()?;
-            let _ = typo
-                .AddFontFeature(windows::Win32::Graphics::DirectWrite::DWRITE_FONT_FEATURE {
-                nameTag:
-                    windows::Win32::Graphics::DirectWrite::DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
-                parameter: 1,
-            });
-            typo
-        };
+        // One DirectWrite factory, tooltip/fallback format pair and tabular
+        // numerals shared by every engine on this thread; the key rebuilds them
+        // when the UI font, scale or language direction changes.
+        let shared = shared_text()?;
+        let dwrite_factory = shared.factory.clone();
+        let tooltip_format = RefCell::new(shared.tooltip.clone());
+        let fallback_format = RefCell::new(shared.fallback.clone());
+        let tnum_typo = shared.tnum.clone();
         let stroke_props = D2D1_STROKE_STYLE_PROPERTIES1 {
             startCap: D2D1_CAP_STYLE_ROUND,
             endCap: D2D1_CAP_STYLE_ROUND,
@@ -155,7 +268,7 @@ impl DcompEngine {
         let round_stroke: ID2D1StrokeStyle =
             unsafe { d2d_factory.CreateStrokeStyle(&stroke_props, None)?.into() };
 
-        let dcomp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice2(&d2d_device)? };
+        let dcomp_device = shared_dcomp_device(&d2d_device)?;
         let target = hwnd
             .map(|hwnd| {
                 // SAFETY: Only a live dock window supplies a handle. Previews have no HWND target.
@@ -178,18 +291,19 @@ impl DcompEngine {
             root_alpha: Cell::new(None),
             root_x: Cell::new(None),
             root_y: Cell::new(None),
-            glyph_formats: RefCell::default(),
             _d3d_device: d3d_device,
             d2d_factory,
             _d2d_device: d2d_device,
             dwrite_factory,
             tooltip_format,
             fallback_format,
-            text_formats: RefCell::default(),
-            chip_text_widths: RefCell::default(),
+            chip_text_layouts: RefCell::default(),
+            tooltip_layouts: RefCell::default(),
             tnum_typo,
+            widget_icon_bitmaps: RefCell::default(),
             round_stroke,
             dcomp_device,
+            generation: design::spatial_glass::graphics_generation(),
             _target: target,
             root,
         })
@@ -203,6 +317,7 @@ impl DcompEngine {
             let transform = self.dcomp_device.CreateMatrixTransform()?;
             visual.SetTransform(&transform)?;
             let opacity = visual.cast().ok();
+            record(Counter::VisualNodeCreated);
             Ok(VisualNode {
                 visual,
                 transform,
@@ -232,6 +347,7 @@ impl DcompEngine {
                 },
             );
         });
+        record(Counter::ClipCreated);
         Ok(clip)
     }
 
@@ -350,8 +466,31 @@ impl DcompEngine {
         hovered: bool,
         dpi: f32,
     ) -> Result<IDCompositionSurface> {
+        self.draw_surface(width_px, height_px, |dc, w, h| {
+            self.paint_scroll_edge(
+                dc, w, h, is_left, radius_px, pill_rgb, show_scrim, is_dark, hovered, dpi,
+            )
+        })
+    }
+
+    /// Draws one scroll-edge scrim + chevron into any compatible surface.
+    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+    pub(crate) fn paint_scroll_edge(
+        &self,
+        dc: &ID2D1DeviceContext,
+        w: f32,
+        h: f32,
+        is_left: bool,
+        radius_px: f32,
+        pill_rgb: Rgb,
+        show_scrim: bool,
+        is_dark: bool,
+        hovered: bool,
+        dpi: f32,
+    ) -> Result<()> {
         let pal = design::active_palette(is_dark);
-        self.draw_surface(width_px, height_px, |dc, w, h| unsafe {
+        // SAFETY: the caller supplies a live D2D device context for this surface.
+        unsafe {
             if show_scrim {
                 let (start_x, end_x) = if is_left { (0.0, w) } else { (w, 0.0) };
                 let grad = linear_grad_brush(
@@ -430,21 +569,78 @@ impl DcompEngine {
                 ink,
                 if hovered { 1.0 } else { 0.88 },
             )?;
-            Ok(())
-        })
+        }
+        Ok(())
     }
 
-    pub fn add_child(&self, parent: &IDCompositionVisual, child: &VisualNode) {
+    /// Appends `child` on top of `parent`'s children. Returns false on a COM failure.
+    pub fn add_child(&self, parent: &IDCompositionVisual, child: &VisualNode) -> bool {
         unsafe {
             if parent.AddVisual(&child.visual, false, None).is_ok() {
+                record(Counter::AddVisual);
                 self.dirty.set(true);
+                return true;
             }
         }
+        false
+    }
+
+    /// Inserts `child` directly above `reference`; returns false on a COM failure.
+    fn insert_child_above(
+        &self,
+        parent: &IDCompositionVisual,
+        child: &VisualNode,
+        reference: &VisualNode,
+    ) -> bool {
+        unsafe {
+            if parent
+                .AddVisual(&child.visual, true, Some(&reference.visual))
+                .is_ok()
+            {
+                record(Counter::AddVisual);
+                self.dirty.set(true);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Inserts `child` directly below `reference`; returns false on a COM failure.
+    fn insert_child_below(
+        &self,
+        parent: &IDCompositionVisual,
+        child: &VisualNode,
+        reference: &VisualNode,
+    ) -> bool {
+        unsafe {
+            if parent
+                .AddVisual(&child.visual, false, Some(&reference.visual))
+                .is_ok()
+            {
+                record(Counter::AddVisual);
+                self.dirty.set(true);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Detaches one child; returns false on a COM failure.
+    fn remove_child(&self, parent: &IDCompositionVisual, child: &VisualNode) -> bool {
+        unsafe {
+            if parent.RemoveVisual(&child.visual).is_ok() {
+                record(Counter::RemoveVisual);
+                self.dirty.set(true);
+                return true;
+            }
+        }
+        false
     }
 
     pub fn remove_all_children(&self, parent: &IDCompositionVisual) {
         unsafe {
             if parent.RemoveAllVisuals().is_ok() {
+                record(Counter::RemoveAllVisuals);
                 self.dirty.set(true);
             }
         }
@@ -461,9 +657,47 @@ impl DcompEngine {
         !self.dirty.get()
     }
     pub fn commit(&self) {
-        unsafe {
-            self.dirty.set(self.dcomp_device.Commit().is_err());
+        if recovery::suppressed() {
+            // Keep the frame dirty so it is committed after recovery; do not
+            // touch a device whose recovery is already in progress.
+            self.dirty.set(true);
+            return;
         }
+        if self.generation != design::spatial_glass::graphics_generation() {
+            // The shared device was replaced: every GPU object owned by this
+            // engine belongs to an obsolete generation and must not be used.
+            self.dirty.set(true);
+            recovery::report(recovery::Fault::DeviceLost);
+            return;
+        }
+        let injected = recovery::injected_fault();
+        if injected != recovery::Fault::Healthy {
+            // Diagnostic build only (`OPENTASKBAR_FAULT_INJECT`): exercises
+            // the recovery path without a real driver reset.
+            record(Counter::DcompCommit);
+            self.dirty.set(true);
+            recovery::report(injected);
+            return;
+        }
+        let error = unsafe { self.dcomp_device.Commit() }.err();
+        record(Counter::DcompCommit);
+        match error {
+            Some(error) => {
+                // Keep the dirty flag so the next frame retries, but classify
+                // the failure: a lost device must not retry forever.
+                self.dirty.set(true);
+                self.note_failure(&error);
+            }
+            None => self.dirty.set(false),
+        }
+    }
+
+    /// Classifies a failed graphics call and reports it to the dock. The
+    /// device's removed reason is read only after a call already failed.
+    pub(crate) fn note_failure(&self, error: &windows::core::Error) {
+        // SAFETY: the device is owned by this engine and used on its UI thread.
+        let device_removed = unsafe { self._d3d_device.GetDeviceRemovedReason() }.is_err();
+        recovery::report(recovery::classify_failure(error.code(), device_removed));
     }
 
     /// Detaches the visual tree from its HWND target and commits, so DWM drops the
@@ -506,51 +740,25 @@ impl DcompEngine {
     /// Drops every cached chip/island text format so `ui_font_family`, `ui_font_size` and
     /// `InterfaceFont` changes apply on the next redraw instead of after a restart.
     pub fn clear_text_format_cache(&self) {
-        self.glyph_formats.borrow_mut().clear();
-        self.chip_text_widths.borrow_mut().clear();
-        self.text_formats.borrow_mut().clear();
-    }
-
-    /// Animate only the card root. Both properties start on the same commit.
-    pub(crate) fn animate_card(
-        &self,
-        from: f32,
-        to: f32,
-        (x, y): (f32, f32),
-        seconds: f32,
-    ) -> bool {
-        // SAFETY: all animations and the root belong to this device.
+        clear_shared_text_caches();
+        self.chip_text_layouts.borrow_mut().clear();
+        self.tooltip_layouts.borrow_mut().clear();
+        // Refresh cached DirectWrite formats so runtime font family, size and
+        // locale direction changes apply immediately to tooltips and fallbacks.
+        if let Ok(shared) = shared_text() {
+            *self.tooltip_format.borrow_mut() = shared.tooltip.clone();
+            *self.fallback_format.borrow_mut() = shared.fallback.clone();
+        }
+        let reading = if opentaskbar_core::i18n::direction().is_rtl() {
+            windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+        } else {
+            windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+        };
+        // SAFETY: both formats are owned by this engine and only mutated on the
+        // UI thread between draws.
         unsafe {
-            let curve = |a: f32, b: f32| {
-                let anim = self.dcomp_device.CreateAnimation().ok()?;
-                let v = (b - a) / seconds;
-                let (linear, quadratic, cubic) = if to == 0.0 {
-                    (0.0, v / seconds, 0.0)
-                } else {
-                    (3.0 * v, -3.0 * v / seconds, v / seconds / seconds)
-                };
-                anim.AddCubic(0.0, a, linear, quadratic, cubic).ok()?;
-                anim.End(f64::from(seconds), b).ok()?;
-                Some(anim)
-            };
-            let distance = if x != 0.0 { x } else { y };
-            let (Some(alpha), Some(offset), Ok(root)) = (
-                curve(from, to),
-                curve(distance * (1.0 - from), distance * (1.0 - to)),
-                self.root.cast::<IDCompositionVisual3>(),
-            ) else {
-                return false;
-            };
-            self.root_alpha.set(None);
-            self.root_x.set(None);
-            self.root_y.set(None);
-            self.dirty.set(true);
-            root.SetOpacity(&alpha).is_ok()
-                && if x != 0.0 {
-                    self.root.SetOffsetX(&offset).is_ok()
-                } else {
-                    self.root.SetOffsetY(&offset).is_ok()
-                }
+            let _ = self.tooltip_format.borrow().SetReadingDirection(reading);
+            let _ = self.fallback_format.borrow().SetReadingDirection(reading);
         }
     }
 
@@ -578,6 +786,26 @@ impl DcompEngine {
         if unsafe { visual.SetOpacity2(to) }.is_ok() {
             self.root_alpha.set(Some(to));
             self.dirty.set(true);
+        }
+    }
+
+    /// Builds one DirectComposition animation curve for `a + b * curve`.
+    fn curve_animation(
+        &self,
+        curve: &Curve,
+        a: f32,
+        b: f32,
+    ) -> Option<windows::Win32::Graphics::DirectComposition::IDCompositionAnimation> {
+        let curve = curve.affine(a, b);
+        // SAFETY: `dcomp_device` is a live UI-thread COM object owned by this engine.
+        unsafe {
+            let anim = self.dcomp_device.CreateAnimation().ok()?;
+            for seg in curve.segments() {
+                anim.AddCubic(f64::from(seg.begin), seg.c0, seg.c1, seg.c2, seg.c3)
+                    .ok()?;
+            }
+            anim.End(f64::from(curve.end.max(0.0)), curve.value).ok()?;
+            Some(anim)
         }
     }
 
@@ -835,25 +1063,30 @@ impl DcompEngine {
         self.cached_text_format_with_mono(size, true, true, 1)
     }
 
-    fn cached_text_format_with_mono(
+    pub(crate) fn cached_text_format_with_mono(
         &self,
         size: f32,
         bold: bool,
         mono: bool,
         align: u8,
     ) -> Result<IDWriteTextFormat> {
-        let key = ((size * 2.0) as u16, bold, mono, align);
-        if let Some(cached) = self.text_formats.borrow_mut().get_mut(&key) {
-            return Ok(cached.clone());
+        let locale = opentaskbar_core::i18n::language();
+        let key = ((size * 2.0) as u16, bold, mono, align, locale);
+        if let Some(cached) = with_text_formats(|cache| cache.get_mut(&key).cloned()) {
+            return Ok(cached);
         }
         let family = if mono {
-            "Cascadia Mono".to_owned()
+            std::borrow::Cow::Borrowed("Cascadia Mono")
         } else {
-            design::fonts::dwrite_ui_family_for_weight(if bold { 600 } else { 500 })
+            std::borrow::Cow::Owned(design::fonts::dwrite_ui_family_for_weight(if bold {
+                600
+            } else {
+                500
+            }))
         };
         unsafe {
             let fmt = self.dwrite_factory.CreateTextFormat(
-                &HSTRING::from(family.as_str()),
+                &HSTRING::from(family.as_ref()),
                 None,
                 if bold {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD
@@ -863,7 +1096,7 @@ impl DcompEngine {
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 size,
-                &HSTRING::from(design::fonts::ui_locale().as_str()),
+                &HSTRING::from(locale),
             )?;
             let al = match align {
                 1 => windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -871,6 +1104,11 @@ impl DcompEngine {
                 _ => DWRITE_TEXT_ALIGNMENT_CENTER,
             };
             fmt.SetTextAlignment(al)?;
+            fmt.SetReadingDirection(if opentaskbar_core::i18n::direction_for(locale).is_rtl() {
+                windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            } else {
+                windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+            })?;
             fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             fmt.SetWordWrapping(
                 windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_NO_WRAP,
@@ -884,7 +1122,7 @@ impl DcompEngine {
             if let Ok(ellipsis) = self.dwrite_factory.CreateEllipsisTrimmingSign(&fmt) {
                 let _ = fmt.SetTrimming(&trim, &ellipsis);
             }
-            self.text_formats.borrow_mut().insert(key, fmt.clone());
+            with_text_formats(|cache| cache.insert(key, fmt.clone()));
             Ok(fmt)
         }
     }
@@ -933,19 +1171,41 @@ impl DcompEngine {
     /// Draws the Dynamic Island capsule (Notch: top-flush with rounded bottom corners,
     /// Floating: fully rounded pill), border, symmetric `‹`/`›` navigation, clickable page
     /// dots, the compact expand chevron and the Strip layout hairline dividers.
-    pub fn create_island_chrome_surface(
+    /// Draws the capsule into a long-lived slot, reusing its texture while the
+    /// size stays inside the same capacity step. Returns whether a new surface
+    /// was allocated (the caller must then set it as the visual's content).
+    pub(crate) fn create_island_chrome_surface_into(
+        &self,
+        slot: &mut Option<OwnedSurface>,
+        r: &IslandChromeRender<'_>,
+    ) -> Result<bool> {
+        self.with_island_chrome_paint(r, |width, height, paint| {
+            OwnedSurface::draw_into_context(slot, self, width, height, |dc| paint(dc))
+        })
+    }
+
+    /// Share the production capsule painter with offscreen contrast checks.
+    pub(crate) fn with_island_chrome_paint<T>(
         &self,
         r: &IslandChromeRender<'_>,
-    ) -> Result<IDCompositionSurface> {
+        draw: impl FnOnce(u32, u32, &mut dyn FnMut(&ID2D1DeviceContext) -> Result<()>) -> Result<T>,
+    ) -> Result<T> {
         let pal = design::active_palette(r.is_dark);
         let dpi = r.dpi.max(0.5);
-        let w_px = (r.width_dips * dpi).ceil().max(1.0) as u32;
-        let h_px = (r.height_dips * dpi).ceil().max(1.0) as u32;
-        let ink = if r.is_dark {
-            (0xff_u8, 0xff_u8, 0xff_u8)
-        } else {
-            (0x18_u8, 0x18_u8, 0x1b_u8)
-        };
+        let w_px = surface_px(r.width_dips, dpi);
+        let h_px = surface_px(r.height_dips, dpi);
+        let ink = r.system_colors.map_or_else(
+            || {
+                if r.is_dark {
+                    (0xff_u8, 0xff_u8, 0xff_u8)
+                } else {
+                    (0x18_u8, 0x18_u8, 0x1b_u8)
+                }
+            },
+            |(text, _)| text,
+        );
+        let primary = r.system_colors.map_or(pal.text_primary, |(text, _)| text);
+        let secondary = r.system_colors.map_or(pal.text_secondary, |(text, _)| text);
         let fmt_line = match r.lyric_pill {
             Some(_) if r.minimal => {
                 Some(self.cached_text_format(design::fonts::scaled_size(11.5), true, 0)?)
@@ -953,27 +1213,43 @@ impl DcompEngine {
             _ => None,
         };
 
-        self.draw_surface(w_px, h_px, |dc, _w, _h| unsafe {
+        draw(w_px, h_px, &mut |dc| unsafe {
             let prev = set_dpi_transform(dc, dpi);
             // Edges and border on whole pixels, so fractional scales keep all four sides even.
             let w = w_px as f32 / dpi;
             let h = h_px as f32 / dpi;
-            let stroke = border_px(r.border_width_dips, dpi) / dpi;
+            let stroke = if r.system_colors.is_some() {
+                border_px(r.border_width_dips.max(1.0), dpi) / dpi
+            } else {
+                border_px(r.border_width_dips, dpi) / dpi
+            };
             let radius = r.radius_dips.clamp(0.0, (h * 0.5).min(w * 0.5));
-            let fill_rgb = if r.background == SurfaceBackground::TrueBlack {
+            let fill_rgb = if let Some((_, background)) = r.system_colors {
+                background
+            } else if r.background == SurfaceBackground::TrueBlack {
                 (0_u8, 0_u8, 0_u8)
             } else {
                 r.fill_rgb
             };
-            let fill_alpha = match r.background {
-                SurfaceBackground::None => 0.0,
-                // General opacity: Solid/TrueBlack capsules honour the island
-                // opacity instead of forcing an opaque fill.
-                SurfaceBackground::Solid | SurfaceBackground::TrueBlack => {
-                    r.opacity.clamp(0.1, 1.0)
+            let fill_alpha = if r.system_colors.is_some() {
+                1.0
+            } else {
+                match r.background {
+                    SurfaceBackground::None => 0.0,
+                    // General opacity: Solid/TrueBlack capsules honour the island
+                    // opacity instead of forcing an opaque fill.
+                    SurfaceBackground::Solid | SurfaceBackground::TrueBlack => {
+                        r.opacity.clamp(0.1, 1.0)
+                    }
+                    SurfaceBackground::Glass | SurfaceBackground::Unknown
+                        if r.glass_host_active =>
+                    {
+                        0.0
+                    }
+                    SurfaceBackground::Glass | SurfaceBackground::Unknown => {
+                        r.opacity.clamp(0.1, 1.0)
+                    }
                 }
-                SurfaceBackground::Glass | SurfaceBackground::Unknown if r.glass_host_active => 0.0,
-                SurfaceBackground::Glass | SurfaceBackground::Unknown => r.opacity.clamp(0.1, 1.0),
             };
             let inset = stroke * 0.5;
             // Notch: extend the rounded rect above the surface so only the bottom
@@ -996,13 +1272,18 @@ impl DcompEngine {
                 dc.FillRoundedRectangle(&capsule, &bg);
             }
             if stroke > 0.0
-                && r.background != SurfaceBackground::None
-                && r.background != SurfaceBackground::TrueBlack
-                && !(r.glass_host_active && r.background == SurfaceBackground::Glass)
+                && (r.system_colors.is_some()
+                    || (r.background != SurfaceBackground::None
+                        && r.background != SurfaceBackground::TrueBlack
+                        && !(r.glass_host_active && r.background == SurfaceBackground::Glass)))
             {
-                let bd_alpha = if r.is_dark { 0.14 } else { 0.12 };
+                let (border, bd_alpha) = if r.system_colors.is_some() {
+                    (ink, 1.0)
+                } else {
+                    (r.border_rgb, if r.is_dark { 0.14 } else { 0.12 })
+                };
                 let bd = dc.CreateSolidColorBrush(
-                    &color_rgba(r.border_rgb.0, r.border_rgb.1, r.border_rgb.2, bd_alpha),
+                    &color_rgba(border.0, border.1, border.2, bd_alpha),
                     None,
                 )?;
                 dc.DrawRoundedRectangle(&capsule, &bd, stroke, None);
@@ -1015,7 +1296,18 @@ impl DcompEngine {
             if !r.minimal && !r.bare && !r.dividers_dips.is_empty() {
                 let header = r.layout.chip_top + r.layout.chip_h;
                 let div = dc.CreateSolidColorBrush(
-                    &color_rgba(ink.0, ink.1, ink.2, if r.is_dark { 0.16 } else { 0.14 }),
+                    &color_rgba(
+                        ink.0,
+                        ink.1,
+                        ink.2,
+                        if r.system_colors.is_some() {
+                            1.0
+                        } else if r.is_dark {
+                            0.16
+                        } else {
+                            0.14
+                        },
+                    ),
                     None,
                 )?;
                 for x in r.dividers_dips {
@@ -1038,7 +1330,9 @@ impl DcompEngine {
                     let is_hovered = r.hovered_btn == Some(btn);
                     let (l, t, rr, b) = rect;
                     if is_pressed || is_hovered {
-                        let alpha = if is_pressed {
+                        let alpha = if r.system_colors.is_some() {
+                            1.0
+                        } else if is_pressed {
                             0.16
                         } else if r.is_dark {
                             0.10
@@ -1063,8 +1357,16 @@ impl DcompEngine {
                         glyph,
                         opentaskbar_design::d2d::d2d_rect(l, t, rr, b),
                         12.0,
-                        pal.text_primary,
-                        if is_hovered || is_pressed { 0.98 } else { 0.78 },
+                        r.system_colors
+                            .filter(|_| is_hovered || is_pressed)
+                            .map_or(primary, |(_, background)| background),
+                        if r.system_colors.is_some() {
+                            1.0
+                        } else if is_hovered || is_pressed {
+                            0.98
+                        } else {
+                            0.78
+                        },
                     )
                 };
 
@@ -1095,6 +1397,11 @@ impl DcompEngine {
                 let glyph = if r.expanded { "\u{E70E}" } else { "\u{E70D}" };
                 draw_btn(IslandButton::Expand, rect, glyph)?;
             }
+            if show_nav && let Some(rect) = r.layout.maximize {
+                // Segoe Fluent / MDL2 ChromeMaximize and ChromeRestore.
+                let glyph = if r.maximized { "\u{E923}" } else { "\u{E922}" };
+                draw_btn(IslandButton::Maximize, rect, glyph)?;
+            }
 
             // Page indicator: 6 DIP dots, the active page a 14×6 DIP pill.
             let dots = if show_nav {
@@ -1105,12 +1412,45 @@ impl DcompEngine {
             for (page, (l, t, rr, b)) in dots {
                 let active = *page == r.current_page;
                 let hovered = r.hovered_btn == Some(IslandButton::Dot(*page as u8));
+                if let Some((text, background)) = r.system_colors
+                    && hovered
+                {
+                    let outer = D2D1_ROUNDED_RECT {
+                        rect: opentaskbar_design::d2d::d2d_rect(
+                            l - 2.0,
+                            t - 2.0,
+                            rr + 2.0,
+                            b + 2.0,
+                        ),
+                        radiusX: (b - t) * 0.5 + 2.0,
+                        radiusY: (b - t) * 0.5 + 2.0,
+                    };
+                    let inner = D2D1_ROUNDED_RECT {
+                        rect: opentaskbar_design::d2d::d2d_rect(*l, *t, *rr, *b),
+                        radiusX: (b - t) * 0.5,
+                        radiusY: (b - t) * 0.5,
+                    };
+                    let ink =
+                        dc.CreateSolidColorBrush(&color_rgba(text.0, text.1, text.2, 1.0), None)?;
+                    let fill = dc.CreateSolidColorBrush(
+                        &color_rgba(background.0, background.1, background.2, 1.0),
+                        None,
+                    )?;
+                    dc.FillRoundedRectangle(&outer, &ink);
+                    dc.FillRoundedRectangle(&inner, &fill);
+                    continue;
+                }
                 let (color, alpha) = if active {
-                    (pal.text_primary, 0.92)
+                    (primary, 0.92)
                 } else if hovered {
-                    (pal.text_primary, 0.62)
+                    (primary, 0.62)
                 } else {
-                    (pal.text_secondary, 0.38)
+                    (secondary, 0.38)
+                };
+                let alpha = if r.system_colors.is_some() {
+                    1.0
+                } else {
+                    alpha
                 };
                 let brush =
                     dc.CreateSolidColorBrush(&color_rgba(color.0, color.1, color.2, alpha), None)?;
@@ -1142,10 +1482,10 @@ impl DcompEngine {
                     {
                         let brush = dc.CreateSolidColorBrush(
                             &color_rgba(
-                                pal.text_primary.0,
-                                pal.text_primary.1,
-                                pal.text_primary.2,
-                                0.94,
+                                primary.0,
+                                primary.1,
+                                primary.2,
+                                if r.system_colors.is_some() { 1.0 } else { 0.94 },
                             ),
                             None,
                         )?;
@@ -1174,15 +1514,19 @@ impl DcompEngine {
         let pal = design::active_palette(r.is_dark);
         let dpi = r.dpi.max(0.5);
         let layout = r.layout;
-        let w_px = (layout.width * dpi).ceil().max(1.0) as u32;
-        let h_px = (layout.height * dpi).ceil().max(1.0) as u32;
+        let w_px = surface_px(layout.width, dpi);
+        let h_px = surface_px(layout.height, dpi);
         let ink = if r.is_dark {
             (0xff_u8, 0xff_u8, 0xff_u8)
         } else {
             (0x00_u8, 0x00_u8, 0x00_u8)
         };
         let fmt_small = self.cached_text_format(design::fonts::scaled_size(10.5), false, 1)?;
-        let fmt_title = self.cached_text_format(design::fonts::scaled_size(13.0), true, 1)?;
+        let fmt_title = self.cached_text_format(
+            design::fonts::scaled_role_size(design::tokens::TypeRole::SectionHeader),
+            true,
+            1,
+        )?;
         let fmt_body = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
         let fmt_value = self.cached_text_format(design::fonts::scaled_size(11.0), true, 2)?;
         let fmt_button = self.cached_text_format(design::fonts::scaled_size(11.0), true, 0)?;
@@ -1381,31 +1725,78 @@ impl DcompEngine {
     /// up to four stat rows with rounded progress bars and up to three quick actions plus
     /// an "open full flyout" button. Geometry comes from `IslandDetailLayout` so the
     /// island's hit testing always matches what is drawn.
-    pub fn create_island_detail_surface(
+    /// Draws the expanded detail card into a long-lived slot, reusing its
+    /// texture while the size stays inside the same capacity step.
+    pub(crate) fn create_island_detail_surface_into(
+        &self,
+        slot: &mut Option<OwnedSurface>,
+        r: &IslandDetailRender<'_>,
+    ) -> Result<bool> {
+        self.with_island_detail_paint(r, |width, height, paint| {
+            OwnedSurface::draw_into_context(slot, self, width, height, |dc| paint(dc))
+        })
+    }
+
+    /// Shares the detail painter between composition surfaces and offscreen verification.
+    pub(crate) fn with_island_detail_paint<T>(
         &self,
         r: &IslandDetailRender<'_>,
-    ) -> Result<IDCompositionSurface> {
-        let pal = design::active_palette(r.is_dark);
+        draw: impl FnOnce(u32, u32, &mut dyn FnMut(&ID2D1DeviceContext) -> Result<()>) -> Result<T>,
+    ) -> Result<T> {
+        let mut pal = design::active_palette(r.is_dark);
+        if let Some((text, background)) = r.system_colors {
+            pal.text_primary = text;
+            pal.text_secondary = text;
+            pal.surface = background;
+            pal.elevated = background;
+            pal.hover = background;
+            pal.border_rgb = text;
+            pal.sep_rgb = text;
+            pal.accent = text;
+            pal.widget_accent = text;
+            pal.widget_blue = text;
+            pal.selected_fill = text;
+            pal.selected_stroke = text;
+            pal.selected_fg = background;
+            pal.success = text;
+            pal.warning = text;
+            pal.danger = text;
+            pal.danger_fg = text;
+        }
         let dpi = r.dpi.max(0.5);
         let layout = r.layout;
         let (pl, pt, pr, pb) = layout.panel;
         let panel_w = (pr - pl).max(1.0);
         let panel_h = (pb - pt).max(1.0);
-        let w_px = (panel_w * dpi).ceil().max(1.0) as u32;
-        let h_px = (panel_h * dpi).ceil().max(1.0) as u32;
-        let ink = if r.is_dark {
-            (0xff_u8, 0xff_u8, 0xff_u8)
-        } else {
-            (0x00_u8, 0x00_u8, 0x00_u8)
-        };
+        let w_px = surface_px(panel_w, dpi);
+        let h_px = surface_px(panel_h, dpi);
+        let ink = r.system_colors.map_or_else(
+            || {
+                if r.is_dark {
+                    (0xff, 0xff, 0xff)
+                } else {
+                    (0, 0, 0)
+                }
+            },
+            |(text, _)| text,
+        );
         let fmt_title = self.cached_text_format(design::fonts::scaled_size(11.0), true, 1)?;
         let fmt_sub = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
         let fmt_label = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
         let fmt_value = self.cached_text_format(design::fonts::scaled_size(11.0), true, 2)?;
         let fmt_button = self.cached_text_format(design::fonts::scaled_size(12.0), true, 0)?;
         let accent = pal.widget_accent;
+        let accent_text = r.system_colors.map_or_else(
+            || {
+                design::tokens::Rgba::from_rgb(accent.0, accent.1, accent.2)
+                    .best_foreground(design::active_accent_text(), 4.5)
+            },
+            |(_, background)| {
+                design::tokens::Rgba::from_rgb(background.0, background.1, background.2)
+            },
+        );
 
-        self.draw_surface(w_px, h_px, |dc, _w, _h| unsafe {
+        self.draw_island_detail(draw, w_px, h_px, |dc| unsafe {
             let prev = set_dpi_transform(dc, dpi);
             // Island-local rect -> panel-local rect.
             let local = |rect: (f32, f32, f32, f32)| opentaskbar_design::d2d::d2d_rect(rect.0 - pl, rect.1 - pt, rect.2 - pl, rect.3 - pt);
@@ -1414,14 +1805,12 @@ impl DcompEngine {
                 radiusX: radius,
                 radiusY: radius,
             };
-            let _ = (panel_w, panel_h);
-
             let p_brush = dc.CreateSolidColorBrush(
                 &color_rgba(
                     pal.text_primary.0,
                     pal.text_primary.1,
                     pal.text_primary.2,
-                    0.98,
+                    if r.system_colors.is_some() { 1.0 } else { 0.98 },
                 ),
                 None,
             )?;
@@ -1430,7 +1819,7 @@ impl DcompEngine {
                     pal.text_secondary.0,
                     pal.text_secondary.1,
                     pal.text_secondary.2,
-                    0.92,
+                    if r.system_colors.is_some() { 1.0 } else { 0.92 },
                 ),
                 None,
             )?;
@@ -1467,7 +1856,10 @@ impl DcompEngine {
                 |idx: usize, rc: D2D_RECT_F, label: &str, primary: bool| -> Result<()> {
                     let hovered = r.hovered_button == Some(idx);
                     let pressed = r.pressed_button == Some(idx);
-                    let (fill, text_color) = if primary {
+                    let (fill, text_color) = if r.system_colors.is_some() && (primary || hovered || pressed) {
+                        (color_rgba(ink.0, ink.1, ink.2, 1.0),
+                         Some(color_rgba(accent_text.r, accent_text.g, accent_text.b, 1.0)))
+                    } else if primary {
                         let alpha = if pressed {
                             0.78
                         } else if hovered {
@@ -1475,8 +1867,8 @@ impl DcompEngine {
                         } else {
                             0.90
                         };
-                        let white = color_rgba(0xff, 0xff, 0xff, 0.98);
-                        (color_rgba(accent.0, accent.1, accent.2, alpha), Some(white))
+                        let text = color_rgba(accent_text.r, accent_text.g, accent_text.b, 0.98);
+                        (color_rgba(accent.0, accent.1, accent.2, alpha), Some(text))
                     } else {
                         let alpha = match (pressed, hovered, r.is_dark) {
                             (true, _, true) => 0.20,
@@ -1490,7 +1882,9 @@ impl DcompEngine {
                     };
                     scratch.SetColor(&fill);
                     dc.FillRoundedRectangle(&rounded(rc, 8.0), &scratch);
-                    let border = if primary {
+                    let border = if r.system_colors.is_some() {
+                        color_rgba(ink.0, ink.1, ink.2, 1.0)
+                    } else if primary {
                         color_rgba(0xff, 0xff, 0xff, if hovered { 0.24 } else { 0.14 })
                     } else {
                         color_rgba(ink.0, ink.1, ink.2, if r.is_dark { 0.14 } else { 0.12 })
@@ -1498,6 +1892,21 @@ impl DcompEngine {
                     let stroke_rc = opentaskbar_design::d2d::d2d_rect(rc.left + 0.5, rc.top + 0.5, rc.right - 0.5, rc.bottom - 0.5);
                     scratch.SetColor(&border);
                     dc.DrawRoundedRectangle(&rounded(stroke_rc, 7.5), &scratch, 1.0, None);
+                    if r.system_colors.is_some() && (hovered || pressed) {
+                        // The inset outline distinguishes interaction states even when
+                        // Windows supplies only a foreground and background colour.
+                        let inset = if pressed { 3.5 } else { 2.0 };
+                        if rc.right - rc.left > inset * 2.0 && rc.bottom - rc.top > inset * 2.0 {
+                            let inner = opentaskbar_design::d2d::d2d_rect(
+                                rc.left + inset,
+                                rc.top + inset,
+                                rc.right - inset,
+                                rc.bottom - inset,
+                            );
+                            scratch.SetColor(&color_rgba(accent_text.r, accent_text.g, accent_text.b, 1.0));
+                            dc.DrawRoundedRectangle(&rounded(inner, 5.0), &scratch, 1.0, None);
+                        }
+                    }
                     let text_brush = match text_color {
                         Some(color) => {
                             scratch.SetColor(&color);
@@ -1519,7 +1928,8 @@ impl DcompEngine {
                 .quotes
                 .filter(|_| matches!(r.spec.widget_id.as_str(), "crypto" | "currency"));
             if r.spec.empty.is_some() || compact_quotes.is_some() {
-                let paint = Ink::new(self, dc, (pl, pt), r.is_dark)?;
+                let mut paint = Ink::new(self, dc, (pl, pt), r.is_dark)?;
+                paint.pal = pal;
                 if let Some(empty) = &r.spec.empty {
                     paint.empty_card(&r.spec.title, empty, layout)?;
                 } else if let Some(quotes) = compact_quotes {
@@ -1925,7 +2335,7 @@ impl DcompEngine {
                     IslandPack7Detail::FileDrop(fd) => {
                         let title_w = (fd.title.chars().count() as f32 * 7.2 + 8.0).clamp(52.0, 110.0);
                         draw_text(
-                            &fd.title,
+                            fd.title,
                             &fmt_hd,
                             opentaskbar_design::d2d::d2d_rect(hd.left, hd.top, (hd.left + title_w).min(hd.right - 64.0), hd.bottom),
                             &p_brush,
@@ -1942,7 +2352,7 @@ impl DcompEngine {
                                 dc.FillRoundedRectangle(&rounded(cr, 6.0), &fill_brush);
                             }
                             draw_text(
-                                &fd.clear_label,
+                                fd.clear_label,
                                 &fmt_meta_r,
                                 cr,
                                 if fd.files.is_empty() {
@@ -1961,7 +2371,7 @@ impl DcompEngine {
                             let stroke_b = if over { &accent_brush } else { &muted_brush };
                             dc.DrawRoundedRectangle(&rounded(dr, 10.0), stroke_b, 1.0, None);
                             draw_text(
-                                &fd.drop_hint,
+                                fd.drop_hint,
                                 &fmt_small_c,
                                 dr,
                                 if over { &accent_brush } else { &muted_brush },
@@ -1970,7 +2380,7 @@ impl DcompEngine {
                         if fd.files.is_empty() {
                             let empty_t = p7.extra.first().map_or(p7.body.1, |r| r.3 + 8.0);
                             draw_text(
-                                &fd.empty_label,
+                                fd.empty_label,
                                 &fmt_small_c,
                                 local((p7.body.0, empty_t, p7.body.2, p7.body.3)),
                                 &muted_brush,
@@ -2074,7 +2484,7 @@ impl DcompEngine {
                     }
                     IslandPack7Detail::Screenshot(shot) => {
                         // No delay row, no "SON ÇEKİM" label, no Win+Shift+S shortcut badge.
-                        draw_text(&shot.title, &fmt_hd, hd, &p_brush);
+                        draw_text(shot.title, &fmt_hd, hd, &p_brush);
                         let glyphs = ["\u{E7A8}", "\u{E737}", "\u{E7F4}"];
                         for (i, glyph) in glyphs.iter().enumerate() {
                             if let Some(&mr_raw) = layout.buttons.get(i) {
@@ -2109,7 +2519,7 @@ impl DcompEngine {
                                     0.95,
                                 );
                                 draw_text(
-                                    &shot.modes[i],
+                                    shot.modes[i],
                                     &fmt_small_c,
                                     opentaskbar_design::d2d::d2d_rect(mr.left, mcy + 5.0, mr.right, mr.bottom - 6.0),
                                     if pressed {
@@ -2164,9 +2574,7 @@ impl DcompEngine {
                                 );
                             }
                             for (offset, label) in
-                                [shot.copy_label.as_str(), shot.folder_label.as_str()]
-                                    .iter()
-                                    .enumerate()
+                                [shot.copy_label, shot.folder_label].iter().enumerate()
                             {
                                 let idx = 3 + offset;
                                 if let Some(&br_raw) = layout.buttons.get(idx) {
@@ -2407,7 +2815,7 @@ impl DcompEngine {
                         art_rc,
                         28.0,
                         pal.text_secondary,
-                        0.85,
+                        if r.system_colors.is_some() { 1.0 } else { 0.85 },
                     )?;
                 }
 
@@ -2450,7 +2858,11 @@ impl DcompEngine {
                         } else {
                             0.90
                         };
-                        (a, (0xff_u8, 0xff_u8, 0xff_u8), 0.98, 16.0)
+                        let (colour, alpha) = r.system_colors.map_or(
+                            ((0xff_u8, 0xff_u8, 0xff_u8), 0.98),
+                            |(_, background)| (background, 1.0),
+                        );
+                        (a, colour, alpha, 16.0)
                     } else {
                         let a = match (pressed, hovered, r.is_dark) {
                             (true, _, true) => 0.24,
@@ -2462,19 +2874,33 @@ impl DcompEngine {
                         };
                         (
                             a,
-                            pal.text_primary,
-                            if hovered || pressed { 1.0 } else { 0.90 },
+                            r.system_colors
+                                .filter(|_| hovered || pressed)
+                                .map_or(pal.text_primary, |(_, background)| background),
+                            if r.system_colors.is_some() || hovered || pressed { 1.0 } else { 0.90 },
                             15.5,
                         )
                     };
                     if fill_alpha > 0.0 {
                         let fill_color = if is_play {
-                            color_rgba(accent.0, accent.1, accent.2, fill_alpha)
+                            color_rgba(accent.0, accent.1, accent.2, if r.system_colors.is_some() { 1.0 } else { fill_alpha })
                         } else {
-                            color_rgba(ink.0, ink.1, ink.2, fill_alpha)
+                            color_rgba(ink.0, ink.1, ink.2, if r.system_colors.is_some() && (hovered || pressed) { 1.0 } else { fill_alpha })
                         };
                         let fill_brush = dc.CreateSolidColorBrush(&fill_color, None)?;
                         dc.FillRoundedRectangle(&rounded(rc, btn_radius), &fill_brush);
+                        if let Some((_, background)) = r.system_colors
+                            && (hovered || pressed)
+                        {
+                            let inset = if pressed { 3.5 } else { 2.0 };
+                            let inner = opentaskbar_design::d2d::d2d_rect(
+                                rc.left + inset, rc.top + inset, rc.right - inset, rc.bottom - inset,
+                            );
+                            let outline = dc.CreateSolidColorBrush(
+                                &color_rgba(background.0, background.1, background.2, 1.0), None,
+                            )?;
+                            dc.DrawRoundedRectangle(&rounded(inner, (btn_radius - inset).max(1.0)), &outline, 1.0, None);
+                        }
                     }
                     // Optically center the play triangle inside its circular button.
                     let glyph_rc = if is_play && !media.playing {
@@ -2517,6 +2943,10 @@ impl DcompEngine {
                 let bar = local(media_layout.progress_bar);
                 let bar_r = ((bar.bottom - bar.top) * 0.5).max(1.5);
                 dc.FillRoundedRectangle(&rounded(bar, bar_r), &track);
+                if r.system_colors.is_some() {
+                    let outline = dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, 1.0), None)?;
+                    dc.DrawRoundedRectangle(&rounded(bar, bar_r), &outline, 1.0, None);
+                }
                 if let Some(progress) = media.progress.filter(|p| p.is_finite()) {
                     use crate::widgets::media_ext::{
                         island_slider_thumb_radius, island_slider_thumb_x,
@@ -2532,7 +2962,7 @@ impl DcompEngine {
                     let fill_w = if ratio > 0.0 { thumb_x } else { 0.0 };
                     if fill_w >= 1.0 {
                         let fill = dc.CreateSolidColorBrush(
-                            &color_rgba(accent.0, accent.1, accent.2, 0.95),
+                            &color_rgba(accent.0, accent.1, accent.2, if r.system_colors.is_some() { 1.0 } else { 0.95 }),
                             None,
                         )?;
                         dc.FillRoundedRectangle(
@@ -2564,6 +2994,19 @@ impl DcompEngine {
                                 &halo,
                             );
                         }
+                        if let Some((_, background)) = r.system_colors {
+                            let ring = dc.CreateSolidColorBrush(
+                                &color_rgba(background.0, background.1, background.2, 1.0), None,
+                            )?;
+                            dc.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: Vector2 { X: thumb_cx, Y: thumb_cy },
+                                    radiusX: radius + 1.5,
+                                    radiusY: radius + 1.5,
+                                },
+                                &ring,
+                            );
+                        }
                         let core = dc.CreateSolidColorBrush(
                             &color_rgba(accent.0, accent.1, accent.2, 1.0),
                             None,
@@ -2587,7 +3030,9 @@ impl DcompEngine {
 
             if let (Some(prayer), Some(cols)) = (r.prayer, layout.clock.as_ref()) {
                 let ink_v = if r.is_dark { 255 } else { 18 };
-                let fg = dc.CreateSolidColorBrush(&color_rgba(ink_v, ink_v, ink_v, 1.0), None)?;
+                let prayer_ink = r.system_colors.map_or((ink_v, ink_v, ink_v), |(text, _)| text);
+                let prayer_accent = r.system_colors.map_or(prayer.accent, |(text, _)| text);
+                let fg = dc.CreateSolidColorBrush(&color_rgba(prayer_ink.0, prayer_ink.1, prayer_ink.2, 1.0), None)?;
                 let l = pl + 10.0;
                 let c = cols.time_rect.2;
                 let q = cols.cal_header.0;
@@ -2648,7 +3093,7 @@ impl DcompEngine {
                 draw_text(&r.spec.headline, &fmt_time, local((l, t + 24.0, c, t + 59.0)), &fg);
 
                 let pill_fill = dc.CreateSolidColorBrush(
-                    &color_rgba(ink_v, ink_v, ink_v, if r.is_dark { 0.08 } else { 0.06 }),
+                    &color_rgba(prayer_ink.0, prayer_ink.1, prayer_ink.2, if r.is_dark { 0.08 } else { 0.06 }),
                     None,
                 )?;
                 if !prayer.countdown.is_empty() {
@@ -2683,7 +3128,7 @@ impl DcompEngine {
                         0.06
                     };
                     let btn_bg = dc.CreateSolidColorBrush(
-                        &color_rgba(ink_v, ink_v, ink_v, bg_alpha),
+                        &color_rgba(prayer_ink.0, prayer_ink.1, prayer_ink.2, bg_alpha),
                         None,
                     )?;
                     let btn_r = ((brc.right - brc.left).min(brc.bottom - brc.top) * 0.5).max(4.0);
@@ -2699,7 +3144,7 @@ impl DcompEngine {
                         glyph,
                         brc,
                         11.5,
-                        (ink_v, ink_v, ink_v),
+                        prayer_ink,
                         1.0,
                     )?;
                 }
@@ -2707,7 +3152,7 @@ impl DcompEngine {
                 draw_text(&prayer.current, &fmt_cur, local(cols.progress_label), &fg);
                 if let Some(ratio) = prayer.progress {
                     let track = dc.CreateSolidColorBrush(
-                        &color_rgba(ink_v, ink_v, ink_v, if r.is_dark { 0.16 } else { 0.12 }),
+                        &color_rgba(prayer_ink.0, prayer_ink.1, prayer_ink.2, if r.is_dark { 0.16 } else { 0.12 }),
                         None,
                     )?;
                     let bar = local(cols.progress_bar);
@@ -2716,7 +3161,7 @@ impl DcompEngine {
                     let fill_w = (bar.right - bar.left) * ratio.clamp(0.0, 1.0);
                     if fill_w >= 1.0 {
                         let fill = dc.CreateSolidColorBrush(
-                            &color_rgba(prayer.accent.0, prayer.accent.1, prayer.accent.2, 0.95),
+                            &color_rgba(prayer_accent.0, prayer_accent.1, prayer_accent.2, if r.system_colors.is_some() { 1.0 } else { 0.95 }),
                             None,
                         )?;
                         dc.PushAxisAlignedClip(
@@ -2737,7 +3182,7 @@ impl DcompEngine {
                 // 2. Vertical separator and right column six-event schedule.
                 if !r.spec.rows.is_empty() {
                     let div_brush = dc.CreateSolidColorBrush(
-                        &color_rgba(ink_v, ink_v, ink_v, if r.is_dark { 0.10 } else { 0.08 }),
+                        &color_rgba(prayer_ink.0, prayer_ink.1, prayer_ink.2, if r.is_dark { 0.10 } else { 0.08 }),
                         None,
                     )?;
                     let dx = cols.divider_x - pl;
@@ -2787,7 +3232,7 @@ impl DcompEngine {
                     let time_col_left = (right - 6.0 - widest_time).max(q + 36.0);
                     let name_col_right = (time_col_left - 8.0).max(q + 18.0);
                     let cur_tick_brush = dc.CreateSolidColorBrush(
-                        &color_rgba(prayer.accent.0, prayer.accent.1, prayer.accent.2, 0.95),
+                        &color_rgba(prayer_accent.0, prayer_accent.1, prayer_accent.2, if r.system_colors.is_some() { 1.0 } else { 0.95 }),
                         None,
                     )?;
 
@@ -2959,17 +3404,19 @@ impl DcompEngine {
                 );
 
                 let dow_rc = local(clock_layout.cal_weekdays);
+                let calendar_rtl = opentaskbar_ui::direction::direction().is_rtl();
                 let cell_w = ((dow_rc.right - dow_rc.left) / 7.0).max(1.0);
                 let dow_brush = dc.CreateSolidColorBrush(
                     &color_rgba(
                         pal.text_secondary.0,
                         pal.text_secondary.1,
                         pal.text_secondary.2,
-                        0.72,
+                        if r.system_colors.is_some() { 1.0 } else { 0.72 },
                     ),
                     None,
                 )?;
                 for (col, label) in clock.weekday_headers.iter().enumerate() {
+                    let col = crate::dock::dynamic_island::clock_calendar_column(col as u32, calendar_rtl);
                     let cl = dow_rc.left + col as f32 * cell_w;
                     draw_text(
                         label,
@@ -2993,7 +3440,7 @@ impl DcompEngine {
                         pal.text_primary.0,
                         pal.text_primary.1,
                         pal.text_primary.2,
-                        0.90,
+                        if r.system_colors.is_some() { 1.0 } else { 0.90 },
                     ),
                     None,
                 )?;
@@ -3002,52 +3449,66 @@ impl DcompEngine {
                         pal.text_secondary.0,
                         pal.text_secondary.1,
                         pal.text_secondary.2,
-                        0.32,
+                        if r.system_colors.is_some() { 1.0 } else { 0.32 },
                     ),
                     None,
                 )?;
                 let accent_brush = dc.CreateSolidColorBrush(
-                    &color_rgba(accent.0, accent.1, accent.2, 0.96),
+                    &color_rgba(accent.0, accent.1, accent.2, if r.system_colors.is_some() { 1.0 } else { 0.96 }),
                     None,
                 )?;
                 let accent_lum =
                     (0.299 * f32::from(accent.0) + 0.587 * f32::from(accent.1) + 0.114 * f32::from(accent.2))
                         / 255.0;
-                let today_fg = if accent_lum >= 0.62 {
+                let today_fg = if let Some((_, background)) = r.system_colors {
+                    background
+                } else if accent_lum >= 0.62 {
                     (0x10_u8, 0x10_u8, 0x12_u8)
                 } else {
                     (0xff_u8, 0xff_u8, 0xff_u8)
                 };
                 let today_text_brush = dc.CreateSolidColorBrush(
-                    &color_rgba(today_fg.0, today_fg.1, today_fg.2, 0.98),
+                    &color_rgba(today_fg.0, today_fg.1, today_fg.2, if r.system_colors.is_some() { 1.0 } else { 0.98 }),
                     None,
                 )?;
 
                 let note_dot_brush = dc.CreateSolidColorBrush(
-                    &color_rgba(
-                        if r.is_dark { 0xfb } else { 0xd9 },
-                        if r.is_dark { 0xbf } else { 0x77 },
-                        if r.is_dark { 0x24 } else { 0x06 },
-                        0.96,
-                    ),
+                    &if r.system_colors.is_some() {
+                        color_rgba(ink.0, ink.1, ink.2, 1.0)
+                    } else {
+                        color_rgba(
+                            if r.is_dark { 0xfb } else { 0xd9 },
+                            if r.is_dark { 0xbf } else { 0x77 },
+                            if r.is_dark { 0x24 } else { 0x06 },
+                            0.96,
+                        )
+                    },
                     None,
                 )?;
                 let selected_bg_brush = dc.CreateSolidColorBrush(
-                    &color_rgba(
-                        if r.is_dark { 0xff } else { 0x18 },
-                        if r.is_dark { 0xff } else { 0x18 },
-                        if r.is_dark { 0xff } else { 0x1b },
-                        if r.is_dark { 0.90 } else { 0.92 },
-                    ),
+                    &if r.system_colors.is_some() {
+                        color_rgba(ink.0, ink.1, ink.2, 1.0)
+                    } else {
+                        color_rgba(
+                            if r.is_dark { 0xff } else { 0x18 },
+                            if r.is_dark { 0xff } else { 0x18 },
+                            if r.is_dark { 0xff } else { 0x1b },
+                            if r.is_dark { 0.90 } else { 0.92 },
+                        )
+                    },
                     None,
                 )?;
                 let selected_fg_brush = dc.CreateSolidColorBrush(
-                    &color_rgba(
-                        if r.is_dark { 0x10 } else { 0xff },
-                        if r.is_dark { 0x10 } else { 0xff },
-                        if r.is_dark { 0x12 } else { 0xff },
-                        0.98,
-                    ),
+                    &if let Some((_, background)) = r.system_colors {
+                        color_rgba(background.0, background.1, background.2, 1.0)
+                    } else {
+                        color_rgba(
+                            if r.is_dark { 0x10 } else { 0xff },
+                            if r.is_dark { 0x10 } else { 0xff },
+                            if r.is_dark { 0x12 } else { 0xff },
+                            0.98,
+                        )
+                    },
                     None,
                 )?;
                 let hover_day_brush = dc.CreateSolidColorBrush(
@@ -3061,6 +3522,7 @@ impl DcompEngine {
                     let ((_, _, day_u32), in_month) =
                         grid.cell_date(clock.year, clock.month, cell);
                     let day_num = day_u32 as i32;
+                    let col = crate::dock::dynamic_island::clock_calendar_column(col as u32, calendar_rtl);
                     let cl = grid_rc.left + col as f32 * cell_w;
                     let ct = grid_rc.top + row as f32 * cell_h;
                     let cell_rect = opentaskbar_design::d2d::d2d_rect(cl, ct, cl + cell_w, ct + cell_h);
@@ -3079,12 +3541,14 @@ impl DcompEngine {
                     if is_selected {
                         dc.FillRoundedRectangle(&rounded(pill, pill_sz * 0.5), &selected_bg_brush);
                         if is_today {
-                            dc.DrawRoundedRectangle(
-                                &rounded(pill, pill_sz * 0.5),
-                                &accent_brush,
-                                1.5,
-                                None,
-                            );
+                            if r.system_colors.is_some() {
+                                let inner = opentaskbar_design::d2d::d2d_rect(
+                                    pill.left + 2.0, pill.top + 2.0, pill.right - 2.0, pill.bottom - 2.0,
+                                );
+                                dc.DrawRoundedRectangle(&rounded(inner, pill_sz * 0.5 - 2.0), &selected_fg_brush, 1.0, None);
+                            } else {
+                                dc.DrawRoundedRectangle(&rounded(pill, pill_sz * 0.5), &accent_brush, 1.5, None);
+                            }
                         }
                         draw_text(
                             &day_num.to_string(),
@@ -3093,12 +3557,16 @@ impl DcompEngine {
                             &selected_fg_brush,
                         );
                     } else if is_today {
-                        dc.FillRoundedRectangle(&rounded(pill, pill_sz * 0.5), &accent_brush);
+                        if r.system_colors.is_some() {
+                            dc.DrawRoundedRectangle(&rounded(pill, pill_sz * 0.5), &accent_brush, 1.5, None);
+                        } else {
+                            dc.FillRoundedRectangle(&rounded(pill, pill_sz * 0.5), &accent_brush);
+                        }
                         draw_text(
                             &day_num.to_string(),
                             &fmt_cal_today,
                             cell_rect,
-                            &today_text_brush,
+                            if r.system_colors.is_some() { &p_brush } else { &today_text_brush },
                         );
                     } else {
                         if is_hovered {
@@ -3106,6 +3574,9 @@ impl DcompEngine {
                                 &rounded(pill, pill_sz * 0.5),
                                 &hover_day_brush,
                             );
+                            if r.system_colors.is_some() {
+                                dc.DrawRoundedRectangle(&rounded(pill, pill_sz * 0.5), &accent_brush, 1.0, None);
+                            }
                         }
                         draw_text(
                             &day_num.to_string(),
@@ -3127,8 +3598,17 @@ impl DcompEngine {
                                 radiusX: dot_r,
                                 radiusY: dot_r,
                             },
-                            &note_dot_brush,
+                            if is_selected && r.system_colors.is_some() { &selected_fg_brush } else { &note_dot_brush },
                         );
+                    }
+                    if in_month && clock.focused_day == Some(day_u32) {
+                        let focus = opentaskbar_design::d2d::d2d_rect(
+                            cell_rect.left + 0.75,
+                            cell_rect.top + 0.75,
+                            cell_rect.right - 0.75,
+                            cell_rect.bottom - 0.75,
+                        );
+                        dc.DrawRoundedRectangle(&rounded(focus, 3.0), &p_brush, 1.5, None);
                     }
                 }
 
@@ -3396,7 +3876,7 @@ impl DcompEngine {
                 )?;
                 let pill_h = 18.0_f32;
                 let pill_gap = 5.0_f32;
-                let mut px = pills_rc.left;
+                let mut pill_offset = 0.0;
                 let mut py = pills_rc.top;
                 for text in pills {
                     if text.is_empty() {
@@ -3413,17 +3893,20 @@ impl DcompEngine {
                         })
                         .unwrap_or(44.0);
                     let pw = (text_w + 12.0).min(pills_rc.right - pills_rc.left);
-                    if px > pills_rc.left && px + pw > pills_rc.right + 0.5 {
-                        px = pills_rc.left;
+                    if pill_offset > 0.0 && pill_offset + pw > pills_rc.right - pills_rc.left + 0.5 {
+                        pill_offset = 0.0;
                         py += pill_h + 4.0;
                     }
                     if py + pill_h > pills_rc.bottom + 2.0 {
                         break;
                     }
+                    let px = pills_rc.left + opentaskbar_ui::direction::inline_offset(
+                        w_layout.direction, pills_rc.right - pills_rc.left, pw, pill_offset,
+                    );
                     let prc = opentaskbar_design::d2d::d2d_rect(px, py, (px + pw).min(pills_rc.right), py + pill_h);
                     dc.FillRoundedRectangle(&rounded(prc, 6.0), &pill_bg);
                     draw_text(text, &fmt_pill, prc, &s_brush);
-                    px += pw + pill_gap;
+                    pill_offset += pw + pill_gap;
                 }
 
                 // Circular refresh button (`buttons[0]` -> ("weather", "refresh")).
@@ -3506,8 +3989,8 @@ impl DcompEngine {
                     &s_brush,
                 );
                 let sep_y = w_layout.forecast_sep_y - pt;
-                let hdr_l = w_layout.forecast_title.0 - pl;
-                let hdr_r = w_layout.forecast_today_range.2 - pl;
+                let hdr_l = w_layout.forecast_title.0.min(w_layout.forecast_today_range.0) - pl;
+                let hdr_r = w_layout.forecast_title.2.max(w_layout.forecast_today_range.2) - pl;
                 dc.DrawLine(
                     Vector2 { X: hdr_l, Y: sep_y },
                     Vector2 { X: hdr_r, Y: sep_y },
@@ -3522,24 +4005,16 @@ impl DcompEngine {
                 )?;
                 let (bar_c0, bar_c1) = bar_endpoints(weather.kind);
                 for (row, r_rect) in weather.forecast.iter().zip(w_layout.forecast_rows.iter()) {
-                    let rc = local(*r_rect);
-                    let row_w = (rc.right - rc.left).max(60.0);
-                    let day_r = rc.left + 38.0;
-                    let icon_l = day_r + 2.0;
-                    let icon_r = icon_l + 20.0;
-                    let lo_l = icon_r + 4.0;
-                    let lo_r = lo_l + 28.0;
-                    let hi_w = 28.0;
-                    let hi_l = (rc.right - hi_w).max(lo_r + 24.0);
-                    let bar_l = lo_r + 7.0;
-                    let bar_r = (hi_l - 7.0).max(bar_l + 12.0);
-                    let bar_cy = (rc.top + rc.bottom) * 0.5;
-                    let _ = row_w;
+                    let cols = crate::dock::dynamic_island::weather_forecast_columns(*r_rect, w_layout.direction);
+                    let track_rc = local(cols.track);
+                    let bar_l = track_rc.left;
+                    let bar_r = track_rc.right;
+                    let bar_cy = (track_rc.top + track_rc.bottom) * 0.5;
 
                     draw_text(
                         &row.day,
                         &fmt_day,
-                        opentaskbar_design::d2d::d2d_rect(rc.left, rc.top, day_r, rc.bottom),
+                        local(cols.day),
                         &p_brush,
                     );
                     let (fglyph, fcol) = weather_visual(row.kind);
@@ -3547,7 +4022,7 @@ impl DcompEngine {
                         self,
                         dc,
                         fglyph,
-                        opentaskbar_design::d2d::d2d_rect(icon_l, rc.top, icon_r, rc.bottom),
+                        local(cols.icon),
                         14.0,
                         fcol,
                         0.96,
@@ -3555,17 +4030,16 @@ impl DcompEngine {
                     draw_text(
                         &row.low_text,
                         &fmt_lo,
-                        opentaskbar_design::d2d::d2d_rect(lo_l, rc.top, lo_r, rc.bottom),
+                        local(cols.low),
                         &s_brush,
                     );
                     draw_text(
                         &row.high_text,
                         &fmt_hi,
-                        opentaskbar_design::d2d::d2d_rect(hi_l, rc.top, rc.right, rc.bottom),
+                        local(cols.high),
                         &p_brush,
                     );
 
-                    let track_rc = opentaskbar_design::d2d::d2d_rect(bar_l, bar_cy - 2.5, bar_r, bar_cy + 2.5);
                     dc.FillRoundedRectangle(&rounded(track_rc, 2.5), &track_brush);
 
                     let span_w = (bar_r - bar_l).max(1.0);
@@ -3963,11 +4437,11 @@ impl DcompEngine {
                         let badge_rc = opentaskbar_design::d2d::d2d_rect((hdr_r - badge_w).max(hdr_l + 24.0), hdr_t + 1.0, hdr_r, hdr_t + hdr_h - 1.0);
                         let (bg_rgb, fg_rgb) = if dev.meta_positive {
                             (pal.success, pal.success)
-                        } else if dev.meta == opentaskbar_core::i18n::t("GitHubActivityWorkflowFailed")
+                        } else if dev.meta == opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::GitHubActivityWorkflowFailed)
                         {
                             (pal.danger, pal.danger)
                         } else if dev.meta
-                            == opentaskbar_core::i18n::t("GitHubActivityWorkflowRunning")
+                            == opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::GitHubActivityWorkflowRunning)
                         {
                             (pal.warning, pal.warning)
                         } else {
@@ -4010,7 +4484,7 @@ impl DcompEngine {
                         ink.2,
                         if r.is_dark { 0.11 } else { 0.08 },
                     );
-                    let empty_label = opentaskbar_core::i18n::t("GitHubActivityColumnEmpty");
+                    let empty_label = opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::GitHubActivityColumnEmpty);
 
                     let mut btn_idx = 1usize;
                     for (col, col_geo) in columns.iter().zip(&geo.columns) {
@@ -4037,7 +4511,12 @@ impl DcompEngine {
                         draw_text(&count_text, &fmt_gh_count, count_rc, &p_brush);
 
                         if col.items.is_empty() {
-                            draw_text(&empty_label, &fmt_gh_row, local(col_geo.empty_rect), &s_brush);
+                            draw_text(
+                                empty_label,
+                                &fmt_gh_row,
+                                local(col_geo.empty_rect),
+                                &s_brush,
+                            );
                         } else {
                             for (item, &item_rect) in col.items.iter().zip(&col_geo.item_rects) {
                                 let row_rc = local(item_rect);
@@ -4070,7 +4549,7 @@ impl DcompEngine {
                             .spec
                             .actions
                             .first()
-                            .map_or((r.open_full_label, false), |a| (a.label.as_str(), a.primary));
+                            .map_or((r.open_full_label, false), |a| (a.label.as_ref(), a.primary));
                         draw_action_button(0, local(refresh_rect), label, primary)?;
                     }
                     if let Some(&open_rect) = layout.buttons.get(btn_idx) {
@@ -4561,7 +5040,7 @@ impl DcompEngine {
             let links = r.spec.dev.as_ref().map_or(0, |dev| dev.body.github_links().count());
             for (idx, rect) in layout.buttons.iter().enumerate().skip(links) {
                 let (label, primary) = match r.spec.actions.get(idx - links) {
-                    Some(action) => (action.label.as_str(), action.primary),
+                    Some(action) => (action.label.as_ref(), action.primary),
                     None => (r.open_full_label, false),
                 };
                 draw_action_button(idx, local(*rect), label, primary)?;
@@ -4569,5 +5048,335 @@ impl DcompEngine {
             dc.SetTransform(&prev);
             Ok(())
         })
+    }
+
+    fn draw_island_detail<T>(
+        &self,
+        draw: impl FnOnce(u32, u32, &mut dyn FnMut(&ID2D1DeviceContext) -> Result<()>) -> Result<T>,
+        width: u32,
+        height: u32,
+        mut paint: impl FnMut(&ID2D1DeviceContext) -> Result<()>,
+    ) -> Result<T> {
+        draw(width, height, &mut paint)
+    }
+}
+
+/// Rounds a drawn surface size up to the next capacity step.
+///
+/// A transition (Dynamic Island expand/maximize, theme morph) changes a
+/// surface's pixel size on almost every frame. Allocating one GPU texture per
+/// frame churns DirectComposition surfaces for no visual gain. Capacity grows
+/// in 25 % steps aligned to 8 px, so the retained texture is at most about
+/// 1.25x the drawn size per dimension while a whole transition allocates only
+/// once per crossed step.
+fn surface_capacity(value: u32) -> u32 {
+    let value = value.max(1);
+    (value + value / 4).max(8).next_multiple_of(8)
+}
+
+/// Whether a retained texture of `capacity` may serve a draw of `requested`
+/// pixels. It must cover the draw, and it is released once it is more than
+/// twice the drawn size (plus alignment slack) so shrinking transitions reuse
+/// one texture instead of stepping down through every capacity bucket. The
+/// retention is therefore bounded at 2x per dimension.
+fn surface_serves(capacity: u32, requested: u32) -> bool {
+    let requested = requested.max(1);
+    requested <= capacity && capacity <= requested.saturating_mul(2).saturating_add(16)
+}
+
+/// A DirectComposition surface owned by a long-lived dock visual.
+///
+/// Keeps the pixel size it was created with so a theme repaint can redraw the
+/// same texture in place instead of allocating a new GPU surface. Recreation
+/// only happens when the size really changed (DPI, pill height, geometry), or
+/// when the caller replaces the surface explicitly.
+///
+/// Surfaces created through [`draw_into`](Self::draw_into) store a capacity
+/// rounded up by [`surface_capacity`] instead of the exact drawn size; the
+/// pixels outside the drawn area stay transparent. Slots created with
+/// [`new`](Self::new) keep the exact size that [`update`](Self::update)
+/// depends on.
+#[derive(Clone)]
+pub(crate) struct OwnedSurface {
+    surface: IDCompositionSurface,
+    width: u32,
+    height: u32,
+}
+
+impl OwnedSurface {
+    pub(crate) fn new(surface: IDCompositionSurface, width: u32, height: u32) -> Self {
+        Self {
+            surface,
+            width: width.max(1),
+            height: height.max(1),
+        }
+    }
+
+    pub(crate) fn surface(&self) -> &IDCompositionSurface {
+        &self.surface
+    }
+
+    /// Repaints `slot` in place when the existing surface is still the right
+    /// capacity for `(width, height)`, otherwise allocates a new
+    /// `IDCompositionSurface`. Returns `Ok(true)` when a new surface was created
+    /// and the owning `VisualNode` must call `set_content`.
+    pub(crate) fn draw_into<F>(
+        slot: &mut Option<Self>,
+        engine: &DcompEngine,
+        width: u32,
+        height: u32,
+        draw: F,
+    ) -> Result<bool>
+    where
+        F: FnOnce(&windows::Win32::Graphics::Direct2D::ID2D1RenderTarget) -> Result<()>,
+    {
+        Self::draw_into_context(slot, engine, width, height, |dc| draw(dc))
+    }
+
+    /// [`draw_into`](Self::draw_into) for painters that need the device context.
+    pub(crate) fn draw_into_context<F>(
+        slot: &mut Option<Self>,
+        engine: &DcompEngine,
+        width: u32,
+        height: u32,
+        draw: F,
+    ) -> Result<bool>
+    where
+        F: FnOnce(&windows::Win32::Graphics::Direct2D::ID2D1DeviceContext) -> Result<()>,
+    {
+        let (w, h) = (width.max(1), height.max(1));
+        if let Some(existing) = slot.as_ref()
+            && surface_serves(existing.width, w)
+            && surface_serves(existing.height, h)
+        {
+            match engine.repaint_surface(&existing.surface, w, h, |dc, _, _| draw(dc)) {
+                Ok(()) => {
+                    record(Counter::SurfaceReused);
+                    return Ok(false);
+                }
+                Err(error) => {
+                    // Drop the dead surface so the next retry allocates a fresh one
+                    // instead of looping on an invalidated swap backing.
+                    *slot = None;
+                    return Err(error);
+                }
+            }
+        }
+        let (cw, ch) = (surface_capacity(w), surface_capacity(h));
+        let surface = engine.draw_surface(cw, ch, |dc, _, _| draw(dc))?;
+        *slot = Some(Self::new(surface, cw, ch));
+        Ok(true)
+    }
+
+    /// Repaints on the compatible surface, or recreates it when the pixel size
+    /// changed. Returns whether the surface object was replaced. A failed
+    /// recreation keeps the previous surface (stale but valid) and is logged.
+    pub(crate) fn update(
+        &mut self,
+        engine: &DcompEngine,
+        width: u32,
+        height: u32,
+        draw: impl FnOnce(&ID2D1DeviceContext, f32, f32) -> Result<()>,
+    ) -> bool {
+        let (w, h) = (width.max(1), height.max(1));
+        if (w, h) == (self.width, self.height) {
+            if let Err(error) = engine.repaint_surface(&self.surface, w, h, draw) {
+                opentaskbar_core::log::warn(format!("Surface repaint failed ({w}x{h}): {error}"));
+            }
+            return false;
+        }
+        match engine.draw_surface(w, h, draw) {
+            Ok(surface) => {
+                self.surface = surface;
+                self.width = w;
+                self.height = h;
+                true
+            }
+            Err(error) => {
+                opentaskbar_core::log::warn(format!(
+                    "Surface recreation failed ({w}x{h}): {error}"
+                ));
+                false
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for OwnedSurface {
+    type Target = IDCompositionSurface;
+
+    fn deref(&self) -> &Self::Target {
+        &self.surface
+    }
+}
+
+/// Tracks the children attached to one container (bottom to top) so a visual
+/// rebuild can apply only the structural delta instead of clearing the whole
+/// container: unchanged nodes are never detached or re-added.
+#[derive(Default)]
+pub(crate) struct AttachedChildren {
+    children: Vec<VisualNode>,
+    /// A COM call failed: the recorded order may not match the real tree, so
+    /// the next reconcile clears and re-attaches from scratch.
+    invalid: bool,
+}
+
+impl AttachedChildren {
+    /// Reconciles `parent`'s children with `desired` (bottom to top) and
+    /// returns whether the tree changed.
+    ///
+    /// The longest common prefix and suffix are kept; only the middle is
+    /// detached and inserted again. Insertions use the neighbouring attached
+    /// node as the reference, so the final z-order always equals `desired`.
+    pub(crate) fn reconcile(
+        &mut self,
+        dcomp: &DcompEngine,
+        parent: &IDCompositionVisual,
+        desired: &[&VisualNode],
+    ) -> bool {
+        if !self.invalid && self.matches(desired) {
+            return false;
+        }
+        if !self.invalid && self.apply_delta(dcomp, parent, desired) {
+            return true;
+        }
+        self.reattach_all(dcomp, parent, desired);
+        true
+    }
+
+    /// Attached COM identities, bottom to top (tests only).
+    #[cfg(test)]
+    pub(crate) fn attached_ids(&self) -> Vec<*mut core::ffi::c_void> {
+        self.children
+            .iter()
+            .map(|child| child.visual.as_raw())
+            .collect()
+    }
+
+    fn matches(&self, desired: &[&VisualNode]) -> bool {
+        self.children.len() == desired.len()
+            && self
+                .children
+                .iter()
+                .zip(desired)
+                .all(|(attached, wanted)| same_node(attached, wanted))
+    }
+
+    /// Applies only the changed middle. Returns false (leaving `invalid` to the
+    /// caller) when a COM call fails.
+    fn apply_delta(
+        &mut self,
+        dcomp: &DcompEngine,
+        parent: &IDCompositionVisual,
+        desired: &[&VisualNode],
+    ) -> bool {
+        let mut prefix = 0;
+        while prefix < self.children.len()
+            && prefix < desired.len()
+            && same_node(&self.children[prefix], desired[prefix])
+        {
+            prefix += 1;
+        }
+        let mut suffix = 0;
+        while suffix < self.children.len() - prefix
+            && suffix < desired.len() - prefix
+            && same_node(
+                &self.children[self.children.len() - 1 - suffix],
+                desired[desired.len() - 1 - suffix],
+            )
+        {
+            suffix += 1;
+        }
+        let middle_end = self.children.len() - suffix;
+        // Detach top-down so the remaining entries are still attached.
+        for child in self.children[prefix..middle_end].iter().rev() {
+            if !dcomp.remove_child(parent, child) {
+                return false;
+            }
+        }
+        let inserted = &desired[prefix..desired.len() - suffix];
+        let attached = if prefix > 0 {
+            let mut reference = self.children[prefix - 1].clone();
+            for child in inserted {
+                if !dcomp.insert_child_above(parent, child, &reference) {
+                    return false;
+                }
+                reference = (*child).clone();
+            }
+            true
+        } else if suffix > 0 {
+            let mut reference = desired[desired.len() - suffix].clone();
+            for child in inserted.iter().rev() {
+                if !dcomp.insert_child_below(parent, child, &reference) {
+                    return false;
+                }
+                reference = (*child).clone();
+            }
+            true
+        } else {
+            inserted.iter().all(|child| dcomp.add_child(parent, child))
+        };
+        if !attached {
+            return false;
+        }
+        self.children.drain(prefix..middle_end);
+        for (offset, child) in inserted.iter().enumerate() {
+            self.children.insert(prefix + offset, (*child).clone());
+        }
+        true
+    }
+
+    /// Safe fallback: clears the container and attaches `desired` in order.
+    /// Keeps `invalid` set if a call fails so the next reconcile retries.
+    fn reattach_all(
+        &mut self,
+        dcomp: &DcompEngine,
+        parent: &IDCompositionVisual,
+        desired: &[&VisualNode],
+    ) {
+        dcomp.remove_all_children(parent);
+        self.children.clear();
+        self.invalid = false;
+        for child in desired {
+            if !dcomp.add_child(parent, child) {
+                self.invalid = true;
+                return;
+            }
+            self.children.push((*child).clone());
+        }
+    }
+}
+
+/// Identity of an attached visual: clones share the same COM object.
+fn same_node(a: &VisualNode, b: &VisualNode) -> bool {
+    a.visual.as_raw() == b.visual.as_raw()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_text_objects_are_reused_per_key_and_rebuilt_on_change() {
+        let key = TextKey {
+            family: "Segoe UI".to_owned(),
+            locale: "en-us".to_owned(),
+            tooltip_size: 12.0f32.to_bits(),
+            fallback_size: 18.0f32.to_bits(),
+            rtl: false,
+        };
+        let first = shared_text_for(key.clone()).expect("DirectWrite resources");
+        let second = shared_text_for(key.clone()).expect("DirectWrite resources");
+        assert_eq!(
+            first.tooltip.as_raw(),
+            second.tooltip.as_raw(),
+            "an unchanged key must reuse the same shared format"
+        );
+        assert_eq!(first.factory.as_raw(), second.factory.as_raw());
+
+        // Any shaping input (here the language direction) invalidates the cache.
+        let changed = shared_text_for(TextKey { rtl: true, ..key }).expect("DirectWrite resources");
+        assert_ne!(first.tooltip.as_raw(), changed.tooltip.as_raw());
+        assert_ne!(first.fallback.as_raw(), changed.fallback.as_raw());
     }
 }

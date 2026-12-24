@@ -198,6 +198,7 @@ fn ensure_child_cleans_up_and_triggers_backoff_when_stderr_spawn_fails() {
         ],
         root: dir.path().to_path_buf(),
         manifest_hash: "test".to_owned(),
+        secrets: Vec::new(),
     };
     let id = spec.id.clone();
     let handle = sidecar(&id);
@@ -217,7 +218,10 @@ fn ensure_child_cleans_up_and_triggers_backoff_when_stderr_spawn_fails() {
     assert!(apply_reply(&id, Err(spawn_err), &handle, generation).is_none());
     assert_eq!(handle.failures.load(Ordering::Relaxed), 1);
     assert!(handle.attempt_ms.load(Ordering::Relaxed) > 0);
-    assert_eq!(error(&id), Some(loc::t("SystemDataUnavailable")));
+    assert_eq!(
+        error(&id),
+        Some(loc::t(loc::Key::SystemDataUnavailable).to_owned())
+    );
 }
 
 #[test]
@@ -258,18 +262,18 @@ fn shared_watchdog_worker_fires_due_entries() {
     let token = sidecar.seq.fetch_add(1, Ordering::Relaxed) + 1;
     let generation = sidecar.generation.load(Ordering::Acquire);
     sidecar.active_token.store(token, Ordering::Release);
-    let (tx, rx) = mpsc::sync_channel::<WatchdogEntry>(4);
+    let (tx, rx) = mpsc::sync_channel::<WatchdogCommand>(4);
     std::thread::Builder::new()
         .name("otb-test-watchdog".to_owned())
         .spawn(move || watchdog_worker(rx))
         .expect("test watchdog worker");
-    tx.send(WatchdogEntry {
+    tx.send(WatchdogCommand::Entry(WatchdogEntry {
         deadline: Instant::now(),
         sidecar: Arc::clone(&sidecar),
         token,
         generation,
         kind: RequestKind::Poll,
-    })
+    }))
     .expect("enqueue watchdog entry");
     let wait_until = Instant::now() + Duration::from_secs(10);
     while sidecar.failures.load(Ordering::Relaxed) == 0 && Instant::now() < wait_until {
@@ -371,11 +375,14 @@ fn failed_poll_hides_stale_data_and_recovers_on_success() {
         "42"
     );
     assert!(chip(&id).is_none());
-    assert_eq!(error(&id), Some(loc::t("SystemDataUnavailable")));
-    assert_eq!(details(&id)[0].1, loc::t("SystemDataUnavailable"));
+    assert_eq!(
+        error(&id),
+        Some(loc::t(loc::Key::SystemDataUnavailable).to_owned())
+    );
+    assert_eq!(details(&id)[0].1, loc::t(loc::Key::SystemDataUnavailable));
     let unavailable = flyout(&id).expect("unavailable flyout");
     assert!(
-        matches!(&unavailable.blocks[..], [FlyoutBlock::Note(text)] if *text == loc::t("SystemDataUnavailable"))
+        matches!(&unavailable.blocks[..], [FlyoutBlock::Note(text)] if *text == loc::t(loc::Key::SystemDataUnavailable))
     );
 
     let recovered = serde_json::json!({"chip": {"label": "Metric", "value": "43"}});
@@ -402,7 +409,10 @@ fn poll_timeout_marks_unavailable_without_accepting_late_reply() {
     handle.active_token.store(1, Ordering::Release);
     expire_request(&handle, 1, 0, RequestKind::Poll);
     assert!(chip(&id).is_none());
-    assert_eq!(error(&id), Some(loc::t("SystemDataUnavailable")));
+    assert_eq!(
+        error(&id),
+        Some(loc::t(loc::Key::SystemDataUnavailable).to_owned())
+    );
     let late = serde_json::json!({"chip": {"label": "Metric", "value": "99"}});
     assert!(apply_reply(&id, Ok(late), &handle, 0).is_none());
     assert!(chip(&id).is_none());
@@ -423,9 +433,10 @@ fn poll_timeout_marks_unavailable_without_accepting_late_reply() {
 
 #[test]
 fn manifest_parses_and_clamps() {
+    let dir = TestDir::new(&unique_test_tag("manifest-parse"));
     let text = r#"{"name":"USD/TRY","category":"Time & Weather","width":9999,"pollSeconds":1,"exec":["python","widget.py"]}"#;
     let value: Value = serde_json::from_str(text).unwrap();
-    let spec = parse_manifest(&value, text, "usd-try", Path::new("C:\\widgets"), "abc").unwrap();
+    let spec = parse_manifest(&value, text, "usd-try", dir.path(), "abc").unwrap();
     assert_eq!(spec.id, "custom:usd-try");
     assert_eq!(spec.category, "Time & Weather");
     assert_eq!(spec.width, 512.0);
@@ -436,9 +447,10 @@ fn manifest_parses_and_clamps() {
 
 #[test]
 fn localized_names_and_manifest_hashes() {
+    let dir = TestDir::new(&unique_test_tag("manifest-names"));
     let text = r#"{"name":{"en-US":"Weather","tr-TR":"Hava Durumu"},"exec":["python","w.py"]}"#;
     let value: Value = serde_json::from_str(text).unwrap();
-    let spec = parse_manifest(&value, text, "weather", Path::new("C:\\widgets"), "hash").unwrap();
+    let spec = parse_manifest(&value, text, "weather", dir.path(), "hash").unwrap();
     assert_eq!(spec.name, "Weather");
     assert_eq!(spec.names.get("tr-TR").unwrap(), "Hava Durumu");
     assert_eq!(hex_hash(b"abc"), hex_hash(b"abc"));
@@ -447,7 +459,7 @@ fn localized_names_and_manifest_hashes() {
     // Without en-US/en the *first JSON entry* wins, deterministically.
     let text = r#"{"name":{"de-DE":"Wetter","fr-FR":"Meteo"},"exec":["python","w.py"]}"#;
     let value: Value = serde_json::from_str(text).unwrap();
-    let spec = parse_manifest(&value, text, "weather", Path::new("C:\\widgets"), "hash").unwrap();
+    let spec = parse_manifest(&value, text, "weather", dir.path(), "hash").unwrap();
     assert_eq!(spec.name, "Wetter");
 }
 
@@ -467,6 +479,7 @@ fn manifest_hash_change_forces_sidecar_restart() {
             exec: vec!["python".to_owned(), "old.py".to_owned()],
             root: PathBuf::from("C:\\old"),
             manifest_hash: "old-hash".to_owned(),
+            secrets: Vec::new(),
         },
     );
     let mut next = old["custom:demo"].clone();
@@ -478,6 +491,64 @@ fn manifest_hash_change_forces_sidecar_restart() {
     let descriptor = descriptor_for(&next);
     assert!(descriptor_matches(&next, &descriptor));
     assert_eq!(next.root, PathBuf::from("C:\\new"));
+}
+
+#[test]
+fn descriptor_snapshots_survive_concurrent_generation_reload() {
+    if !initialize_isolated_sidecar_state(
+        "descriptor_snapshots_survive_concurrent_generation_reload",
+    ) {
+        return;
+    }
+
+    fn handle(id: String) -> WidgetDescriptorHandle {
+        WidgetDescriptorHandle::owned(WidgetDescriptor {
+            id: std::borrow::Cow::Owned(id),
+            name: std::borrow::Cow::Borrowed("Generation"),
+            name_key: std::borrow::Cow::Borrowed("Generation"),
+            category: std::borrow::Cow::Borrowed("Productivity"),
+            width_dips: 120.0,
+            catalog: true,
+            dock_descriptor: true,
+            has_flyout: true,
+            has_settings: false,
+            live_preview: true,
+            shrink_priority: ShrinkPriority::Normal,
+            hardware: HardwareNeed::None,
+        })
+    }
+
+    *REGISTRY.write().expect("test registry lock") = CustomRegistry {
+        descriptors: Arc::new(vec![handle("custom:first".to_owned())]),
+        specs: HashMap::new(),
+        loaded: true,
+    };
+    let held_snapshot = descriptors_arc();
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let writer_start = Arc::clone(&start);
+    let writer = std::thread::spawn(move || {
+        writer_start.wait();
+        for index in 0..32 {
+            *REGISTRY.write().expect("test registry lock") = CustomRegistry {
+                descriptors: Arc::new(vec![handle(format!("custom:generation-{index}"))]),
+                specs: HashMap::new(),
+                loaded: true,
+            };
+        }
+    });
+
+    start.wait();
+    for _ in 0..32 {
+        let snapshot = descriptors_arc();
+        assert_eq!(snapshot.len(), 1);
+        assert!(snapshot[0].id.starts_with("custom:"));
+    }
+    writer.join().expect("generation writer");
+
+    // The old generation remains valid for a renderer that retained its snapshot,
+    // while the registry now exposes only the latest generation.
+    assert_eq!(held_snapshot[0].id, "custom:first");
+    assert!(descriptors_arc()[0].id.starts_with("custom:generation-"));
 }
 
 #[test]
@@ -625,6 +696,7 @@ fn sidecar_secret_handshake() {
         ],
         root: dir.path().to_path_buf(),
         manifest_hash: "test".to_owned(),
+        secrets: vec![secret_name.clone()],
     };
     let id = spec.id.clone();
     let state = Sidecar::new();
@@ -642,9 +714,11 @@ fn backoff_is_bounded() {
 }
 
 #[test]
-fn requests_are_queued_while_the_worker_slot_is_busy() {
+fn one_request_worker_serves_every_queued_request() {
     let handle = Arc::new(Sidecar::new());
-    handle.in_flight.store(true, Ordering::Release);
+    // Pretend the worker is busy executing a request: dispatch must only queue
+    // and must never start a second worker for the same sidecar.
+    handle.worker_running.store(true, Ordering::Release);
     let spec = CustomWidgetSpec {
         id: "custom:demo".to_owned(),
         slug: "demo".to_owned(),
@@ -656,17 +730,21 @@ fn requests_are_queued_while_the_worker_slot_is_busy() {
         exec: vec!["python".to_owned()],
         root: PathBuf::from("C:\\demo"),
         manifest_hash: "h".to_owned(),
+        secrets: Vec::new(),
     };
-    dispatch(
-        &handle,
-        spec.id.clone(),
-        spec.clone(),
-        RequestKind::Click(7),
-    );
-    assert_eq!(handle.pending.lock().unwrap().len(), 1);
+    for action in 0..3 {
+        dispatch(
+            &handle,
+            spec.id.clone(),
+            spec.clone(),
+            RequestKind::Click(action),
+        );
+    }
+    assert_eq!(handle.pending.lock().unwrap().len(), 3);
+    assert!(handle.worker_running.load(Ordering::Acquire));
     assert!(matches!(
         handle.pending.lock().unwrap().front(),
-        Some((_, _, RequestKind::Click(7)))
+        Some((_, _, RequestKind::Click(0)))
     ));
     handle.invalidate();
     assert_eq!(handle.pending.lock().unwrap().len(), 0);
@@ -745,6 +823,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         ],
         root: dir.path().to_path_buf(),
         manifest_hash: "test".to_owned(),
+        secrets: Vec::new(),
     };
     let id = spec.id.clone();
     let state = Sidecar::new();
@@ -828,4 +907,193 @@ fn bounded_manifest_read_rejects_invalid_utf8_and_missing_files() {
 
     let missing_path = dir.path().join("missing.json");
     assert!(read_bounded_utf8_file(&missing_path, MAX_MANIFEST_BYTES).is_none());
+}
+
+#[test]
+fn one_registry_snapshot_sees_reloads_and_approval_changes() {
+    if !initialize_isolated_sidecar_state("one_registry_snapshot_sees_reloads_and_approval_changes")
+    {
+        return;
+    }
+    let id = "custom:snapshot";
+    let installed = CustomWidgetSpec {
+        id: id.to_owned(),
+        slug: "snapshot".to_owned(),
+        name: "Snapshot".to_owned(),
+        names: HashMap::new(),
+        category: "Productivity",
+        width: 120.0,
+        poll_seconds: 5,
+        exec: vec!["python".to_owned(), "widget.py".to_owned()],
+        root: PathBuf::from("C:\\widgets"),
+        manifest_hash: "hash-a".to_owned(),
+        secrets: Vec::new(),
+    };
+    REGISTRY
+        .write()
+        .expect("registry lock")
+        .specs
+        .insert(id.to_owned(), installed);
+    let mut settings = DockSettings::default();
+    assert_eq!(spec(id).map(|s| s.manifest_hash), Some("hash-a".to_owned()));
+    assert!(!is_approved(id, &settings));
+    assert!(approve(&mut settings, id));
+    assert!(is_approved(id, &settings));
+
+    // A reload replaces the manifest; the next snapshot must observe it and
+    // the old approval must no longer match.
+    REGISTRY
+        .write()
+        .expect("registry lock")
+        .specs
+        .get_mut(id)
+        .expect("installed spec")
+        .manifest_hash = "hash-b".to_owned();
+    assert_eq!(spec(id).map(|s| s.manifest_hash), Some("hash-b".to_owned()));
+    assert!(!is_approved(id, &settings));
+}
+
+#[test]
+fn manifest_secret_allowlist_fails_closed_and_validates_entries() {
+    let dir = TestDir::new(&unique_test_tag("manifest-secrets"));
+    let omitted = r#"{"name":"S","exec":["python","widget.py"]}"#;
+    let omitted_val = parse_json_lenient(omitted).unwrap();
+    let spec = parse_manifest(&omitted_val, omitted, "demo", dir.path(), "h").unwrap();
+    assert_eq!(spec.secrets, Vec::<String>::new());
+
+    let declared =
+        r#"{"name":"S","exec":["python","widget.py"],"secrets":["token","widget:demo:api"]}"#;
+    let declared_val = parse_json_lenient(declared).unwrap();
+    let spec = parse_manifest(&declared_val, declared, "demo", dir.path(), "h").unwrap();
+    assert_eq!(spec.secrets, vec!["widget:demo:token", "widget:demo:api"]);
+
+    for bad in [
+        r#"{"name":"S","exec":["python","widget.py"],"secrets":"token"}"#,
+        r#"{"name":"S","exec":["python","widget.py"],"secrets":["../escape"]}"#,
+        r#"{"name":"S","exec":["python","widget.py"],"secrets":["a:b"]}"#,
+    ] {
+        let val = parse_json_lenient(bad).unwrap();
+        assert!(parse_manifest(&val, bad, "demo", dir.path(), "h").is_none());
+    }
+}
+
+#[test]
+fn entry_trust_suffix_hashes_equals_arguments_and_images_stay_contained() {
+    let dir = TestDir::new(&unique_test_tag("trust-and-image"));
+    let script = dir.path().join("helper.ps1");
+    std::fs::write(&script, "Write-Output ok").unwrap();
+    let (suffix, _guards) = entry_trust_suffix(
+        dir.path(),
+        &["pwsh".to_owned(), "--file=helper.ps1".to_owned()],
+    )
+    .expect("trust suffix");
+    assert!(suffix.contains("helper.ps1="), "suffix was: {suffix}");
+
+    let outside_dir = TestDir::new(&unique_test_tag("outside-image"));
+    let outside_img = outside_dir.path().join("secret.png");
+    std::fs::write(&outside_img, b"png").unwrap();
+    let mut flyout = FlyoutSpec {
+        atmosphere: None,
+        title: Cow::Borrowed("t"),
+        subtitle: None,
+        width_dips: 280.0,
+        blocks: vec![
+            FlyoutBlock::Image {
+                glyph: 0,
+                path: Some(script.to_string_lossy().into_owned()),
+                pixels: None,
+                size_dips: 32.0,
+                centered: false,
+            },
+            FlyoutBlock::Image {
+                glyph: 0,
+                path: Some(outside_img.to_string_lossy().into_owned()),
+                pixels: None,
+                size_dips: 32.0,
+                centered: false,
+            },
+        ],
+    };
+    sanitize_flyout_images(&mut flyout, dir.path());
+    match (&flyout.blocks[0], &flyout.blocks[1]) {
+        (FlyoutBlock::Image { path: kept, .. }, FlyoutBlock::Image { path: dropped, .. }) => {
+            assert!(kept.is_some());
+            assert!(dropped.is_none());
+        }
+        _ => panic!("expected image blocks"),
+    }
+}
+
+#[test]
+fn widget_toggle_allowlist_blocks_sensitive_settings() {
+    assert!(is_safe_widget_toggle_key("FocusMode"));
+    assert!(is_safe_widget_toggle_key("ClockShowSeconds"));
+    for blocked in [
+        "AutoUpdate",
+        "CheckUpdates",
+        "ReplaceWindowsTaskbar",
+        "TaskbarReplacementConsented",
+        "CustomWidgetConsent",
+        "AiLocalCredentialConsent",
+        "StartWithWindows",
+        "UnknownKey",
+    ] {
+        assert!(
+            !is_safe_widget_toggle_key(blocked),
+            "{blocked} must be blocked"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn plain_directory_rejects_windows_ntfs_junction() {
+    let root = TestDir::new(&unique_test_tag("junction-root"));
+    let target = TestDir::new(&unique_test_tag("junction-target"));
+    let real_dir = root.path().join("real");
+    std::fs::create_dir(&real_dir).expect("create real dir");
+    let junction = root.path().join("link");
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(target.path())
+        .status()
+        .expect("run mklink /J");
+    assert!(status.success(), "mklink /J failed: {status}");
+
+    let mut seen_real = false;
+    let mut seen_link = false;
+    for entry in std::fs::read_dir(root.path()).expect("read root") {
+        let entry = entry.expect("dir entry");
+        match entry.file_name().to_str() {
+            Some("real") => seen_real = is_plain_directory(&entry),
+            Some("link") => seen_link = is_plain_directory(&entry),
+            _ => {}
+        }
+    }
+    assert!(seen_real, "real directory must be accepted");
+    assert!(!seen_link, "NTFS junction must be rejected");
+    let _ = std::fs::remove_dir(&junction);
+}
+
+#[test]
+fn entry_file_hash_fails_closed_past_limit_and_quotes_windows_args() {
+    let dir = TestDir::new(&unique_test_tag("hash-limit"));
+    let file = dir.path().join("entry.ps1");
+    std::fs::write(&file, b"0123456789").expect("write entry");
+    let (digest, _guard) = hash_entry_file_with_limit(&file, 10).expect("exact limit allowed");
+    assert_eq!(digest.len(), 64);
+    assert!(hash_entry_file_with_limit(&file, 9).is_err());
+
+    let mut quoted = String::new();
+    quote_windows_arg(r#"C:\dir name\say "hi"\"#, &mut quoted);
+    assert_eq!(quoted, r#""C:\dir name\say \"hi\"\\""#);
+    let mut plain = String::new();
+    quote_windows_arg("widget.py", &mut plain);
+    assert_eq!(plain, "widget.py");
+
+    assert!(build_windows_command_line(Path::new("tool.exe"), &["a\0b".to_owned()]).is_err());
+    let nul_manifest = r#"{"name":"Bad","exec":["tool.exe","a\u0000b"]}"#;
+    let nul_val = parse_json_lenient(nul_manifest).expect("parse json");
+    assert!(parse_manifest(&nul_val, nul_manifest, "bad", dir.path(), "h").is_none());
 }

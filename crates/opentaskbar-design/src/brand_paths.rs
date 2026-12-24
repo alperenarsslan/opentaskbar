@@ -2,6 +2,9 @@
 //! `ID2D1PathGeometry` (zero external SVG crate dependencies, crisp at any DPI).
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
@@ -12,7 +15,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1Factory1,
     ID2D1PathGeometry, ID2D1RenderTarget, ID2D1StrokeStyle,
 };
-use windows::core::Result;
+use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::Rgb;
@@ -802,6 +805,120 @@ unsafe fn build_outline_geometry(factory: &ID2D1Factory1, data: &str) -> Result<
     }
 }
 
+/// Bound on path geometries cached per thread. A geometry is immutable and
+/// device-independent, but parsing the path data and building the COM object
+/// on every chip paint (up to 15 Hz for animated widget icons) is not free.
+const PATH_GEOMETRY_CACHE_CAPACITY: usize = 64;
+
+/// Bounded LRU keyed by `(path-data hash, outline)`.
+struct GeometryLru<V> {
+    entries: HashMap<(u64, bool), (u64, V)>,
+    clock: u64,
+}
+
+impl<V> Default for GeometryLru<V> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            clock: 0,
+        }
+    }
+}
+
+impl<V> GeometryLru<V> {
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn get(&mut self, key: (u64, bool)) -> Option<&V> {
+        self.clock = self.clock.wrapping_add(1);
+        let (stamp, value) = self.entries.get_mut(&key)?;
+        *stamp = self.clock;
+        Some(value)
+    }
+
+    fn insert(&mut self, key: (u64, bool), value: V) {
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(key, (self.clock, value));
+        while self.entries.len() > PATH_GEOMETRY_CACHE_CAPACITY {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (stamp, _))| *stamp)
+                .map(|(key, _)| *key)
+            else {
+                return;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
+}
+
+/// Per-thread geometry cache bound to one Direct2D factory. D2D objects are
+/// thread-affine, so the cache is thread-local; a recreated factory (dock,
+/// island or flyout engine rebuilt) clears it before any entry is reused.
+#[derive(Default)]
+struct PathGeometryCache {
+    factory: usize,
+    lru: GeometryLru<ID2D1PathGeometry>,
+}
+
+impl PathGeometryCache {
+    fn lru_for(&mut self, factory: &ID2D1Factory1) -> &mut GeometryLru<ID2D1PathGeometry> {
+        let identity = factory.as_raw() as usize;
+        if self.factory != identity {
+            self.factory = identity;
+            self.lru.clear();
+        }
+        &mut self.lru
+    }
+}
+
+thread_local! {
+    static PATH_GEOMETRIES: RefCell<PathGeometryCache> =
+        RefCell::new(PathGeometryCache::default());
+}
+
+fn path_geometry_hash(data: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in data.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Builds a path geometry once per `(factory generation, path data, outline)`
+/// and hands out shared COM references afterwards.
+fn cached_path_geometry(
+    factory: &ID2D1Factory1,
+    data: &str,
+    outline: bool,
+) -> Result<ID2D1PathGeometry> {
+    let key = (path_geometry_hash(data), outline);
+    PATH_GEOMETRIES.with(|slot| {
+        let mut cache = slot.borrow_mut();
+        let lru = cache.lru_for(factory);
+        if let Some(geometry) = lru.get(key) {
+            return Ok(geometry.clone());
+        }
+        let geometry = unsafe {
+            if outline {
+                build_outline_geometry(factory, data)
+            } else {
+                build_path_geometry(factory, data)
+            }
+        }?;
+        lru.insert(key, geometry.clone());
+        Ok(geometry)
+    })
+}
+
 /// Draws the exact `Brand.xaml` vector silhouette uniformly centered inside `dest`.
 ///
 /// # Safety
@@ -836,7 +953,7 @@ pub unsafe fn draw_path_data_logo(
     alpha: f32,
 ) -> Result<()> {
     unsafe {
-        let geom = build_path_geometry(factory, data)?;
+        let geom = cached_path_geometry(factory, data, false)?;
         let bounds = geom.GetBounds(None)?;
         let bw = (bounds.right - bounds.left).max(0.01);
         let bh = (bounds.bottom - bounds.top).max(0.01);
@@ -882,6 +999,9 @@ pub unsafe fn draw_path_data_logo(
     }
 }
 
+/// Side of the square viewport every Lucide path is drawn in.
+const LUCIDE_VIEWPORT: f32 = 24.0;
+
 /// Draws an open Lucide-style outline path with a caller-owned Direct2D stroke style.
 ///
 /// # Safety
@@ -897,14 +1017,15 @@ pub unsafe fn draw_path_data_stroke(
     scale_factor: f32,
 ) -> Result<()> {
     unsafe {
-        let geometry = build_outline_geometry(factory, data)?;
-        let bounds = geometry.GetBounds(None)?;
+        let geometry = cached_path_geometry(factory, data, true)?;
         let dw = (dest.right - dest.left).max(1.0);
         let dh = (dest.bottom - dest.top).max(1.0);
         // Figma's vertical cards place standard 24-unit Lucide vectors in an 18 DIP slot.
         let scale = (dw.min(dh) / 18.0) * scale_factor;
-        let tx = (dest.left + dest.right) * 0.5 - (bounds.left + bounds.right) * scale * 0.5;
-        let ty = (dest.top + dest.bottom) * 0.5 - (bounds.top + bounds.bottom) * scale * 0.5;
+        // Centre the viewport, not the geometry: outline paths have no filled area, and
+        // Direct2D reports infinite bounds for them.
+        let tx = (dest.left + dest.right) * 0.5 - LUCIDE_VIEWPORT * scale * 0.5;
+        let ty = (dest.top + dest.bottom) * 0.5 - LUCIDE_VIEWPORT * scale * 0.5;
 
         let mut prev = Matrix3x2::default();
         dc.GetTransform(&mut prev);
@@ -948,7 +1069,7 @@ pub unsafe fn draw_path_data_fill_scaled(
     scale_factor: f32,
 ) -> Result<()> {
     unsafe {
-        let geometry = build_path_geometry(factory, data)?;
+        let geometry = cached_path_geometry(factory, data, false)?;
         let bounds = geometry.GetBounds(None)?;
         let dw = (dest.right - dest.left).max(1.0);
         let dh = (dest.bottom - dest.top).max(1.0);
@@ -979,6 +1100,179 @@ pub unsafe fn draw_path_data_fill_scaled(
             None,
         )?;
         dc.FillGeometry(&geometry, &brush, None);
+    }
+    Ok(())
+}
+
+/// Draws a 24x24 `viewBox` outline SVG path centered in `dest` with explicit
+/// `alpha` and 24-unit `stroke_width` (for example `1.85`), using a rounded
+/// cap/join stroke style when provided.
+///
+/// # Safety
+/// `factory` and `dc` must be live Direct2D objects usable from the calling
+/// thread, and `dest` must describe a finite target rectangle.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_path_data_stroke_24(
+    factory: &ID2D1Factory1,
+    dc: &ID2D1RenderTarget,
+    data: &str,
+    dest: D2D_RECT_F,
+    color: Rgb,
+    alpha: f32,
+    stroke_style: Option<&ID2D1StrokeStyle>,
+    stroke_width_24: f32,
+) -> Result<()> {
+    unsafe {
+        let geometry = build_outline_geometry(factory, data)?;
+        let dw = (dest.right - dest.left).max(1.0);
+        let dh = (dest.bottom - dest.top).max(1.0);
+        let scale = dw.min(dh) / 24.0;
+        let tx = (dest.left + dest.right) * 0.5 - 12.0 * scale;
+        let ty = (dest.top + dest.bottom) * 0.5 - 12.0 * scale;
+
+        let mut prev = Matrix3x2::default();
+        dc.GetTransform(&mut prev);
+        let combined = Matrix3x2 {
+            M11: scale * prev.M11,
+            M12: scale * prev.M12,
+            M21: scale * prev.M21,
+            M22: scale * prev.M22,
+            M31: tx * prev.M11 + ty * prev.M21 + prev.M31,
+            M32: tx * prev.M12 + ty * prev.M22 + prev.M32,
+        };
+        dc.SetTransform(&combined);
+        let _restore =
+            super::d2d::TransformGuard::new(&prev, |matrix: &Matrix3x2| dc.SetTransform(matrix));
+        let brush = dc.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: f32::from(color.0) / 255.0,
+                g: f32::from(color.1) / 255.0,
+                b: f32::from(color.2) / 255.0,
+                a: alpha.clamp(0.0, 1.0),
+            },
+            None,
+        )?;
+        dc.DrawGeometry(&geometry, &brush, stroke_width_24.max(0.5), stroke_style);
+    }
+    Ok(())
+}
+
+/// Draws a filled `view_box x view_box` SVG path centered inside `dest`.
+///
+/// # Safety
+/// `factory` and `dc` must be live Direct2D objects usable from the calling
+/// thread, and `dest` must describe a finite target rectangle.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_path_data_fill_viewbox(
+    factory: &ID2D1Factory1,
+    dc: &ID2D1RenderTarget,
+    data: &str,
+    view_box: f32,
+    dest: D2D_RECT_F,
+    color: Rgb,
+    alpha: f32,
+) -> Result<()> {
+    unsafe {
+        let geometry = build_path_geometry(factory, data)?;
+        let vb = view_box.max(1.0);
+        let dw = (dest.right - dest.left).max(1.0);
+        let dh = (dest.bottom - dest.top).max(1.0);
+        let scale = dw.min(dh) / vb;
+        let half = vb * 0.5;
+        let tx = (dest.left + dest.right) * 0.5 - half * scale;
+        let ty = (dest.top + dest.bottom) * 0.5 - half * scale;
+
+        let mut prev = Matrix3x2::default();
+        dc.GetTransform(&mut prev);
+        let combined = Matrix3x2 {
+            M11: scale * prev.M11,
+            M12: scale * prev.M12,
+            M21: scale * prev.M21,
+            M22: scale * prev.M22,
+            M31: tx * prev.M11 + ty * prev.M21 + prev.M31,
+            M32: tx * prev.M12 + ty * prev.M22 + prev.M32,
+        };
+        dc.SetTransform(&combined);
+        let _restore =
+            super::d2d::TransformGuard::new(&prev, |matrix: &Matrix3x2| dc.SetTransform(matrix));
+        let brush = dc.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: f32::from(color.0) / 255.0,
+                g: f32::from(color.1) / 255.0,
+                b: f32::from(color.2) / 255.0,
+                a: alpha.clamp(0.0, 1.0),
+            },
+            None,
+        )?;
+        dc.FillGeometry(&geometry, &brush, None);
+    }
+    Ok(())
+}
+
+/// Draws a clockwise circular arc starting at `start_rad` (where `-PI/2` is
+/// 12 o'clock) spanning `sweep_rad` (`0..=TAU`). Full circles draw cleanly via
+/// `DrawEllipse` so Direct2D never collapses start==end.
+///
+/// # Safety
+/// `factory` and `dc` must be live Direct2D objects usable from the calling thread.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_circular_arc(
+    factory: &ID2D1Factory1,
+    dc: &ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    start_rad: f32,
+    sweep_rad: f32,
+    color: D2D1_COLOR_F,
+    stroke_width: f32,
+    stroke_style: Option<&ID2D1StrokeStyle>,
+) -> Result<()> {
+    use std::f32::consts::TAU;
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_ELLIPSE,
+        D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    };
+
+    if radius <= 0.1 || stroke_width <= 0.0 || sweep_rad <= 0.001 {
+        return Ok(());
+    }
+    unsafe {
+        let brush = dc.CreateSolidColorBrush(&color, None)?;
+        if sweep_rad >= TAU - 0.004 {
+            let ell = D2D1_ELLIPSE {
+                point: Vector2 { X: cx, Y: cy },
+                radiusX: radius,
+                radiusY: radius,
+            };
+            dc.DrawEllipse(&ell, &brush, stroke_width, stroke_style);
+            return Ok(());
+        }
+        let end_rad = start_rad + sweep_rad;
+        let sx = cx + start_rad.cos() * radius;
+        let sy = cy + start_rad.sin() * radius;
+        let ex = cx + end_rad.cos() * radius;
+        let ey = cy + end_rad.sin() * radius;
+        let path = factory.CreatePathGeometry()?;
+        let sink = path.Open()?;
+        sink.BeginFigure(Vector2 { X: sx, Y: sy }, D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.AddArc(&D2D1_ARC_SEGMENT {
+            point: Vector2 { X: ex, Y: ey },
+            size: D2D_SIZE_F {
+                width: radius,
+                height: radius,
+            },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: if sweep_rad > std::f32::consts::PI {
+                D2D1_ARC_SIZE_LARGE
+            } else {
+                D2D1_ARC_SIZE_SMALL
+            },
+        });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        sink.Close()?;
+        dc.DrawGeometry(&path, &brush, stroke_width, stroke_style);
     }
     Ok(())
 }

@@ -10,15 +10,44 @@ gated against it by `cargo xtask gate version`.
 
 - Start OpenTaskbar only from the Run key and remove the logon task. Starting before Explorer finished signing in could stop Windows from launching the other startup apps.
 
+### Administrator prompts
+
+- Keep the dock usable while an app it launched waits for administrator approval, open the waiting prompt with a click on its dock icon, and apply the auto-hide delay when the pointer only touched the reveal edge.
+
+### Show Desktop
+
+- `Win + D` can now minimize and restore only one monitor at a time: keep the native Windows Show Desktop (default), target the monitor under the cursor, or target the active window's monitor. Each monitor keeps its own restore session, already-minimized windows are never touched, and the native behavior stays the default.
+
+### Windows taskbar recovery
+
+- Sequence the live-tray spy and taskbar reconciliation behind Explorer's taskbar content, and never broadcast `TaskbarCreated` without a real relay target.
+- Wait for the taskbar content on the logon launch instead of only a responsive `Shell_TrayWnd`.
+- Record monotonic startup marks for the logon wait, tray spy start, replacement start and process start.
+- Verify native taskbar content before replacement and after restoration, including the Windows 11 XAML Start button.
+- Re-assert the recorded taskbar state after the final restore reveal and invalidate the taskbar and its children, so a verified restore cannot leave a stale, unrendered bar.
+- Retain recovery state through failed shell operations and recheck it after final process exit.
+- Recover a dock whose UI remains unresponsive, and preserve newer dock sessions during recovery.
+
+### Dock interaction
+
+- Hover over a running app while dragging to activate its window. For apps with multiple windows, hover over a thumbnail to activate the selected window.
+- Dragging a widget from a Dock onto the Dynamic Island now works while the island rests hidden: it reveals on approach, stays open until the drop, and the drag activates on either axis.
+
 ### Multi-monitor behavior
 
-- Hand off keyboard control from the custom Alt+Tab switcher before hiding it and check the foreground window before starting Genie.
+- Keep the custom Alt+Tab selection available when foreground focus is declined, forward the final Alt release through its input owner, and verify the selected target before starting Genie.
 - Preview incoming widgets in the destination Dock and save the selected position in its combined item order.
 - Keep running-window indicators and previews on their owning monitor when the Dock is mirrored.
 - Support moving windows between Docks and dragging widgets between Docks and Dynamic Islands, while preserving independent widget placements.
 - Preserve per-monitor fullscreen suppression while using the custom Alt+Tab switcher, and keep the switcher open when a window closes.
 - Improve AppBar monitor geometry and use a bounded, process-scoped placement fallback for newly launched windows when the Shell ignores the monitor hint.
 - Align the secondary Dock's bottom reservation with the painted pill and report per-monitor maximized frames and DPI separately from Dock scaling.
+
+### Performance
+
+- Fewer idle wakeups and less polled work by coalescing polls, parking workers and reusing handles across the dock, shell, widgets and platform layers: no idle CPU regression measured against master (p50 unchanged) and fewer worker threads.
+- Screen Time, widget flyouts and the Dynamic Island reuse cached layout, text and icon work instead of redoing it per frame.
+- The dock starts faster in warm runs (ready 0.44-0.66 s vs 0.62-0.89 s in the balanced measurement).
 
 ## 0.3.6-stable
 

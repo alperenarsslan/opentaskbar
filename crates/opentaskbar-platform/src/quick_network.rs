@@ -319,9 +319,11 @@ fn scan_wifi_wlanapi() -> Vec<WifiNetwork> {
     use std::collections::HashMap;
     use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
     use windows_sys::Win32::NetworkManagement::WiFi::{
-        WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
+        WLAN_AVAILABLE_NETWORK, WLAN_AVAILABLE_NETWORK_CONNECTED,
+        WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
         WLAN_AVAILABLE_NETWORK_INCLUDE_ALL_MANUAL_HIDDEN_PROFILES, WLAN_AVAILABLE_NETWORK_LIST,
-        WLAN_INTERFACE_INFO_LIST, WlanEnumInterfaces, WlanGetAvailableNetworkList, WlanOpenHandle,
+        WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WlanEnumInterfaces,
+        WlanGetAvailableNetworkList, WlanOpenHandle,
     };
 
     let mut negotiated_version: u32 = 0;
@@ -336,6 +338,18 @@ fn scan_wifi_wlanapi() -> Vec<WifiNetwork> {
         )
     };
     if status != ERROR_SUCCESS || raw_handle.is_null() {
+        // WlanOpenHandle documents a null handle on failure, but close a
+        // non-null handle anyway so a contract-violating callee cannot leak it.
+        if !raw_handle.is_null() {
+            // SAFETY: `raw_handle` was returned by `WlanOpenHandle` and is not
+            // owned anywhere else yet.
+            unsafe {
+                windows_sys::Win32::NetworkManagement::WiFi::WlanCloseHandle(
+                    raw_handle,
+                    std::ptr::null(),
+                );
+            }
+        }
         return Vec::new();
     }
     let handle = WlanHandle(raw_handle);
@@ -352,7 +366,11 @@ fn scan_wifi_wlanapi() -> Vec<WifiNetwork> {
     // `InterfaceInfo` is a flexible array of `dwNumberOfItems` elements.
     let iface_slice = unsafe {
         let count = (*ifaces.0).dwNumberOfItems as usize;
-        std::slice::from_raw_parts((*ifaces.0).InterfaceInfo.as_ptr(), count)
+        if count == 0 || count > isize::MAX as usize / size_of::<WLAN_INTERFACE_INFO>() {
+            return Vec::new();
+        }
+        let first = (&raw const (*ifaces.0).InterfaceInfo).cast::<WLAN_INTERFACE_INFO>();
+        std::slice::from_raw_parts(first, count)
     };
 
     let mut rows: Vec<WifiNetwork> = Vec::new();
@@ -379,7 +397,11 @@ fn scan_wifi_wlanapi() -> Vec<WifiNetwork> {
         // `Network` is a flexible array of `dwNumberOfItems` elements.
         let networks = unsafe {
             let count = (*list.0).dwNumberOfItems as usize;
-            std::slice::from_raw_parts((*list.0).Network.as_ptr(), count)
+            if count == 0 || count > isize::MAX as usize / size_of::<WLAN_AVAILABLE_NETWORK>() {
+                continue;
+            }
+            let first = (&raw const (*list.0).Network).cast::<WLAN_AVAILABLE_NETWORK>();
+            std::slice::from_raw_parts(first, count)
         };
 
         for network in networks {
@@ -698,27 +720,6 @@ pub fn disconnect_wifi() -> bool {
     disconnected
 }
 
-/// Device property key struct for `SetupDiGetDevicePropertyW`.
-#[repr(C)]
-struct DevPropKey {
-    fmtid: windows_sys::core::GUID,
-    pid: u32,
-}
-
-#[link(name = "setupapi")]
-unsafe extern "system" {
-    fn SetupDiGetDevicePropertyW(
-        device_info_set: isize,
-        device_info_data: *const windows_sys::Win32::Devices::DeviceAndDriverInstallation::SP_DEVINFO_DATA,
-        property_key: *const DevPropKey,
-        property_type: *mut u32,
-        property_buffer: *mut u8,
-        property_buffer_size: u32,
-        required_size: *mut u32,
-        flags: u32,
-    ) -> i32;
-}
-
 /// `DEVPROP_TYPE_BOOLEAN` discriminator value.
 const DEVPROP_TYPE_BOOLEAN: u32 = 17;
 
@@ -730,9 +731,10 @@ fn device_is_connected(
     set: isize,
     data: &windows_sys::Win32::Devices::DeviceAndDriverInstallation::SP_DEVINFO_DATA,
 ) -> bool {
+    use crate::wireless_battery::{DevPropKey, Guid, SetupDiGetDevicePropertyW, SpDevinfoData};
     // DEVPKEY_Device_IsConnected = { 83da6326-97a6-4088-9453-a1923f573b29 }, 15.
     let key = DevPropKey {
-        fmtid: windows_sys::core::GUID {
+        fmtid: Guid {
             data1: 0x83da_6326,
             data2: 0x97a6,
             data3: 0x4088,
@@ -740,15 +742,26 @@ fn device_is_connected(
         },
         pid: 15,
     };
+    let devinfo = SpDevinfoData {
+        cb_size: data.cbSize,
+        class_guid: Guid {
+            data1: data.ClassGuid.data1,
+            data2: data.ClassGuid.data2,
+            data3: data.ClassGuid.data3,
+            data4: data.ClassGuid.data4,
+        },
+        dev_inst: data.DevInst,
+        reserved: data.Reserved,
+    };
     let mut prop_type: u32 = 0;
     let mut buf = [0u8; 1];
     let mut required: u32 = 0;
-    // SAFETY: `set` and `data` are live handles from SetupAPI; `buf` is a
+    // SAFETY: `set` and `devinfo` mirror the live SetupAPI handles; `buf` is a
     // 1-byte out buffer large enough for a boolean property value.
     let ok = unsafe {
         SetupDiGetDevicePropertyW(
             set,
-            data,
+            &raw const devinfo,
             &raw const key,
             &raw mut prop_type,
             buf.as_mut_ptr(),

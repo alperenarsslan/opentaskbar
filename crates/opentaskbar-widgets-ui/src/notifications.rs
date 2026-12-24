@@ -46,7 +46,7 @@ impl NotificationBell {
 
     pub(crate) fn tooltip(&self) -> String {
         let unread = match self.unread() {
-            0 => loc::t("NotificationsTitle"),
+            0 => loc::t("NotificationsTitle").to_owned(),
             count => loc::t_fmt("NotificationsUnread", &[&count.to_string()]),
         };
         if self.do_not_disturb() {
@@ -132,7 +132,7 @@ impl NotificationPanel {
                     .map(|raw| FlyoutIcon {
                         width: raw.width,
                         height: raw.height,
-                        bgra: raw.pixels.to_vec(),
+                        bgra: raw.pixels.clone(),
                     });
                 found |= row.icon.is_some();
             }
@@ -224,7 +224,7 @@ fn spec(content: &Content, do_not_disturb: bool, clock_24_hour: bool, is_dark: b
     };
     let windows_center = || FlyoutBlock::FullWidthButton {
         id: WINDOWS_CENTER_ID,
-        label: loc::t("NotificationCenter"),
+        label: loc::t("NotificationCenter").into(),
         primary: false,
     };
 
@@ -232,8 +232,8 @@ fn spec(content: &Content, do_not_disturb: bool, clock_24_hour: bool, is_dark: b
         FlyoutBlock::PanelHeader {
             glyph: if do_not_disturb { 0xE7ED } else { 0xEA8F },
             glyph_color: opentaskbar_design::active_palette(is_dark).widget_blue,
-            title: loc::t("NotificationsTitle"),
-            subtitle: do_not_disturb.then(|| loc::t("NotificationsDoNotDisturbOn")),
+            title: loc::t("NotificationsTitle").into(),
+            subtitle: do_not_disturb.then(|| loc::t("NotificationsDoNotDisturbOn").to_owned()),
             action_id: None,
             action_glyph: None,
             action_active: false,
@@ -241,14 +241,14 @@ fn spec(content: &Content, do_not_disturb: bool, clock_24_hour: bool, is_dark: b
         FlyoutBlock::ButtonBar(buttons),
     ];
     match content {
-        Content::Loading => blocks.push(FlyoutBlock::Note(loc::t("QuickLoading"))),
+        Content::Loading => blocks.push(FlyoutBlock::Note(loc::t("QuickLoading").into())),
         Content::Unavailable => {
-            blocks.push(FlyoutBlock::Note(loc::t("NotificationsUnavailable")));
+            blocks.push(FlyoutBlock::Note(loc::t("NotificationsUnavailable").into()));
             blocks.push(windows_center());
         }
         Content::Ready { rows, .. } if rows.is_empty() => blocks.push(FlyoutBlock::EmptyState {
             glyph: 0xEA8F,
-            label: loc::t("NotificationsEmpty"),
+            label: loc::t("NotificationsEmpty").into(),
             detail: None,
         }),
         Content::Ready { rows, has_more } => {
@@ -279,7 +279,7 @@ fn spec(content: &Content, do_not_disturb: bool, clock_24_hour: bool, is_dark: b
     }
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: "".into(),
         subtitle: None,
         width_dips: PANEL_WIDTH_DIPS,
         blocks,
@@ -358,7 +358,7 @@ mod tests {
         });
         let tooltip = bell.tooltip();
         assert!(tooltip.contains('3'));
-        assert!(tooltip.contains(&loc::t("NotificationsDoNotDisturbOn")));
+        assert!(tooltip.contains(loc::t("NotificationsDoNotDisturbOn")));
     }
 
     #[test]

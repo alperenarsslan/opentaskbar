@@ -5,6 +5,7 @@ use crate::*;
 
 use crate::pages::themes::resolved_theme_token_rgba;
 use opentaskbar_design::tokens::ModalScrim;
+use opentaskbar_design::tokens::TypeRole;
 use plainui::components::{
     ButtonSize as PlainButtonSize, ButtonStyleOverride, ButtonVariant as PlainButtonVariant,
     IconButton,
@@ -154,7 +155,7 @@ impl SettingsView {
         self.open_dropdown = None;
         self.begin_theme_studio_session(None, create_new);
         if create_new {
-            self.custom_theme_name = loc::t("ThemePackNewDefault");
+            self.custom_theme_name = loc::t(loc::Key::ThemePackNewDefault).to_owned();
             let len = self.custom_theme_name.encode_utf16().count();
             self.custom_theme_name_selection = len..len;
         }
@@ -174,7 +175,7 @@ impl SettingsView {
         self.open_dropdown = None;
         self.begin_theme_studio_session(Some(source_id), false);
         self.settings.theme_pack = source_id.to_owned();
-        self.custom_theme_name = loc::t_fmt("ThemeNewEditableName", &[source_title]);
+        self.custom_theme_name = loc::t(loc::Key::ThemeNewEditableName.arg(source_title));
         let len = self.custom_theme_name.encode_utf16().count();
         self.custom_theme_name_selection = len..len;
         self.apply_theme_change(Some(window), cx);
@@ -224,7 +225,7 @@ impl SettingsView {
         } else if let Some(pack) = source_pack.as_ref() {
             pack.display_name().to_owned()
         } else {
-            loc::t("ThemePackNewDefault")
+            loc::t(loc::Key::ThemePackNewDefault).to_owned()
         };
 
         let mut widgets: WidgetPackManifest = source_pack
@@ -234,7 +235,7 @@ impl SettingsView {
         widgets.name = Some(format!(
             "{} {}",
             display_name,
-            loc::t("ThemeWidgetPackSuffix")
+            loc::t(loc::Key::ThemeWidgetPackSuffix)
         ));
 
         // Deliberate save scope: the studio previews one variant (the title
@@ -285,12 +286,13 @@ impl SettingsView {
                 self.custom_theme_name_selection = len..len;
                 self.end_theme_studio_session(false);
                 persist_theme_tokens(&mut self.settings, Map::new());
-                self.theme_status = loc::t("ThemeSavedMessage");
+                self.theme_status = loc::t(loc::Key::ThemeSavedMessage).to_owned();
                 self.theme_studio_open = false;
                 self.apply_theme_change(Some(window), cx);
             }
             Err(err) => {
-                self.theme_status = loc::t_fmt("ThemeSaveFailed", &[&localize_theme_error(&err)]);
+                self.theme_status =
+                    loc::t(loc::Key::ThemeSaveFailed.arg(&localize_theme_error(&err)));
                 cx.notify();
             }
         }
@@ -329,7 +331,7 @@ impl SettingsView {
                     .gap(px(8.0))
                     .px(px(12.0))
                     .py(px(7.0))
-                    .rounded(px(12.0))
+                    .rounded(px(crate::components::CARD_RADIUS))
                     .bg(rgba(surf_col.to_gpui()))
                     .border_1()
                     .border_color(rgba(border_col.to_gpui()))
@@ -353,10 +355,10 @@ impl SettingsView {
                             .bg(rgba(card_col.to_gpui()))
                             .border_1()
                             .border_color(rgba(border_col.to_gpui()))
-                            .text_size(px(fonts::scaled_size(11.5)))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::StatusText)))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgba(text_col.to_gpui()))
-                            .child(loc::t("SurfaceDock")),
+                            .child(loc::t(loc::Key::SurfaceDock)),
                     ),
             );
 
@@ -378,9 +380,9 @@ impl SettingsView {
                 })
                 .child(
                     div()
-                        .text_size(px(fonts::scaled_size(12.5)))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                         .text_color(rgba(t.text_secondary))
-                        .child(loc::t("ThemePackNewDefault")),
+                        .child(loc::t(loc::Key::ThemePackNewDefault)),
                 )
         } else {
             div()
@@ -394,7 +396,7 @@ impl SettingsView {
                     &self.custom_theme_name,
                     self.custom_theme_name_selection.clone(),
                     name_focused,
-                    fonts::scaled_size(12.5),
+                    fonts::scaled_role_size(TypeRole::Caption),
                     t.text_primary,
                     t.accent_soft,
                 ))
@@ -442,7 +444,7 @@ impl SettingsView {
                 cx.entity(),
             ),
             ActiveTextField::CustomThemeName,
-            loc::t("ThemeNameField"),
+            loc::t(loc::Key::ThemeNameField),
             self.custom_theme_name_focus.clone(),
             cx,
         );
@@ -534,11 +536,11 @@ impl SettingsView {
                 bar.child(button(
                     "btn-theme-reset-overrides",
                     t,
-                    loc::t("ThemeEditorReset"),
+                    loc::t(loc::Key::ThemeEditorReset),
                     ButtonVariant::Secondary,
                     cx.listener(|this, _, win, cx| {
                         persist_theme_tokens(&mut this.settings, Map::new());
-                        this.token_apply_status = loc::t("TokenApplyHint");
+                        this.token_apply_status = loc::t(loc::Key::TokenApplyHint).to_owned();
                         this.apply_theme_change(Some(win), cx);
                     }),
                 ))
@@ -548,7 +550,7 @@ impl SettingsView {
                 button(
                     "btn-theme-update-custom",
                     t,
-                    loc::t("ThemeUpdateCustom"),
+                    loc::t(loc::Key::ThemeUpdateCustom),
                     ButtonVariant::Primary,
                     cx.listener(|this, _, win, cx| this.save_studio_custom_theme(true, win, cx)),
                 )
@@ -557,7 +559,7 @@ impl SettingsView {
                 button(
                     "btn-theme-save-new",
                     t,
-                    loc::t("ThemeSaveAsNew"),
+                    loc::t(loc::Key::ThemeSaveAsNew),
                     ButtonVariant::Primary,
                     cx.listener(|this, _, win, cx| this.save_studio_custom_theme(false, win, cx)),
                 )
@@ -590,7 +592,7 @@ impl SettingsView {
                 .w(px(560.0))
                 .max_w(px(580.0))
                 .max_h(px(620.0))
-                .rounded(px(14.0))
+                .rounded(px(crate::components::DIALOG_RADIUS))
                 .bg(rgba(t.surface))
                 .border_1()
                 .border_color(rgba(t.border))
@@ -609,12 +611,12 @@ impl SettingsView {
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(fonts::scaled_size(15.0)))
+                                .text_size(px(fonts::scaled_role_size(TypeRole::Subheading)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgba(t.text_primary))
                                 .child(format!(
                                     "{} \u{00B7} {}",
-                                    loc::t("ThemeStudioTitle"),
+                                    loc::t(loc::Key::ThemeStudioTitle),
                                     loc::t(if is_dark { "Dark" } else { "Light" })
                                 )),
                         )
@@ -632,7 +634,7 @@ impl SettingsView {
                                 ..ButtonStyleOverride::default()
                             })
                             .style(Style::new().rounded(6.0))
-                            .accessible_label(loc::t("Close"))
+                            .accessible_label(loc::t(loc::Key::Close))
                             .on_click(cx.listener(
                                 |this, _, win, cx| {
                                     this.close_theme_studio(win, cx);

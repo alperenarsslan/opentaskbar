@@ -2,6 +2,44 @@
 use crate::components::{WIDGET_ICON_GLYPH, WIDGET_ICON_SLOT};
 use crate::*;
 
+/// Ring colour of a style card's radio dot plus, while selected, its fill and check glyph.
+pub(crate) fn style_check_colors(selected: bool, t: &UiTheme) -> (u32, Option<(u32, u32)>) {
+    if selected {
+        (t.accent, Some((t.accent, t.accent_fg)))
+    } else {
+        (t.border, None)
+    }
+}
+
+/// Fill of an unselected style card under the pointer. High contrast turns the hover role
+/// into the text colour, which would hide the card's own title and description.
+pub(crate) fn style_card_hover(t: &UiTheme) -> u32 {
+    if t.surface_hover == t.text_primary {
+        t.surface_muted
+    } else {
+        t.surface_hover
+    }
+}
+
+/// Radio dot at the end of a selectable style card.
+pub(crate) fn style_check_dot(selected: bool, t: &UiTheme) -> gpui::Div {
+    let (ring, check) = style_check_colors(selected, t);
+    div()
+        .w(px(17.0))
+        .h(px(17.0))
+        .rounded_full()
+        .border_1()
+        .border_color(rgba(ring))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .when_some(check, |dot, (fill, glyph)| {
+            dot.bg(rgba(fill))
+                .child(icon_glyph("\u{E73E}", 10.0, glyph))
+        })
+}
+
 /// Brand vector widget ids, in the order the lazy logo cache is indexed by.
 const BRAND_LOGO_IDS: [&str; 25] = [
     "aiusage_claude",
@@ -572,15 +610,15 @@ mod widget_card_icon_tests {
     fn every_builtin_catalog_widget_resolves_a_specific_icon() {
         let settings = DockSettings::default();
         for w in widgets::registry::BUILTINS.iter().filter(|w| w.catalog) {
-            let icon = default_widget_card_icon(w.id);
-            if let Some(brand) = opentaskbar_design::brand_paths::brand_path_data(w.id) {
+            let icon = default_widget_card_icon(w.id.as_ref());
+            if let Some(brand) = opentaskbar_design::brand_paths::brand_path_data(w.id.as_ref()) {
                 assert!(
                     matches!(&icon, WidgetIcon::PathData(data) if data == brand),
                     "AI widget `{}` must use its brand path",
                     w.id
                 );
                 assert!(
-                    brand_logo(w.id).is_some(),
+                    brand_logo(w.id.as_ref()).is_some(),
                     "AI widget `{}` must parse its brand logo",
                     w.id
                 );
@@ -609,7 +647,8 @@ mod widget_card_icon_tests {
                 );
             }
 
-            let resolved = widgets::widget_icons::resolve_widget_icon(w.id, &settings, icon);
+            let resolved =
+                widgets::widget_icons::resolve_widget_icon(w.id.as_ref(), &settings, icon);
             assert!(matches!(
                 resolved,
                 WidgetIcon::PathData(_)

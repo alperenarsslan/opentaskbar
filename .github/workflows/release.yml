@@ -304,7 +304,7 @@ jobs:
           fi
 
       - name: Create GitHub Release and Upload Assets
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           tag_name: ${{ needs.authorize.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
@@ -402,6 +402,7 @@ jobs:
     name: Submit stable WinGet manifests
     needs: [authorize, winget-handoff]
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
     steps:
@@ -444,6 +445,7 @@ jobs:
     needs: [authorize, publish]
     if: needs.authorize.outputs.is_prerelease == 'false'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
     steps:
@@ -474,4 +476,3 @@ jobs:
       wait_for_analysis: true
       update_release_notes: true
       fail_on_error: false
-    secrets: inherit

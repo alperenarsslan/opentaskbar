@@ -679,12 +679,8 @@ pub fn is_stack_visible_file(name: &str) -> bool {
 // Auto-hide / hover / keyboard policy helpers.
 // ---------------------------------------------------------------------------
 
-/// `CubicEase.EaseOut` / `EaseInOut` as plain functions.
-/// `t` is clamped to `0..=1`; NaN counts as the start of the animation.
-pub fn cubic_ease_out(t: f32) -> f32 {
-    let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
-    1.0 - (1.0 - t).powi(3)
-}
+/// Shared `CubicEase.EaseOut` curve re-exported from `opentaskbar_design::tokens`.
+pub use opentaskbar_design::tokens::cubic_ease_out;
 
 #[cfg(test)]
 pub fn cubic_ease_in_out(t: f32) -> f32 {
@@ -782,6 +778,37 @@ pub const fn keyboard_escape_should_route(
     ctrl_down: bool,
 ) -> bool {
     vk_down && !injected && vk == escape_vk && !win_down && !ctrl_down
+}
+
+/// What pointer reconciliation after a modal interaction must do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerReconcile {
+    /// Nothing tracked: no hover and no armed leave notification.
+    None,
+    /// The pointer is elsewhere: run the leave path (clears hover and tracking).
+    Leave,
+    /// The pointer is still over the dock but `TME_LEAVE` is one-shot and may
+    /// have been consumed while a modal loop owned the window procedure:
+    /// re-arm it so the next real leave is delivered.
+    RearmTracking,
+}
+
+/// `WM_MOUSELEAVE` can be swallowed by a modal flyout or context menu holding
+/// the dock state. Without recovery, `tracking_mouse` stays set forever and
+/// auto-hide treats the dock as permanently busy. This decides the recovery.
+#[must_use]
+pub const fn reconcile_pointer_action(
+    has_hover: bool,
+    tracking: bool,
+    pointer_elsewhere: bool,
+) -> PointerReconcile {
+    if pointer_elsewhere && (has_hover || tracking) {
+        PointerReconcile::Leave
+    } else if tracking {
+        PointerReconcile::RearmTracking
+    } else {
+        PointerReconcile::None
+    }
 }
 
 pub use opentaskbar_ui::layout::themed_full_width_active;

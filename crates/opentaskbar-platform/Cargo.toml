@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[lib]
+doctest = false
+
 [lints]
 workspace = true
 
@@ -16,15 +19,15 @@ store = []
 [dependencies]
 base64.workspace = true
 sha2.workspace = true
+zip.workspace = true
 opentaskbar-core = { path = "../opentaskbar-core" }
 
 [target.'cfg(windows)'.dependencies]
 image = { workspace = true, features = ["bmp", "ico", "jpeg", "png"] }
 opentaskbar-shell = { path = "../opentaskbar-shell" }
-roxmltree = "0.21"
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 windows = { workspace = true, features = [
   "ApplicationModel",
   "Data_Xml_Dom",
@@ -32,26 +35,29 @@ windows = { workspace = true, features = [
   "Devices_Bluetooth_GenericAttributeProfile",
   "Devices_Enumeration",
   "Devices_Geolocation",
+  "Devices_Power",
   "Devices_WiFi",
   "Foundation",
   "Foundation_Numerics",
+  "Gaming_Input",
   "Management",
   "Management_Deployment",
   "Networking_Connectivity",
   "Security_Credentials",
   "Storage_Streams",
+  "System_Power",
   "UI_Notifications",
   "UI_Notifications_Management",
   "Devices_Display_Core",
   "Win32_Devices_Display",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_Graphics_Dxgi",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
   "Win32_Media_KernelStreaming",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
-  "Win32_System_Ole",
   "Win32_System_TaskScheduler",
   "Win32_System_WinRT",
   "Win32_System_Wmi",

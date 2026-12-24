@@ -4,12 +4,13 @@
 
 use std::path::PathBuf;
 
-use gpui::{Entity, KeyBinding, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Focusable, KeyBinding, TestAppContext, VisualTestContext, px, size};
 use opentaskbar_core::settings::{self, AppGroupEditorArgs, DockAppGroup, DockSettings};
 use opentaskbar_platform::installed_apps::{AppIdentityKeys, InstalledApp};
 
 use super::super::catalog::{self, EditTarget};
-use super::super::layout::{self, Palette};
+use super::super::layout;
+use super::super::layout::Palette;
 use super::{DismissEditor, EditorConfig, EditorView, FocusNextControl, FocusPreviousControl};
 
 fn app(name: &str, exe: &str) -> InstalledApp {
@@ -74,6 +75,8 @@ fn config(path: PathBuf, target: Option<EditTarget>, reduced_motion: bool) -> Ed
         settings_path: path,
         palette: Palette::for_dark(true),
         family: "Segoe UI".into(),
+        tile_height: layout::tile_height(1.0),
+        text_scale: 1.0,
         reduced_motion,
         dock_reserve_px: 90.0,
         target,
@@ -141,6 +144,8 @@ fn selected_names(cx: &mut VisualTestContext, view: &Entity<EditorView>) -> Vec<
     })
 }
 
+// Debug selectors (`debug_bounds`) are compiled out of release test builds.
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn renders_the_prototype_layout_and_adapts_to_short_areas(cx: &mut TestAppContext) {
     let settings = settings_with_media();
@@ -174,6 +179,242 @@ fn renders_the_prototype_layout_and_adapts_to_short_areas(cx: &mut TestAppContex
     assert!(f32::from(dialog.size.height) <= 520.0 - layout::DIALOG_EDGE_GAP + 0.5);
     let grid = cx.debug_bounds("app-group-grid").unwrap();
     assert!(f32::from(grid.size.height) < layout::GRID_MAX_HEIGHT);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[gpui::test]
+fn narrow_grid_keyboard_navigation_follows_the_rendered_columns(cx: &mut TestAppContext) {
+    let settings = settings_with_media();
+    let path = temp_settings("narrow-grid", &settings);
+    let (view, cx) = open(cx, config(path.clone(), None, true), &settings, true);
+    cx.simulate_resize(size(px(350.0), px(700.0)));
+    cx.run_until_parked();
+    assert_eq!(read(cx, &view, |view| view.columns), 2);
+    cx.simulate_keystrokes("tab tab tab");
+    assert_eq!(focused_visible(cx, &view).as_deref(), Some("Browser"));
+    cx.simulate_keystrokes("down");
+    assert_eq!(focused_visible(cx, &view).as_deref(), Some("Player"));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+// Debug selectors expose the rendered tile bounds in headless window tests.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn keyboard_navigation_scrolls_catalog_rows_past_group_members(cx: &mut TestAppContext) {
+    let settings = DockSettings::default();
+    let path = temp_settings("grid-scroll", &settings);
+    let (view, cx) = open(cx, config(path.clone(), None, true), &settings, false);
+    let many_apps: Vec<_> = (0..32)
+        .map(|index| {
+            app(
+                &format!("App {index:02}"),
+                &format!(r"C:\Apps\app{index:02}.exe"),
+            )
+        })
+        .collect();
+    let catalog = catalog::build_catalog(&many_apps, &settings, None, &[], by_exe, no_pin);
+    cx.update(|_, app| {
+        view.update(app, |view, cx| view.install_catalog(catalog, cx));
+    });
+    cx.simulate_resize(size(px(350.0), px(700.0)));
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        view.update(app, |view, cx| {
+            let model = view.model.as_mut().unwrap();
+            for index in 0..5 {
+                assert_eq!(model.toggle_visible(index), Some(true));
+            }
+            cx.notify();
+        });
+    });
+    cx.simulate_keystrokes("tab tab tab");
+    cx.run_until_parked();
+    let viewport = read(cx, &view, |view| view.grid_scroll.bounds());
+    let first = cx.debug_bounds("app-group-catalog-tile-0").unwrap();
+    assert!(first.top() >= viewport.top() && first.bottom() <= viewport.bottom());
+
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    assert_eq!(focused_visible(cx, &view).as_deref(), Some("App 31"));
+    let last = cx.debug_bounds("app-group-catalog-tile-31").unwrap();
+    assert!(
+        last.top() >= viewport.top() && last.bottom() <= viewport.bottom(),
+        "focused last tile {last:?} must be inside grid viewport {viewport:?}"
+    );
+
+    // Selecting two more apps creates another member row above the catalog.
+    cx.simulate_keystrokes("space left space");
+    cx.run_until_parked();
+    let selected = cx.debug_bounds("app-group-catalog-tile-30").unwrap();
+    assert!(selected.top() >= viewport.top() && selected.bottom() <= viewport.bottom());
+
+    cx.simulate_keystrokes("home");
+    cx.run_until_parked();
+    assert_eq!(focused_visible(cx, &view).as_deref(), Some("App 00"));
+    let first = cx.debug_bounds("app-group-catalog-tile-0").unwrap();
+    assert!(
+        first.top() >= viewport.top() && first.bottom() <= viewport.bottom(),
+        "focused first tile {first:?} must be inside grid viewport {viewport:?}"
+    );
+
+    cx.simulate_keystrokes("pagedown pagedown pagedown");
+    cx.run_until_parked();
+    let index = read(cx, &view, |view| {
+        view.model.as_ref().unwrap().focus_index().unwrap()
+    });
+    assert_eq!(index, 12);
+    cx.simulate_resize(size(px(650.0), px(700.0)));
+    cx.run_until_parked();
+    let viewport = read(cx, &view, |view| view.grid_scroll.bounds());
+    let resized = cx.debug_bounds("app-group-catalog-tile-12").unwrap();
+    assert!(
+        resized.top() >= viewport.top() && resized.bottom() <= viewport.bottom(),
+        "focused tile after resizing {resized:?} must be inside grid viewport {viewport:?}"
+    );
+    cx.simulate_resize(size(px(650.0), px(450.0)));
+    cx.run_until_parked();
+    let viewport = read(cx, &view, |view| view.grid_scroll.bounds());
+    let resized = cx.debug_bounds("app-group-catalog-tile-12").unwrap();
+    assert!(
+        resized.top() >= viewport.top() && resized.bottom() <= viewport.bottom(),
+        "focused tile in a shorter grid {resized:?} must be inside {viewport:?}"
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[gpui::test]
+fn catalog_tiles_expose_selection_and_reject_disabled_actions(cx: &mut TestAppContext) {
+    use plainui::accessibility::{SemanticRole, accessibility_tree};
+    use plainui::semantic_actions::{ActionError, SemanticAction, dispatch_to_path};
+
+    let settings = settings_with_media();
+    let path = temp_settings("tile-accessibility", &settings);
+    let (view, cx) = open(cx, config(path.clone(), None, true), &settings, true);
+    cx.simulate_keystrokes("tab tab tab right");
+    cx.run_until_parked();
+    let nodes = cx.update(|window, _| accessibility_tree(window.window_handle().window_id()));
+    let tile = |name: &str| {
+        nodes
+            .iter()
+            .find(|node| {
+                node.info.role == SemanticRole::Checkbox && node.info.name.as_deref() == Some(name)
+            })
+            .unwrap_or_else(|| panic!("missing checkbox for {name}"))
+    };
+    let browser = tile("Browser");
+    assert!(
+        tile("Editor").focused,
+        "the keyboard-focused tile is announced"
+    );
+    assert!(!browser.focused);
+    assert_eq!(browser.info.checked, Some(false));
+    assert!(!browser.info.disabled);
+    let player = tile("Player");
+    assert!(player.info.disabled);
+    let result = cx
+        .update(|window, app| dispatch_to_path(window, app, &player.path, SemanticAction::Toggle));
+    assert_eq!(result, Err(ActionError::Disabled));
+    assert_eq!(selected_names(cx, &view), Vec::<String>::new());
+
+    cx.update(|window, app| dispatch_to_path(window, app, &browser.path, SemanticAction::Toggle))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(selected_names(cx, &view), vec!["Browser"]);
+    let nodes = cx.update(|window, _| accessibility_tree(window.window_handle().window_id()));
+    assert!(
+        nodes.iter().any(|node| {
+            node.info.role == SemanticRole::Checkbox
+                && node.info.name.as_deref() == Some("Browser")
+                && node.info.checked == Some(true)
+                && node.path == browser.path
+        }),
+        "original {:?}, current {:?}",
+        browser.path,
+        nodes
+            .iter()
+            .filter(|node| node.info.name.as_deref() == Some("Browser"))
+            .map(|node| &node.path)
+            .collect::<Vec<_>>()
+    );
+    cx.update(|window, app| dispatch_to_path(window, app, &browser.path, SemanticAction::Toggle))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(selected_names(cx, &view), Vec::<String>::new());
+
+    cx.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.model.as_mut().unwrap().set_query("Terminal");
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let stale = cx
+        .update(|window, app| dispatch_to_path(window, app, &browser.path, SemanticAction::Toggle));
+    assert_eq!(stale, Err(ActionError::NotRegistered));
+    assert_eq!(selected_names(cx, &view), Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[gpui::test]
+fn short_dialog_scrolls_focused_sections_into_view(cx: &mut TestAppContext) {
+    let settings = settings_with_media();
+    let path = temp_settings("short-dialog", &settings);
+    let (view, cx) = open(cx, config(path.clone(), None, true), &settings, true);
+    cx.simulate_resize(size(px(400.0), px(340.0)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab tab tab tab");
+    cx.run_until_parked();
+    let (cancel_focused, footer_offset) = cx.update(|window, app| {
+        let view = view.read(app);
+        (
+            view.handles.cancel.is_focused(window),
+            f32::from(view.dialog_scroll.offset().y),
+        )
+    });
+    assert!(cancel_focused);
+    assert!(footer_offset < 0.0, "footer must scroll into view");
+
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+    cx.run_until_parked();
+    let (name_focused, name_offset) = cx.update(|window, app| {
+        let view = view.read(app);
+        (
+            view.name_input.focus_handle(app).is_focused(window),
+            f32::from(view.dialog_scroll.offset().y),
+        )
+    });
+    assert!(name_focused);
+    assert!(
+        name_offset > footer_offset,
+        "name must scroll back into view"
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[gpui::test]
+fn sort_button_supports_keyboard_and_empty_form_skips_submit(cx: &mut TestAppContext) {
+    let settings = settings_with_media();
+    let path = temp_settings("sort-keyboard", &settings);
+    let (view, cx) = open(cx, config(path.clone(), None, true), &settings, true);
+
+    cx.simulate_keystrokes("tab tab space");
+    assert!(read(cx, &view, |view| view
+        .model
+        .as_ref()
+        .unwrap()
+        .sort_descending()));
+    cx.simulate_keystrokes("enter");
+    assert!(!read(cx, &view, |view| view
+        .model
+        .as_ref()
+        .unwrap()
+        .sort_descending()));
+
+    cx.simulate_keystrokes("tab tab");
+    let primary_focused =
+        cx.update(|window, app| view.read(app).handles.primary.is_focused(window));
+    assert!(!primary_focused);
+    assert!(!read(cx, &view, |view| view.closed));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -355,6 +596,8 @@ fn edit_mode_removes_a_member_and_saves(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+// Debug selectors (`debug_bounds`) are compiled out of release test builds.
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn group_members_stay_visible_above_the_installed_app_catalog(cx: &mut TestAppContext) {
     let settings = settings_with_media();

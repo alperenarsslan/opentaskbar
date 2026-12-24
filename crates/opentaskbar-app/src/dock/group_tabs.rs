@@ -549,7 +549,7 @@ impl DockState {
         if changed {
             if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                 opentaskbar_core::log::error(format!("Could not save app group change: {error}"));
-                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveAppGroup"));
+                tray::show_action_error(self.hwnd, loc::t("ErrorSaveAppGroup"));
             }
             self.reload_settings_live();
         }
@@ -606,7 +606,7 @@ impl DockState {
         self.update_visuals();
         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
             opentaskbar_core::log::error(format!("Could not save collapsed app group: {error}"));
-            tray::show_action_error(self.hwnd, &loc::t("ErrorSaveAppGroup"));
+            tray::show_action_error(self.hwnd, loc::t("ErrorSaveAppGroup"));
         } else if self.reload_msg != 0 {
             // SAFETY: posts a registered message without pointers; this dock
             // ignores its own broadcast.

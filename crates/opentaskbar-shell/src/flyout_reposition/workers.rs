@@ -24,9 +24,10 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 use super::discovery::{
-    anchor_display, apply_position, find_control_center_window, find_search_window_for_anchor,
-    find_start_window, is_core_window, is_valid_host_hwnd, is_valid_hwnd, is_window_live,
-    rect_area, window_belongs_to, window_pid, window_rect, window_region, work_area,
+    anchor_display, apply_position, apply_position_async, find_control_center_window,
+    find_search_window_for_anchor, find_start_window, is_core_window, is_valid_host_hwnd,
+    is_valid_hwnd, is_window_live, rect_area, window_belongs_to, window_pid, window_rect,
+    window_region, work_area,
 };
 use super::geometry::{
     anchor_fits_edge, compute_flyout_target, compute_search_target, edge_implied_by_anchor,
@@ -46,6 +47,31 @@ use super::state::{
 use crate::flyout_writer;
 
 // ---- Public entry points -------------------------------------------------------
+
+/// Dock edge from the last settings snapshot applied through
+/// [`set_configured_edge`]. The Start/Search fast paths run on the UI thread and
+/// must not read `settings.json`; the app refreshes this on every settings
+/// reload, and only a standalone shell consumer falls back to one read.
+static CONFIGURED_EDGE: Mutex<Option<DockEdge>> = Mutex::new(None);
+
+pub fn set_configured_edge(edge: DockEdge) {
+    if let Ok(mut slot) = CONFIGURED_EDGE.lock() {
+        *slot = Some(edge);
+    }
+}
+
+pub(crate) fn configured_edge() -> DockEdge {
+    if let Ok(slot) = CONFIGURED_EDGE.lock()
+        && let Some(edge) = *slot
+    {
+        return edge;
+    }
+    let edge = load_from(&settings_path()).edge;
+    if let Ok(mut slot) = CONFIGURED_EDGE.lock() {
+        *slot = Some(edge);
+    }
+    edge
+}
 
 struct RepositionRequest {
     anchor: Anchor,
@@ -150,7 +176,7 @@ fn run_reposition_queue(kind: FlyoutKind) {
             token,
             writer_token,
         } = request;
-        let configured_edge = load_from(&settings_path()).edge;
+        let configured = configured_edge();
         let Some((work, dpi)) = anchor_display(anchor) else {
             if kind == FlyoutKind::Start {
                 let _pending = PendingGuard(token);
@@ -158,7 +184,7 @@ fn run_reposition_queue(kind: FlyoutKind) {
             log::result(kind.label(), "display-unavailable", false, false, &[]);
             continue;
         };
-        let edge = consistent_edge(configured_edge, anchor, work, dpi);
+        let edge = consistent_edge(configured, anchor, work, dpi);
         log::info(format!(
             "{}Anchor repositioning [{},{}-{},{}], edge {edge:?}, hint {hwnd_hint:#x}.",
             kind.label(),
@@ -845,17 +871,17 @@ pub fn apply_cached_start_canvas(anchor: Anchor) -> bool {
     let Some((work, dpi)) = anchor_display(anchor) else {
         return false;
     };
-    let configured_edge = load_from(&settings_path()).edge;
-    let edge = consistent_edge(configured_edge, anchor, work, dpi);
+    let configured = configured_edge();
+    let edge = consistent_edge(configured, anchor, work, dpi);
     let Some((entry, target)) = cached_canvas_target(anchor, edge, work, true) else {
         return false;
     };
     let hwnd = entry.hwnd;
-    if !apply_position(hwnd, target.0, target.1) {
+    if !apply_position_async(hwnd, target.0, target.1) {
         return false;
     }
     remember_moved_canvas(hwnd, entry.pid, entry.original);
-    log::info(format!(
+    log::debug(format!(
         "StartAnchor pre-positioned hwnd={hwnd:#x} x={} y={}.",
         target.0, target.1
     ));
@@ -1458,8 +1484,8 @@ pub fn apply_cached_search_window(anchor: Anchor) -> bool {
     if dpi != entry.dpi {
         return false;
     }
-    let configured_edge = load_from(&settings_path()).edge;
-    let edge = consistent_edge(configured_edge, anchor, work, dpi);
+    let configured = configured_edge();
+    let edge = consistent_edge(configured, anchor, work, dpi);
     let target = compute_search_target(anchor, width, height, work, edge, dpi);
     if !apply_position(entry.hwnd, target.0, target.1) {
         return false;

@@ -40,6 +40,9 @@ const SELF_BROADCAST_WPARAM: usize = 1;
 const RESTORE_BROADCAST_WPARAM: usize = 2;
 
 static REGISTERED_APPBAR: AtomicUsize = AtomicUsize::new(0);
+// A second removal must wait for the first result before treating an empty
+// registration as proof that the shell reservation was removed.
+static APPBAR_REMOVAL: Mutex<()> = Mutex::new(());
 static BROADCAST_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 /// Prevents duplicate restore/cleanup passes when both a UI exit handler and
 /// `main()` invoke `end_replacement()`. Reset by `begin_replacement()`.
@@ -155,6 +158,25 @@ fn native_taskbar_is_visible() -> bool {
         .all(|lease| !lease.is_valid() || unsafe { IsWindowVisible(lease.hwnd as HWND) } != 0)
 }
 
+/// Startup may be acknowledged only while recovery is armed and every
+/// observed native tray is hidden. A missing primary tray is unverified.
+pub fn replacement_is_verified() -> bool {
+    if !session::replacement_active() || journal::read_state_valid().is_none() {
+        return false;
+    }
+    let Some(primary) = native_tray::try_acquire() else {
+        return false;
+    };
+    if !primary.is_valid_primary() {
+        return false;
+    }
+    // SAFETY: The primary and secondary HWNDs are checked against their leases.
+    (unsafe { IsWindowVisible(primary.hwnd as HWND) == 0 })
+        && native_tray::find_secondary_leases()
+            .iter()
+            .all(|tray| tray.is_valid() && unsafe { IsWindowVisible(tray.hwnd as HWND) == 0 })
+}
+
 /// Journal + live shell state, applying stale-journal detection. This replaces
 /// the old `unwrap_or(2)` guess: default state is 0 (visible taskbar).
 pub fn active_state() -> u32 {
@@ -174,14 +196,23 @@ fn session_baseline() -> Option<u32> {
     (state != NO_BASELINE).then_some(state & journal::SUPPORTED_STATE_MASK)
 }
 
-/// The state a restore publishes: the baseline this session recorded when it has
-/// one, otherwise the journal with the stale-journal rule. The live state alone
-/// is never trusted mid-session, because it is the dock's own auto-hide.
+/// Resolve a restore without treating an unavailable shell query as state zero.
+/// A live session's baseline takes precedence over the dock's current state.
 #[must_use]
-pub const fn restore_target(session_baseline: Option<u32>, journal_state: u32) -> u32 {
-    match session_baseline {
-        Some(state) => state & journal::SUPPORTED_STATE_MASK,
-        None => journal_state,
+pub const fn restore_target(
+    session_baseline: Option<u32>,
+    journal_state: Option<u32>,
+    current_state: Option<u32>,
+    visible: bool,
+) -> Option<u32> {
+    if let Some(state) = session_baseline {
+        return Some(state & journal::SUPPORTED_STATE_MASK);
+    }
+    match (journal_state, current_state) {
+        (Some(saved), Some(current)) => Some(journal::resolve_state(saved, visible, current)),
+        (Some(saved), None) => Some(saved & journal::SUPPORTED_STATE_MASK),
+        (None, Some(current)) => Some(current & journal::SUPPORTED_STATE_MASK),
+        (None, None) => None,
     }
 }
 
@@ -295,14 +326,15 @@ fn commit_bottom_appbar(dock_hwnd: usize, desired_total_px: i32) -> bool {
     }
     let strip_px = desired_total_px.max(0);
     if strip_px == 0 {
-        unregister_appbar();
-        return true;
+        return unregister_appbar();
     }
 
     // No ABN_* WndProc is registered by the Rust dock (reconcile is driven by
     // WinEvent hooks), so advertise no callback message instead of a dead one.
     if REGISTERED_APPBAR.load(Ordering::SeqCst) != dock_hwnd {
-        unregister_appbar();
+        if !unregister_appbar() {
+            return false;
+        }
         let mut abd = appbar::create_data(dock_hwnd);
         if appbar::send(appbar::ABM_NEW, &mut abd, "Register") != 0 {
             REGISTERED_APPBAR.store(dock_hwnd, Ordering::SeqCst);
@@ -375,21 +407,36 @@ fn run_after_recovery_journal<E>(
     Ok(())
 }
 
-fn unregister_appbar() {
-    let hwnd = REGISTERED_APPBAR.swap(0, Ordering::SeqCst);
+fn remove_registration(registered: &AtomicUsize, remove: impl FnOnce(usize) -> bool) -> bool {
+    let hwnd = registered.swap(0, Ordering::SeqCst);
     if hwnd == 0 {
-        return;
+        return true;
     }
-    let mut abd = appbar::create_data(hwnd);
-    appbar::send(appbar::ABM_REMOVE, &mut abd, "Unregister");
+    if remove(hwnd) {
+        return true;
+    }
+    // A failed liveness probe skips the shell call. Retain the owner so a
+    // later restore can retry instead of forgetting a live reservation.
+    let _ = registered.compare_exchange(0, hwnd, Ordering::SeqCst, Ordering::SeqCst);
+    false
+}
+
+fn unregister_appbar() -> bool {
+    let _removal = APPBAR_REMOVAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    remove_registration(&REGISTERED_APPBAR, |hwnd| {
+        let mut abd = appbar::create_data(hwnd);
+        appbar::send(appbar::ABM_REMOVE, &mut abd, "Unregister") != 0
+    })
 }
 
 pub fn ensure_hidden() -> bool {
     // Once shutdown has torn the session down, no caller (dock poll timer,
     // hide-retry worker, reconcile) may hide Explorer's taskbar again.
-    if !session::replacement_active() {
+    let Some(_operation) = session::begin_shell_operation(session::replacement_generation()) else {
         return false;
-    }
+    };
     let mut hid = false;
     let tray = find_primary_tray();
     if !tray.is_null() {
@@ -406,18 +453,36 @@ pub fn ensure_hidden() -> bool {
     hid
 }
 
-pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i32) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplacementStart {
+    Started,
+    ShellPending,
+    Unavailable,
+}
+
+pub fn begin_replacement(
+    dock_hwnd: usize,
+    auto_hide: bool,
+    desired_total_px: i32,
+) -> ReplacementStart {
+    if session::shutdown_started() || !session::shell_restore_idle() {
+        return ReplacementStart::Unavailable;
+    }
     if desired_total_px < 0 {
         if session::replacement_active() {
             teardown_replacement();
         }
-        return;
+        return ReplacementStart::Unavailable;
     }
     END_REPLACEMENT_DONE.store(false, Ordering::SeqCst);
     let prev = if session::replacement_active() {
         replacement_baseline()
     } else {
-        active_state()
+        let Some(current) = appbar::try_get_state("BeginReplacement/GetState") else {
+            log::warn("Cannot determine the native taskbar state; replacement was not started.");
+            return ReplacementStart::ShellPending;
+        };
+        journal::effective_state(current, native_taskbar_is_visible())
     };
     let journal_state = journal::read_state_valid();
     // A parseable journal from a previous (crashed) session can still be
@@ -425,15 +490,52 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
     // rewrite whenever the file does not hold exactly that resolved state —
     // otherwise this session's crash would restore the superseded bits.
     let journal_valid = journal_state == Some(prev & journal::SUPPORTED_STATE_MASK);
+    if !session::replacement_active() {
+        let Some(lease) = native_tray::try_acquire() else {
+            return ReplacementStart::ShellPending;
+        };
+        // A hidden tray cannot supply a trustworthy baseline. Preserve the
+        // prior journal and let recovery finish before a new takeover.
+        if !native_tray::tray_is_presented(&lease) {
+            log::warn("Cannot record native taskbar content while the tray is not presented.");
+            return ReplacementStart::ShellPending;
+        }
+        let Some(content) = native_tray::primary_content(&lease, 0) else {
+            return ReplacementStart::ShellPending;
+        };
+        // Explorer may create the taskbar content after the tray itself.
+        // Keep the native taskbar available until there is a usable baseline.
+        if !native_tray::content_is_ready_for_replacement(content) {
+            log::debug("Native taskbar content is not ready; replacement was deferred.");
+            return ReplacementStart::ShellPending;
+        }
+        if let Err(error) = journal::write_content(content) {
+            log::warn(format!("Could not record native taskbar content: {error}"));
+            return ReplacementStart::Unavailable;
+        }
+    }
+    let configured = std::cell::Cell::new(false);
     if let Err(err) = run_after_recovery_journal(
         journal_valid,
         || journal::write_state(prev),
-        || session::configure_replacement(dock_hwnd, auto_hide, desired_total_px),
+        || {
+            configured.set(session::configure_replacement(
+                dock_hwnd,
+                auto_hide,
+                desired_total_px,
+            ));
+        },
     ) {
         opentaskbar_core::log::warn(format!(
             "Could not write taskbar-state recovery journal; refusing to replace the native taskbar: {err}"
         ));
-        return;
+        return ReplacementStart::Unavailable;
+    }
+    if !configured.get() {
+        opentaskbar_core::log::warn(
+            "Previous shell operations are still completing; leaving the native taskbar available.",
+        );
+        return ReplacementStart::Unavailable;
     }
     if session_baseline().is_none() {
         // `prev` already carries the stale-journal resolution; storing the raw
@@ -459,7 +561,7 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
             "Watchdog could not be armed; refusing to replace the native taskbar without crash recovery.",
         );
         teardown_replacement();
-        return;
+        return ReplacementStart::Unavailable;
     }
     // Guarantee the Explorer-restart watcher before hiding starts: an
     // intermediate teardown no longer uninstalls it, and a failed first
@@ -494,10 +596,11 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
         // trays actually stayed hidden instead of trusting an async request.
         session::start_hide_retry(true);
         session::restart_degraded_reconcile("BeginReplacement");
-        return;
+        return ReplacementStart::Started;
     }
     // Bounded startup settle: 40 attempts / 10 consecutive clean passes.
     session::start_hide_retry(true);
+    ReplacementStart::Started
 }
 
 /// Restores Explorer from the journal. The outcome is recorded internally for
@@ -510,36 +613,76 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
 /// Whether Explorer drops a dead owner's registration by itself is verified
 /// at runtime by [`log_work_area_after_restore`], not assumed.
 pub fn restore_from_journal() {
+    LAST_RESTORE_VERIFIED.store(false, Ordering::SeqCst);
+    let Some(_guard) = session::begin_shell_restore() else {
+        return;
+    };
+    restore_from_journal_owned();
+}
+
+pub(crate) fn restore_from_journal_owned() {
+    LAST_RESTORE_VERIFIED.store(false, Ordering::SeqCst);
+    // `ms = 0` hid how long the restore took. This measures the pass up to the
+    // verified gate; the settle re-check is logged separately (Restore/Settled
+    // or Restore/Unstable).
+    let started = Instant::now();
     let can_commit = session::replacement_workers_stopped();
-    unregister_appbar();
+    let appbar_removed = unregister_appbar();
     // Flyouts are hosted by long-lived shell processes, so put them back first.
-    flyout_writer::restore_from_journal();
+    let flyouts_restored = flyout_writer::restore_from_journal();
     // Default state 0, stale journal ignored when the tray is already visible
     // with a different state (reference ForceRestore) - unless this session
     // recorded the state itself, which a visible tray cannot override.
-    let prev = restore_target(session_baseline(), active_state());
+    let baseline = session_baseline();
+    let current = if baseline.is_none() {
+        appbar::try_get_state("Restore/GetState")
+    } else {
+        None
+    };
+    let Some(prev) = restore_target(
+        baseline,
+        journal::read_state_valid(),
+        current,
+        native_taskbar_is_visible(),
+    ) else {
+        // A failed probe is not a zero-valued user preference. Leave recovery
+        // pending until the shell can report its state.
+        log::warn("Cannot determine the taskbar state during restore.");
+        return;
+    };
+    let saved_content = journal::read_content();
+    let content = saved_content.unwrap_or(0);
+    // When no content mask was recorded (older journal or missing file), still
+    // try revealing classic taskbar children that belong to the verified tray.
+    let reveal_mask = saved_content.unwrap_or(
+        native_tray::START_CONTENT
+            | native_tray::TASK_LIST_CONTENT
+            | native_tray::TASK_BAND_CONTENT,
+    );
     // Keep the whole lease (HWND + PID + class), not just the HWND: between
     // rounds Explorer may destroy its tray and the OS recycle the handle to
     // an unrelated visible window, whose visibility must never authorize
     // deleting the journal or signalling the watchdog clean exit.
-    let verified = match native_tray::try_acquire() {
-        None => false,
+    let mut final_content: Option<u32> = None;
+    let (ok, verified) = match native_tray::try_acquire() {
+        None => (false, false),
         Some(lease) => {
             let tray = lease.hwnd as HWND;
             // Mirror `watchdog.c` RestoreNativeTaskbars: at most 3 rounds of
-            // ABM_SETSTATE + SW_SHOW + SetWindowPos, requiring two consecutive visible
-            // observations. There is NO sleep after the final round.
+            // ABM_SETSTATE + SW_SHOW + SetWindowPos, requiring two consecutive
+            // visible observations of both the tray and its recorded children.
+            // There is NO sleep after the final round.
             let mut state_verified = false;
             let visible_verified =
-                session::verify_restored_with(lease, session::RESTORE_ATTEMPTS, || {
+                session::verify_restored_content_with(lease, session::RESTORE_ATTEMPTS, || {
                     if !lease.is_valid_primary() {
                         state_verified = false;
-                        return;
+                        return false;
                     }
                     state_verified = set_taskbar_state(prev);
                     if !lease.is_valid_primary() {
                         state_verified = false;
-                        return;
+                        return false;
                     }
                     // SAFETY: restoring Explorer's primary taskbar window with SWP_SHOWWINDOW | SWP_FRAMECHANGED.
                     unsafe {
@@ -560,17 +703,40 @@ pub fn restore_from_journal() {
                         );
                     }
                     set_secondary_trays_visible(true);
+                    let observed = native_tray::primary_content(&lease, reveal_mask);
+                    native_tray::content_is_restored(content, observed)
                 });
-            can_commit && visible_verified && state_verified && lease.is_valid_primary()
+            // One final reveal-free observation feeds the log only: a second query
+            // could wait another 900 ms in the XAML UIA path.
+            final_content = native_tray::primary_content(&lease, 0);
+            // Explorer can re-apply its own taskbar state while the tray is
+            // revealed (auto-hide in particular), so assert the recorded state
+            // once more after the last reveal instead of trusting the value set
+            // before it.
+            let state_after_reveal = visible_verified && set_taskbar_state(prev);
+            let ok = appbar_removed && state_verified && state_after_reveal && visible_verified;
+            let verified = ok
+                && can_commit
+                && session::replacement_workers_stopped()
+                && (saved_content.is_some() || !journal::has_pending())
+                && lease.is_valid_primary();
+            (ok, verified)
         }
     };
-    opentaskbar_core::shell_result!("Restore", "Journal", true, verified, ms = 0);
+    opentaskbar_core::shell_result!(
+        "Restore",
+        "Journal",
+        ok,
+        verified,
+        ms = log::elapsed_ms(started),
+        content = content,
+        visible = visible_bits(final_content),
+    );
     // Always publish the post-restore numbers: a verified restore can still be
     // followed by a wrong work area, and the old verified-only log made that
     // look healthy. This stays diagnostic - other AppBars may legitimately
     // reserve space, so it cannot be the success gate.
     log_work_area_after_restore(prev);
-    LAST_RESTORE_VERIFIED.store(verified, Ordering::SeqCst);
     // Never publish a clean-exit authorization here: a live "Restore taskbar"
     // action uses this same function, and must leave the watchdog armed. Only
     // `end_replacement` (the real shutdown path) publishes verification.
@@ -578,9 +744,94 @@ pub fn restore_from_journal() {
     if !verified {
         return;
     }
-    journal::clear();
-    SESSION_BASELINE.store(NO_BASELINE, Ordering::SeqCst);
+    // Before committing the journal/clean-exit authorization, re-check without
+    // revealing: Explorer can re-hide the content right after the final reveal,
+    // and the single sample above would then authorize deleting the only
+    // recovery clue. On ambiguity both the journal and the watchdog authority
+    // are kept.
+    let settle_started = Instant::now();
+    let mut last_visible: Option<u32> = None;
+    let mut last_presented = false;
+    let mut cause = "no-lease";
+    let settled = native_tray::try_acquire().is_some_and(|lease| {
+        cause = "budget-expired";
+        session::verify_settled(
+            session::RESTORE_SETTLE_ATTEMPTS,
+            Duration::from_millis(session::HIDE_RETRY_SETTLE_SLEEP_MS),
+            Instant::now() + Duration::from_millis(session::RESTORE_SETTLE_BUDGET_MS),
+            || {
+                if !lease.is_valid_primary() {
+                    last_visible = None;
+                    last_presented = false;
+                    cause = "lease-dead";
+                    return None;
+                }
+                last_visible = native_tray::primary_content(&lease, 0);
+                last_presented = native_tray::tray_is_presented(&lease);
+                let Some(bits) = last_visible else {
+                    cause = "content-query-failed";
+                    return None;
+                };
+                if !last_presented {
+                    cause = "not-presented";
+                    return Some(false);
+                }
+                if !native_tray::content_is_restored(content, Some(bits)) {
+                    cause = "content-mismatch";
+                    return Some(false);
+                }
+                Some(true)
+            },
+        )
+    });
+    let commit = session::restore_commit(
+        verified && settled,
+        session::shutdown_started(),
+        flyouts_restored,
+    );
+    if !settled {
+        opentaskbar_core::shell_event!(
+            "Restore/Unstable",
+            cause = cause,
+            content = content,
+            visible = visible_bits(last_visible),
+            presented = last_presented,
+            ms = log::elapsed_ms(settle_started),
+        );
+        log::warn(
+            "Restore did not settle; keeping the recovery journal and the watchdog authority.",
+        );
+        // Deliberately no `TaskbarCreated` broadcast: it can churn the very
+        // content that just failed to settle. The next successful restore or
+        // the watchdog broadcasts after its own verification.
+        return;
+    }
+    opentaskbar_core::shell_event!(
+        "Restore/Settled",
+        visible = visible_bits(last_visible),
+        presented = last_presented,
+        ms = log::elapsed_ms(settle_started),
+    );
+    if commit.clear_journal {
+        if let Err(error) = journal::clear() {
+            log::warn(format!(
+                "Could not clear the taskbar recovery journal: {error}"
+            ));
+            return;
+        }
+        SESSION_BASELINE.store(NO_BASELINE, Ordering::SeqCst);
+    }
+    // Final shutdown leaves the journal for the watchdog to verify again
+    // after the process exits and queued shell messages have had time to run.
+    if commit.authorize_exit {
+        LAST_RESTORE_VERIFIED.store(true, Ordering::SeqCst);
+    }
     broadcast_taskbar_created("restore");
+}
+
+/// Formats observed content bits for telemetry; `none` means no observation.
+fn visible_bits(visible: Option<u32>) -> String {
+    visible.map_or_else(|| "none".to_owned(), |bits| format!("{bits}"))
 }
 
 fn broadcast_taskbar_created(source: &str) {
@@ -686,7 +937,28 @@ fn log_work_area_after_restore(restored_state: u32) {
 /// Clears the stale work-area reservation registered against a taskbar that no
 /// longer exists. Called by `TaskbarCreated` before the fresh registration.
 pub fn clear_appbar_registration() {
+    let _removal = APPBAR_REMOVAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let hwnd = REGISTERED_APPBAR.swap(0, Ordering::SeqCst);
+    clear_detached_appbar(hwnd);
+}
+
+/// A stale recovery pass must never remove a newer dock's registration.
+pub(crate) fn clear_appbar_registration_for(hwnd: usize) {
+    let _removal = APPBAR_REMOVAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if hwnd != 0
+        && REGISTERED_APPBAR
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    {
+        clear_detached_appbar(hwnd);
+    }
+}
+
+fn clear_detached_appbar(hwnd: usize) {
     if hwnd == 0 {
         return;
     }
@@ -710,7 +982,7 @@ pub fn clear_appbar_registration() {
         // registration. Keep the HWND tracked so the next commit skips
         // ABM_NEW and reasserts the strip via QUERYPOS/SETPOS instead of
         // stranding the work area at zero thickness until restart.
-        REGISTERED_APPBAR.store(hwnd, Ordering::SeqCst);
+        let _ = REGISTERED_APPBAR.compare_exchange(0, hwnd, Ordering::SeqCst, Ordering::SeqCst);
     }
 }
 
@@ -752,6 +1024,9 @@ fn finish_replacement(wait_for_workers: bool, final_shutdown: bool) {
     // handler no-ops while no session is active — and only a real shutdown
     // uninstalls them, still before the restore so no late hook event can
     // race it.
+    if final_shutdown {
+        session::begin_shutdown();
+    }
     if wait_for_workers {
         session::end_replacement_session();
     } else {
@@ -774,9 +1049,13 @@ fn finish_replacement(wait_for_workers: bool, final_shutdown: bool) {
     // main.rs runs before this function and is intentionally a no-op.
     restore_from_journal();
     let verified = LAST_RESTORE_VERIFIED.swap(false, Ordering::SeqCst);
-    watchdog::set_restore_verified(verified);
-    flyout_writer::restore();
-    watchdog::notify_clean_exit();
+    let flyouts_restored = flyout_writer::restore();
+    watchdog::set_restore_verified(verified && flyouts_restored && session::shell_restore_idle());
+    if final_shutdown {
+        watchdog::notify_final_exit();
+    } else {
+        watchdog::notify_clean_exit();
+    }
     // Do not leave a stale authorization for a later premature call.
     watchdog::set_restore_verified(false);
 }
@@ -1167,6 +1446,12 @@ pub(crate) fn apply_appbar_height(
     desired_total_px: i32,
     prev: u32,
 ) -> bool {
+    // Startup and settings updates also publish shell state. Track them just
+    // like hook reconciles so shutdown cannot verify a restore while one is
+    // still inside a shell call.
+    let Some(_operation) = session::begin_shell_operation(session::replacement_generation()) else {
+        return false;
+    };
     let native_h = known_native_bottom_taskbar_height_px();
     let releases = session::releases_native_strip(auto_hide, desired_total_px, native_h);
     let desired = session::reconcile_desired_state(prev, releases);

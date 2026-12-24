@@ -12,6 +12,8 @@ pub struct CurrencyDisplay {
     pub rate: Option<String>,
     pub rate_value: Option<f64>,
     pub change: Option<String>,
+    /// Unrounded value behind `change`.
+    pub change_percent: Option<f64>,
     pub change_positive: bool,
     pub stale: bool,
     pub status_key: &'static str,
@@ -142,7 +144,7 @@ fn build_currency_display(
     let pair = if valid_pair(base, quote) {
         format!("{base}/{quote}")
     } else {
-        loc::t("CurrencyPairInvalid")
+        loc::t(loc::Key::CurrencyPairInvalid).to_owned()
     };
     let status_key = status_key(cache.status);
     let mut display = CurrencyDisplay {
@@ -169,6 +171,7 @@ fn apply_snapshot(
         (snapshot.rate.is_finite() && snapshot.rate > 0.0).then_some(snapshot.rate);
     if settings.currency_show_change() {
         display.change = snapshot.change_percent.map(format_percent);
+        display.change_percent = snapshot.change_percent;
         display.change_positive = snapshot.change_percent.is_some_and(|value| value >= 0.0);
     }
     display.published_on = format_published_date(&snapshot.published_on, settings);
@@ -217,13 +220,13 @@ fn format_published_date(value: &str, settings: &DockSettings) -> Option<String>
     ))
 }
 
-fn format_rate(value: f64) -> String {
+pub(crate) fn format_rate(value: f64) -> String {
     format_decimal(value, 4, 2)
 }
 
 fn format_percent(value: f64) -> String {
     let sign = if value >= 0.0 { "+" } else { "−" };
-    let percent = loc::t_fmt("Percent", &[&format_decimal(value.abs(), 2, 2)]);
+    let percent = loc::t(loc::Key::Percent.arg(&format_decimal(value.abs(), 2, 2)));
     format!("{sign}{percent}")
 }
 

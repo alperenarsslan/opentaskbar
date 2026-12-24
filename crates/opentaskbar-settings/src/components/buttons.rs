@@ -1,5 +1,6 @@
 #![allow(clippy::unreadable_literal)]
 use gpui::CursorStyle;
+use opentaskbar_design::tokens::TypeRole;
 use plainui::components::{
     Button, ButtonStyleOverride, ButtonVariant as PlainButtonVariant, SegmentedControl, Tooltip,
 };
@@ -463,7 +464,7 @@ pub fn segmented_item(
     label: impl Into<SharedString>,
     focus: gpui::FocusHandle,
     selected: usize,
-    options: impl IntoIterator<Item = (impl Into<gpui::ElementId>, String)>,
+    options: impl IntoIterator<Item = (impl Into<gpui::ElementId>, impl Into<SharedString>)>,
     on_change: impl Fn(usize, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> SegmentedControl {
     let mut palette = crate::plainui_theme::from_ui_theme(theme, is_dark);
@@ -571,8 +572,9 @@ fn stepper_shell_content(
                 .items_center()
                 .justify_center()
                 .whitespace_nowrap()
-                .text_size(px(fonts::scaled_size(11.5)))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_size(px(fonts::scaled_role_size(TypeRole::ControlNumeric)))
+                .font_weight(fonts::gpui_role_weight(TypeRole::ControlNumeric))
+                .font_features(fonts::gpui_role_features(TypeRole::ControlNumeric))
                 .text_color(rgba(theme.text_primary))
                 .child(value),
         )
@@ -608,7 +610,7 @@ pub fn hold_stepper(
             theme,
             enabled,
             "-",
-            loc::t("StepperDecrease").into(),
+            loc::t(loc::Key::StepperDecrease).into(),
             {
                 let step = on_minus.clone();
                 move |kind, window, app| step(kind, window, app)
@@ -620,7 +622,7 @@ pub fn hold_stepper(
             theme,
             enabled,
             "+",
-            loc::t("StepperIncrease").into(),
+            loc::t(loc::Key::StepperIncrease).into(),
             move |kind, window, app| on_plus(kind, window, app),
             on_release,
         ),
@@ -661,7 +663,7 @@ fn hold_stepper_button(
             .rounded(px(CONTROL_INNER_RADIUS))
             .border_1()
             .border_color(rgba(0))
-            .text_size(px(fonts::scaled_size(13.0)))
+            .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
             .text_color(rgba(theme.text_primary))
             .child(label);
         if enabled {
@@ -815,6 +817,10 @@ pub(crate) fn sidebar_nav_item(
                 div()
                     .flex()
                     .items_center()
+                    .when(
+                        opentaskbar_core::i18n::direction().is_rtl(),
+                        gpui::Styled::flex_row_reverse,
+                    )
                     .gap(px(if icon_only { 0.0 } else { 9.0 }))
                     .when(!icon_only, gpui::Styled::flex_1)
                     .min_w_0()
@@ -828,7 +834,7 @@ pub(crate) fn sidebar_nav_item(
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(fonts::scaled_size(13.0)))
+                                .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
                                 .font_weight(if active {
                                     gpui::FontWeight::SEMIBOLD
                                 } else {

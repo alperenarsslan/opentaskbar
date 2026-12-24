@@ -16,6 +16,8 @@ pub struct StockMarketDisplay {
     pub last_trade: Option<String>,
     pub previous_close: Option<String>,
     pub change: Option<String>,
+    /// Unrounded value behind `change`.
+    pub change_percent: Option<f64>,
     pub change_positive: bool,
     pub freshness: Option<String>,
     pub stale: bool,
@@ -180,6 +182,7 @@ fn apply_snapshot(
         .previous_close
         .map(|value| format_price_with_currency(value, currency));
     display.change = snapshot.smart_mid_change_percent.map(format_stock_percent);
+    display.change_percent = snapshot.smart_mid_change_percent;
     display.change_positive = snapshot
         .smart_mid_change_percent
         .is_some_and(|change| change >= 0.0);
@@ -238,7 +241,7 @@ pub fn format_stock_percent(value: f64) -> String {
         return "—".to_owned();
     }
     let sign = if value >= 0.0 { "+" } else { "−" };
-    let percent = loc::t_fmt("Percent", &[&format_number(value.abs(), 2, false)]);
+    let percent = loc::t(loc::Key::Percent.arg(&format_number(value.abs(), 2, false)));
     format!("{sign}{percent}")
 }
 
@@ -274,7 +277,7 @@ fn format_freshness(updated_unix: u64) -> String {
         .and_then(|timestamp| u64::try_from(timestamp).ok())
         .unwrap_or(updated_unix);
     let minutes = now.saturating_sub(updated_unix) / 60;
-    loc::t_fmt("StockMarketDataAge", &[&minutes.to_string()])
+    loc::t(loc::Key::StockMarketDataAge.arg(&minutes.to_string()))
 }
 
 fn decimal_separator() -> char {
@@ -287,7 +290,7 @@ fn decimal_separator() -> char {
 
 fn group_separator() -> char {
     let language = loc::language().to_ascii_lowercase();
-    if ["fr", "pl", "ru", "uk"]
+    if ["bg", "fr", "pl", "ru", "sv", "uk"]
         .iter()
         .any(|prefix| language.starts_with(prefix))
     {
@@ -301,9 +304,11 @@ fn group_separator() -> char {
 
 fn locale_uses_decimal_comma() -> bool {
     let language = loc::language().to_ascii_lowercase();
-    ["de", "es", "fr", "it", "nl", "pl", "pt", "ru", "tr", "uk"]
-        .iter()
-        .any(|prefix| language.starts_with(prefix))
+    [
+        "bg", "de", "es", "fr", "id", "it", "nl", "pl", "pt", "ru", "sr", "sv", "tr", "uk",
+    ]
+    .iter()
+    .any(|prefix| language.starts_with(prefix))
 }
 
 #[cfg(test)]

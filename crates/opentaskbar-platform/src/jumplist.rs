@@ -124,6 +124,8 @@ const VT_BOOL: u16 = 11;
 const VT_LPWSTR: u16 = 31;
 const SLGP_RAWPATH: u32 = 4;
 const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
+/// The launching worker has no message loop to finish an asynchronous launch.
+const SEE_MASK_NOASYNC: u32 = 0x0000_0100;
 const SW_SHOWNORMAL: i32 = 1;
 
 const MAX_CATEGORIES: u32 = 32;
@@ -384,10 +386,11 @@ pub fn read_jump_list(
 
 /// Invokes a command previously returned by [`read_jump_list`].
 ///
-/// Uses the target application's window (captured at read time, falling back to
-/// `owner_hwnd`) as the ShellExecute activation-context owner. Returns `false`
-/// for unknown/expired sessions and for launch failures.
-pub fn invoke_command(session_id: i64, command_id: i32, owner_hwnd: usize) -> bool {
+/// Uses the target application's window (captured at read time) as the ShellExecute
+/// activation-context owner. The launch runs on a worker, because it blocks while an
+/// elevation prompt is open. Returns `false` for unknown/expired sessions and when no
+/// worker could start.
+pub fn invoke_command(session_id: i64, command_id: i32) -> bool {
     let (launch, activation_hwnd) = {
         let sessions = lock_sessions();
         let Some(session) = sessions.get(&session_id) else {
@@ -404,7 +407,15 @@ pub fn invoke_command(session_id: i64, command_id: i32, owner_hwnd: usize) -> bo
     if launch.target.trim().is_empty() {
         return false;
     }
+    opentaskbar_core::threads::spawn_shared(move || {
+        if !execute_launch(&launch, activation_hwnd) {
+            opentaskbar_core::log::warn("Windows Shell could not run the jump list command");
+        }
+    })
+    .is_ok()
+}
 
+fn execute_launch(launch: &Launch, activation_hwnd: usize) -> bool {
     // ShellExecuteExW does not require COM, but a valid apartment makes shell
     // extensions and activation contexts behave consistently.
     let _sta = super::com::ComApartment::sta();
@@ -420,19 +431,13 @@ pub fn invoke_command(session_id: i64, command_id: i32, owner_hwnd: usize) -> bo
     } else {
         wide(&launch.working_dir)
     };
-    let hwnd = if activation_hwnd != 0 {
-        activation_hwnd
-    } else {
-        owner_hwnd
-    };
-
     // SAFETY: all buffers outlive the synchronous ShellExecuteExW call and the
     // structure's field order matches SHELLEXECUTEINFOW on Windows.
     unsafe {
         let mut info: ShellExecuteInfoW = zeroed();
         info.cb_size = size_of::<ShellExecuteInfoW>() as u32;
-        info.f_mask = SEE_MASK_FLAG_NO_UI;
-        info.hwnd = hwnd as *mut c_void;
+        info.f_mask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+        info.hwnd = activation_hwnd as *mut c_void;
         info.lp_file = target.as_ptr();
         info.lp_parameters = if arguments.is_empty() {
             null()
@@ -814,6 +819,9 @@ impl ComPtr {
             )
         };
         if hr < 0 {
+            // COM transfers ownership only on SUCCEEDED(hr). On failure the out
+            // pointer is contractually null and must not be released; its
+            // validity is not proven (matching windows_core::Interface::cast).
             return Err(hr);
         }
         if raw.is_null() {
@@ -835,17 +843,16 @@ impl ComPtr {
         if self.0.is_null() {
             return None;
         }
-        let query: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32 =
-            unsafe { com_method(self.0, 0) };
-        let mut raw = null_mut();
         // SAFETY: `self.0` is a live COM object for the duration of this call.
+        let query: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32 =
+            unsafe { com_method(self.0, 0)? };
+        let mut raw = null_mut();
+        // On `FAILED(hr)`, COM does not transfer ownership and `raw` must not be released
+        // (matching `windows_core::Interface::cast`).
         let hr = unsafe { query(self.0, interface_id as *const GUID, &mut raw) };
         if hr >= 0 && !raw.is_null() {
             Some(Self(raw))
         } else {
-            if !raw.is_null() {
-                release(raw);
-            }
             None
         }
     }
@@ -854,8 +861,10 @@ impl ComPtr {
 impl Drop for ComPtr {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            release(self.0);
+            let ptr = self.0;
             self.0 = null_mut();
+            // SAFETY: `ptr` owns one COM reference and is released exactly once.
+            unsafe { release(ptr) };
         }
     }
 }
@@ -874,41 +883,77 @@ fn take_typed_com<T: Interface>(com: ComPtr) -> Option<T> {
     Some(typed)
 }
 
-/// RAII wrapper for a `PIDLIST_ABSOLUTE` allocated by Shell COM APIs
-/// (`IShellLinkW::GetIDList`), freed via `CoTaskMemFree` on drop.
+/// RAII owner for a block allocated by the COM task allocator, such as a
+/// `PIDLIST_ABSOLUTE` from `IShellLinkW::GetIDList` or a shell-returned wide
+/// string. Frees it via `CoTaskMemFree` exactly once on drop.
 #[repr(transparent)]
-struct OwnedPidl(*mut c_void);
+struct OwnedCoTaskMem(*mut c_void);
 
-impl Drop for OwnedPidl {
+impl OwnedCoTaskMem {
+    /// An empty owner that frees nothing.
+    const fn none() -> Self {
+        Self(null_mut())
+    }
+
+    /// SAFETY: `raw` must be null or a task-allocator block owned by nobody else.
+    unsafe fn from_raw(raw: *mut c_void) -> Self {
+        Self(raw)
+    }
+
+    fn as_ptr(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+impl Drop for OwnedCoTaskMem {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: PIDL was allocated by the shell task allocator.
+            // SAFETY: the block was allocated by the COM task allocator and is
+            // owned solely by this wrapper.
             unsafe { CoTaskMemFree(self.0) };
             self.0 = null_mut();
         }
     }
 }
 
-fn release(ptr: *mut c_void) {
+/// # Safety
+/// `ptr` must be null or own one live COM reference to release.
+unsafe fn release(ptr: *mut c_void) {
     if ptr.is_null() {
         return;
     }
-    let release_fn: unsafe extern "system" fn(*mut c_void) -> u32 = unsafe { com_method(ptr, 2) };
+    let Some(release_fn): Option<unsafe extern "system" fn(*mut c_void) -> u32> =
+        (unsafe { com_method(ptr, 2) })
+    else {
+        return;
+    };
     // SAFETY: `ptr` is a live COM object; Release is slot 2 on all interfaces.
     let _ = unsafe { release_fn(ptr) };
 }
 
 /// Reads a function pointer from a COM vtable slot. Shell vtables are stable
 /// ABI tables; the function type must match the slot exactly.
-unsafe fn com_method<F: Copy>(ptr: *mut c_void, slot: usize) -> F {
+///
+/// Null and alignment checks guard against malformed pointers without panicking;
+/// they do not by themselves prove mapped memory or ABI compatibility.
+unsafe fn com_method<F: Copy>(ptr: *mut c_void, slot: usize) -> Option<F> {
+    if ptr.is_null() || size_of::<F>() != size_of::<*const c_void>() {
+        return None;
+    }
     unsafe {
-        assert!(!ptr.is_null(), "COM interface pointer is null");
-        let vtable = ptr.cast::<*const *const c_void>().read();
-        assert!(!vtable.is_null(), "COM vtable is null");
-        assert_eq!(size_of::<F>(), size_of::<*const c_void>());
+        let vtable_ptr = ptr.cast::<*const *const c_void>();
+        if !vtable_ptr.is_aligned() {
+            return None;
+        }
+        let vtable = vtable_ptr.read();
+        if vtable.is_null() || !vtable.is_aligned() {
+            return None;
+        }
         let method = vtable.add(slot).read();
-        assert!(!method.is_null(), "COM method pointer is null");
-        std::mem::transmute_copy::<*const c_void, F>(&method)
+        if method.is_null() {
+            return None;
+        }
+        Some(std::mem::transmute_copy::<*const c_void, F>(&method))
     }
 }
 
@@ -1083,26 +1128,43 @@ fn resolve_text(text: String) -> String {
 // Property store helpers
 // ---------------------------------------------------------------------------
 
+/// Maps the result of an `IPropertyStore::GetValue` call and clears the
+/// returned `PROPVARIANT` exactly once, including when `GetValue` fails.
+/// The COM contract leaves the variant empty on failure, but a non-conforming
+/// store could still have written contents; clearing them costs nothing.
+fn take_prop_variant<T>(
+    get_value_result: i32,
+    value: &mut PropVariant,
+    map: impl FnOnce(&PropVariant) -> Option<T>,
+) -> Option<T> {
+    let result = if get_value_result < 0 {
+        None
+    } else {
+        map(value)
+    };
+    // SAFETY: `value` was zero-initialized before `GetValue` and is cleared
+    // exactly once here; `PropVariantClear` resets it to `VT_EMPTY`.
+    let _ = unsafe { PropVariantClear(value) };
+    result
+}
+
 /// SAFETY: COM STA is initialized and `store` is a live IPropertyStore.
 unsafe fn read_prop_string(store: &ComPtr, key: &PropertyKey) -> Option<String> {
     let get_value: unsafe extern "system" fn(
         *mut c_void,
         *const PropertyKey,
         *mut PropVariant,
-    ) -> i32 = unsafe { com_method(store.as_ptr(), 5) };
+    ) -> i32 = unsafe { com_method(store.as_ptr(), 5)? };
     let mut value: PropVariant = unsafe { zeroed() };
-    // SAFETY: `value` is correctly laid out and cleared below.
-    if unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) } < 0 {
-        return None;
-    }
-    let result = if value.vt == VT_LPWSTR || value.vt == VT_BSTR {
-        Some(from_wide(value.data[0] as *const u16))
-    } else {
-        None
-    };
-    // SAFETY: PROPVARIANT was zero-initialized before the call.
-    let _ = unsafe { PropVariantClear(&mut value) };
-    result
+    // SAFETY: `value` is correctly laid out and cleared by `take_prop_variant`.
+    let hr = unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) };
+    take_prop_variant(hr, &mut value, |value| {
+        if value.vt == VT_LPWSTR || value.vt == VT_BSTR {
+            Some(from_wide(value.data[0] as *const u16))
+        } else {
+            None
+        }
+    })
 }
 
 /// SAFETY: COM STA is initialized and `store` is a live IPropertyStore.
@@ -1111,16 +1173,133 @@ unsafe fn read_prop_bool(store: &ComPtr, key: &PropertyKey) -> Option<bool> {
         *mut c_void,
         *const PropertyKey,
         *mut PropVariant,
-    ) -> i32 = unsafe { com_method(store.as_ptr(), 5) };
+    ) -> i32 = unsafe { com_method(store.as_ptr(), 5)? };
     let mut value: PropVariant = unsafe { zeroed() };
-    // SAFETY: `value` is correctly laid out and cleared below.
-    if unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) } < 0 {
-        return None;
+    // SAFETY: `value` is correctly laid out and cleared by `take_prop_variant`.
+    let hr = unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) };
+    take_prop_variant(hr, &mut value, |value| {
+        Some(value.vt == VT_BOOL && (value.data[0] as u16 as i16) != 0)
+    })
+}
+
+#[cfg(test)]
+mod prop_variant_tests {
+    use std::cell::Cell;
+    use std::ffi::c_void;
+    use std::mem::zeroed;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use windows::core::{BSTR, GUID};
+
+    use super::*;
+
+    const VT_UNKNOWN: u16 = 13;
+
+    /// Builds a `VT_BSTR` variant that owns `text`, returning the variant and
+    /// the raw BSTR pointer so tests can verify the payload they handed over.
+    fn owned_bstr_variant(text: &str) -> (PropVariant, *const u16) {
+        let raw = BSTR::from(text).into_raw();
+        // SAFETY: a zeroed PROPVARIANT is VT_EMPTY and valid.
+        let mut value: PropVariant = unsafe { zeroed() };
+        value.vt = VT_BSTR;
+        value.data[0] = raw as usize as u64;
+        (value, raw)
     }
-    let result = value.vt == VT_BOOL && (value.data[0] as u16 as i16) != 0;
-    // SAFETY: PROPVARIANT was zero-initialized before the call.
-    let _ = unsafe { PropVariantClear(&mut value) };
-    Some(result)
+
+    #[test]
+    fn failed_get_value_clears_the_variant_without_mapping() {
+        let (mut value, raw) = owned_bstr_variant("synthetic payload");
+        let mapped_called = Cell::new(false);
+        let mapped = take_prop_variant(E_FAIL, &mut value, |value| {
+            mapped_called.set(true);
+            assert_eq!(value.vt, VT_BSTR);
+            assert_eq!(value.data[0], raw as usize as u64);
+            Some(1)
+        });
+        assert!(!mapped_called.get());
+        assert_eq!(mapped, None);
+        // PropVariantClear resets vt to VT_EMPTY (0), proving it ran, and frees
+        // the owned BSTR.
+        assert_eq!(value.vt, 0);
+    }
+
+    #[test]
+    fn successful_get_value_maps_and_clears_the_variant() {
+        let (mut value, raw) = owned_bstr_variant("synthetic payload");
+        let mapped = take_prop_variant(0, &mut value, |value| {
+            assert_eq!(value.vt, VT_BSTR);
+            assert_eq!(value.data[0], raw as usize as u64);
+            Some(from_wide(value.data[0] as *const u16))
+        });
+        assert_eq!(mapped.as_deref(), Some("synthetic payload"));
+        assert_eq!(value.vt, 0);
+    }
+
+    // A minimal COM object whose Release is observable. A VT_UNKNOWN payload is
+    // an owned reference, so the release count distinguishes a leaked reference
+    // (0), a correct clear (1) and a double release (2).
+    #[repr(C)]
+    struct FakeUnknown {
+        vtable: *const FakeVtbl,
+    }
+
+    #[repr(C)]
+    struct FakeVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+    }
+
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn query_interface(
+        _this: *mut c_void,
+        _iid: *const GUID,
+        _out: *mut *mut c_void,
+    ) -> i32 {
+        E_NOINTERFACE
+    }
+
+    unsafe extern "system" fn add_ref(_this: *mut c_void) -> u32 {
+        1
+    }
+
+    unsafe extern "system" fn release(_this: *mut c_void) -> u32 {
+        RELEASES.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+
+    static FAKE_VTBL: FakeVtbl = FakeVtbl {
+        query_interface,
+        add_ref,
+        release,
+    };
+
+    fn unknown_variant(fake: &FakeUnknown) -> PropVariant {
+        // SAFETY: a zeroed PROPVARIANT is VT_EMPTY and valid.
+        let mut value: PropVariant = unsafe { zeroed() };
+        value.vt = VT_UNKNOWN;
+        value.data[0] = (fake as *const FakeUnknown) as usize as u64;
+        value
+    }
+
+    #[test]
+    fn clear_releases_an_owned_interface_exactly_once() {
+        let fake = FakeUnknown { vtable: &FAKE_VTBL };
+
+        RELEASES.store(0, Ordering::SeqCst);
+        let mut value = unknown_variant(&fake);
+        assert_eq!(take_prop_variant(0, &mut value, |_| Some(())), Some(()));
+        assert_eq!(value.vt, 0);
+        assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
+
+        RELEASES.store(0, Ordering::SeqCst);
+        let mut value = unknown_variant(&fake);
+        assert_eq!(take_prop_variant(E_FAIL, &mut value, |_| Some(())), None);
+        assert_eq!(value.vt, 0);
+        assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1159,7 +1338,7 @@ fn resolve_identity(window: usize, shortcut: Option<&str>) -> Option<String> {
                 isize,
                 isize,
                 isize,
-            ) -> i32 = com_method(resolver.as_ptr(), 5);
+            ) -> i32 = com_method(resolver.as_ptr(), 5)?;
             hr_ok(resolve(
                 resolver.as_ptr(),
                 window as *mut c_void,
@@ -1186,7 +1365,7 @@ fn resolve_identity(window: usize, shortcut: Option<&str>) -> Option<String> {
             }
             let item = ComPtr::from_raw(item);
             let resolve: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut u16) -> i32 =
-                com_method(resolver.as_ptr(), 3);
+                com_method(resolver.as_ptr(), 3)?;
             hr_ok(resolve(resolver.as_ptr(), item.as_ptr(), &mut id_ptr)).ok()?;
         }
 
@@ -1242,7 +1421,7 @@ fn read_inner(
     // SetAppID (private destination interface, slot 4). Note: the documented
     // ICustomDestinationList has the same slot, but no read-side methods.
     let set_app_id: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
-        unsafe { com_method(destination.as_ptr(), 4) };
+        unsafe { com_method(destination.as_ptr(), 4) }.ok_or(E_UNEXPECTED)?;
     hr_ok(unsafe { set_app_id(destination.as_ptr(), app_id_wide.as_ptr()) })?;
 
     let fallback_app_id = if app_id.contains('!') {
@@ -1257,28 +1436,28 @@ fn read_inner(
     let automatic = unsafe { ComPtr::create(&CLSID_AUTOMATIC, &IID_AUTOMATIC_LIST) }.ok();
     if let Some(auto) = automatic.as_ref() {
         // InitializeAutomatic (slot 3).
-        let initialize: unsafe extern "system" fn(
-            *mut c_void,
-            *const u16,
-            *mut c_void,
-            *mut c_void,
-        ) -> i32 = unsafe { com_method(auto.as_ptr(), 3) };
-        let _ = unsafe { initialize(auto.as_ptr(), app_id_wide.as_ptr(), null_mut(), null_mut()) };
-        let pinned_title = loc::t("JumpListPinnedDestinations");
-        add_automatic(
-            auto,
-            0,
-            &pinned_title,
-            &fallback_app_id,
-            groups,
-            commands,
-            &mut next_command,
-        );
+        let initialize: Option<
+            unsafe extern "system" fn(*mut c_void, *const u16, *mut c_void, *mut c_void) -> i32,
+        > = unsafe { com_method(auto.as_ptr(), 3) };
+        if let Some(initialize) = initialize {
+            let _ =
+                unsafe { initialize(auto.as_ptr(), app_id_wide.as_ptr(), null_mut(), null_mut()) };
+            let pinned_title = loc::t(loc::Key::JumpListPinnedDestinations);
+            add_automatic(
+                auto,
+                0,
+                pinned_title,
+                &fallback_app_id,
+                groups,
+                commands,
+                &mut next_command,
+            );
+        }
     }
 
     // GetCount (slot 6).
     let get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
-        unsafe { com_method(destination.as_ptr(), 6) };
+        unsafe { com_method(destination.as_ptr(), 6) }.ok_or(E_UNEXPECTED)?;
     let mut count = 0u32;
     let hr = unsafe { get_count(destination.as_ptr(), &mut count) };
     if missing_list(hr) {
@@ -1300,11 +1479,19 @@ fn read_inner(
         // categories `name_or_kind` holds an integer kind, otherwise a
         // taskbar-allocated wide string that must be freed.
         let get_category: unsafe extern "system" fn(*mut c_void, u32, i32, *mut Category) -> i32 =
-            unsafe { com_method(destination.as_ptr(), 7) };
+            unsafe { com_method(destination.as_ptr(), 7) }.ok_or(E_UNEXPECTED)?;
         let mut category: Category = unsafe { zeroed() };
         hr_ok(unsafe { get_category(destination.as_ptr(), index, 1, &mut category) })?;
 
-        let mut name_ptr: *mut u16 = null_mut();
+        // Only a custom category (type 0) owns the wide-string union member;
+        // hold it in an RAII owner so every exit path, including `?`, frees it.
+        let name = if category.category_type == 0 {
+            // SAFETY: the shell allocated this string with the task allocator
+            // and transfers its ownership to the caller.
+            unsafe { OwnedCoTaskMem::from_raw(category.name_or_kind as *mut c_void) }
+        } else {
+            OwnedCoTaskMem::none()
+        };
         match category.category_type {
             1 => {
                 let kind = category.name_or_kind as i32;
@@ -1313,14 +1500,14 @@ fn read_inner(
                         has_known_category = true;
                         if let Some(auto) = automatic.as_ref() {
                             let title = if kind == 1 {
-                                loc::t("Frequent")
+                                loc::t(loc::Key::Frequent)
                             } else {
-                                loc::t("Recent")
+                                loc::t(loc::Key::Recent)
                             };
                             add_automatic(
                                 auto,
                                 3 - kind,
-                                &title,
+                                title,
                                 &fallback_app_id,
                                 groups,
                                 commands,
@@ -1332,11 +1519,10 @@ fn read_inner(
                 }
             }
             0 | 2 => {
-                name_ptr = category.name_or_kind as *mut u16;
                 let title = if category.category_type == 2 {
-                    loc::t("Tasks")
+                    loc::t(loc::Key::Tasks).to_owned()
                 } else {
-                    resolve_text(from_wide(name_ptr))
+                    resolve_text(from_wide(name.as_ptr() as *const u16))
                 };
                 // EnumerateCategory (slot 9) returns an IObjectArray.
                 let enumerate: unsafe extern "system" fn(
@@ -1344,7 +1530,7 @@ fn read_inner(
                     u32,
                     *const GUID,
                     *mut *mut c_void,
-                ) -> i32 = unsafe { com_method(destination.as_ptr(), 9) };
+                ) -> i32 = unsafe { com_method(destination.as_ptr(), 9) }.ok_or(E_UNEXPECTED)?;
                 let mut array_ptr = null_mut();
                 hr_ok(unsafe {
                     enumerate(
@@ -1374,18 +1560,14 @@ fn read_inner(
             }
             _ => {}
         }
-
-        if category.category_type == 0 && !name_ptr.is_null() {
-            unsafe { CoTaskMemFree(name_ptr.cast()) };
-        }
     }
 
     if !has_known_category && let Some(auto) = automatic.as_ref() {
-        let recent_title = loc::t("Recent");
+        let recent_title = loc::t(loc::Key::Recent);
         add_automatic(
             auto,
             1,
-            &recent_title,
+            recent_title,
             &fallback_app_id,
             groups,
             commands,
@@ -1479,7 +1661,7 @@ fn quick_access_groups(
     .filter(|(_, _, entries)| !entries.is_empty())
     .map(|(kind, title_key, entries)| JumpListGroup {
         kind,
-        title: loc::t(title_key),
+        title: loc::t(title_key).to_owned(),
         entries,
     })
     .collect()
@@ -1568,14 +1750,11 @@ fn add_automatic(
     next_command: &mut i32,
 ) {
     // GetAutomaticList (slot 5).
-    let get_list: unsafe extern "system" fn(
-        *mut c_void,
-        i32,
-        u32,
-        u32,
-        *const GUID,
-        *mut *mut c_void,
-    ) -> i32 = unsafe { com_method(automatic.as_ptr(), 5) };
+    let Some(get_list): Option<
+        unsafe extern "system" fn(*mut c_void, i32, u32, u32, *const GUID, *mut *mut c_void) -> i32,
+    > = (unsafe { com_method(automatic.as_ptr(), 5) }) else {
+        return;
+    };
     let mut array_ptr = null_mut();
     let hr = unsafe {
         get_list(
@@ -1636,7 +1815,7 @@ fn add_group(
 ) -> Result<(), i32> {
     // IObjectArray::GetCount (slot 3).
     let get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
-        unsafe { com_method(array.as_ptr(), 3) };
+        unsafe { com_method(array.as_ptr(), 3) }.ok_or(E_UNEXPECTED)?;
     let mut count = 0u32;
     hr_ok(unsafe { get_count(array.as_ptr(), &mut count) })?;
     let limit = (count as usize).min(MAX_GROUP_ENTRIES);
@@ -1652,7 +1831,7 @@ fn add_group(
             u32,
             *const GUID,
             *mut *mut c_void,
-        ) -> i32 = unsafe { com_method(array.as_ptr(), 4) };
+        ) -> i32 = unsafe { com_method(array.as_ptr(), 4) }.ok_or(E_UNEXPECTED)?;
         let mut item_ptr = null_mut();
         hr_ok(unsafe {
             get_at(
@@ -1807,7 +1986,7 @@ fn read_launch_and_icon(
             && let Ok(pidl_raw) = unsafe { link.GetIDList() }
             && !pidl_raw.is_null()
         {
-            let pidl = OwnedPidl(pidl_raw.cast());
+            let pidl = OwnedCoTaskMem(pidl_raw.cast());
             // SAFETY: `pidl.0` is a valid PIDL owned for the duration of the call.
             if let Ok(pidl_item) =
                 unsafe { SHCreateItemFromIDList::<IShellItem>(pidl.0.cast_const().cast()) }
@@ -2103,7 +2282,7 @@ pub fn explorer_select(path: &str) -> BuildLaunchInfo {
     info.display_name = PathBuf::from(path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| loc::t("OpenLocation"));
+        .unwrap_or_else(|| loc::t(loc::Key::OpenLocation).to_owned());
     info
 }
 

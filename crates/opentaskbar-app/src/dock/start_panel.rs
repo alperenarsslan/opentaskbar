@@ -225,7 +225,7 @@ fn load_apps(known: &[StartApp]) {
                 .map(|raw| FlyoutIcon {
                     width: raw.width,
                     height: raw.height,
-                    bgra: raw.pixels.to_vec(),
+                    bgra: raw.pixels.clone(),
                 });
         }
         publish(&apps);
@@ -383,7 +383,7 @@ impl PanelView {
         let mut blocks = vec![
             FlyoutBlock::TextInput {
                 id: SEARCH_ID,
-                label: format!("\u{E721}{}", loc::t("AppGroupEditorSearchLabel")),
+                label: format!("\u{E721}{}", loc::t("AppGroupEditorSearchLabel")).into(),
                 value: self.query.clone(),
                 numeric: false,
                 password: false,
@@ -394,7 +394,9 @@ impl PanelView {
         ];
         let searching = !self.query.trim().is_empty();
         if !searching && !self.pins.is_empty() {
-            blocks.push(FlyoutBlock::SectionHeading(loc::t("StartMenuPinned")));
+            blocks.push(FlyoutBlock::SectionHeading(
+                loc::t("StartMenuPinned").into(),
+            ));
             blocks.push(FlyoutBlock::AppTileGrid(
                 (FIRST_PIN_ID..)
                     .zip(&self.pins)
@@ -409,10 +411,12 @@ impl PanelView {
             blocks.push(FlyoutBlock::Spacer(6.0));
         }
         if !searching {
-            blocks.push(FlyoutBlock::SectionHeading(loc::t("StartMenuAllApps")));
+            blocks.push(FlyoutBlock::SectionHeading(
+                loc::t("StartMenuAllApps").into(),
+            ));
         }
         match self.apps.as_deref() {
-            None => blocks.push(FlyoutBlock::Note(loc::t("AppGroupEditorLoading"))),
+            None => blocks.push(FlyoutBlock::Note(loc::t("AppGroupEditorLoading").into())),
             Some(apps) => {
                 let shown = if searching {
                     matching_apps(apps, &self.query, &self.launches)
@@ -420,7 +424,7 @@ impl PanelView {
                     (0..apps.len()).collect()
                 };
                 if shown.is_empty() {
-                    blocks.push(FlyoutBlock::Note(loc::t("AppGroupEditorNoResults")));
+                    blocks.push(FlyoutBlock::Note(loc::t("AppGroupEditorNoResults").into()));
                 }
                 blocks.extend(shown.into_iter().map(|index| FlyoutBlock::ActionRow {
                     id: FIRST_APP_ID + index as u32,
@@ -453,7 +457,7 @@ impl PanelView {
         }]));
         FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: "".into(),
             subtitle: None,
             width_dips: PANEL_WIDTH_DIPS,
             blocks,
@@ -497,7 +501,9 @@ impl DockState {
                 .map(|pin| Pin {
                     name: pin.name.clone(),
                     launch_path: pin.launch_path.clone(),
-                    icon: self.resolve_group_member_flyout_icon(&pin.launch_path),
+                    icon: Self::resolve_group_member_flyout_icon(
+                        &self.group_member_icon_candidates(&pin.launch_path),
+                    ),
                 })
                 .collect(),
             apps: catalog().apps.clone(),

@@ -7,6 +7,7 @@
     clippy::single_match_else
 )]
 use crate::*;
+use opentaskbar_core::i18n::StrTranslationExt as _;
 use opentaskbar_core::settings::QuickSettingsModule;
 use opentaskbar_ui::atmosphere::SkyTime;
 use opentaskbar_ui::chip_spec::{QuickSettingsTarget, quick_settings_target, quick_settings_zone};
@@ -50,7 +51,7 @@ fn weather_tooltip(
 pub(crate) fn format_youtube_channel_label(channel_id: &str) -> String {
     let trimmed = channel_id.trim();
     if telemetry::normalize_social_handle(trimmed).is_none() {
-        return loc::t("WidgetSocialYouTube");
+        return loc::t(loc::Key::WidgetSocialYouTube).to_owned();
     }
     if trimmed.starts_with("UC") {
         trimmed.to_owned()
@@ -253,10 +254,7 @@ pub fn twitch_single_channel<'a>(
 
 /// Formats a localized compact follower readout (e.g. `4.8M followers`).
 pub fn format_twitch_followers(followers: u64) -> String {
-    loc::t_fmt(
-        "TwitchFollowers",
-        &[&telemetry::format_twitch_count(followers)],
-    )
+    loc::t(loc::Key::TwitchFollowers.arg(&telemetry::format_twitch_count(followers)))
 }
 
 /// Primary compact label shown on the Twitch dock chip and Dynamic Island headline:
@@ -289,6 +287,72 @@ pub fn twitch_primary_label(
     }
 }
 
+pub(crate) fn currency_spec(display: CurrencyDisplay) -> WidgetChipSpec {
+    WidgetChipSpec::Currency {
+        pair: display.pair,
+        rate: display.rate,
+        change: display.change,
+        change_positive: display.change_positive,
+        stale: display.stale,
+        status: loc::t(display.status_key).to_owned(),
+    }
+}
+
+pub(crate) fn crypto_spec(display: CryptoDisplay) -> WidgetChipSpec {
+    let icon = opentaskbar_design::brand_paths::crypto_brand_path(&display.symbol)
+        .or_else(|| opentaskbar_design::icons::lucide("IconZap"))
+        .map_or(WidgetIcon::Glyph(0xE945), |path| {
+            WidgetIcon::PathData(path.to_owned())
+        });
+    WidgetChipSpec::Crypto {
+        icon,
+        symbol: display.symbol,
+        pair: display.pair,
+        price: display.price,
+        change: display.change,
+        period: display.period_label,
+        change_positive: display.change_positive,
+        stale: display.stale,
+        status: loc::t(display.status_key).to_owned(),
+    }
+}
+
+pub(crate) fn stock_market_spec(display: StockMarketDisplay) -> WidgetChipSpec {
+    let icon = opentaskbar_design::brand_paths::stock_brand_path(&display.symbol)
+        .map_or(WidgetIcon::Glyph(0xE9D9), |path| {
+            WidgetIcon::PathData(path.to_owned())
+        });
+    WidgetChipSpec::StockMarket {
+        icon,
+        symbol: display.symbol,
+        price: display.price,
+        change: display.change,
+        change_positive: display.change_positive,
+        freshness: display.freshness,
+        stale: display.stale,
+        status: loc::t(display.status_key).to_owned(),
+    }
+}
+
+/// Reason why an analytics chip has no count yet.
+pub(crate) fn analytics_status(
+    analytics: &telemetry::AnalyticsProviderMeta,
+    snap: &telemetry::AnalyticsSnapshot,
+    settings: &DockSettings,
+) -> &'static str {
+    loc::t(if !telemetry::analytics_has_api_key(analytics.id) {
+        "AnalyticsApiKeyMissing"
+    } else if analytics.requires_site_id && telemetry::plausible_site_id(settings).is_empty() {
+        "AnalyticsSiteMissing"
+    } else if snap.loading {
+        "AiUsageStatusLoading"
+    } else if let Some(err) = snap.error {
+        err.status_key()
+    } else {
+        "AnalyticsStatusUnavailable"
+    })
+}
+
 impl WidgetRuntime {
     fn crypto_chip(&self, raw_id: &str, settings: &DockSettings, daily: bool) -> WidgetChipSpec {
         let mut display =
@@ -304,22 +368,7 @@ impl WidgetRuntime {
                 .as_deref()
                 .is_some_and(|change| change.starts_with('+'));
         }
-        let icon = opentaskbar_design::brand_paths::crypto_brand_path(&display.symbol)
-            .or_else(|| opentaskbar_design::icons::lucide("IconZap"))
-            .map_or(WidgetIcon::Glyph(0xE945), |path| {
-                WidgetIcon::PathData(path.to_owned())
-            });
-        WidgetChipSpec::Crypto {
-            icon,
-            symbol: display.symbol,
-            pair: display.pair,
-            price: display.price,
-            change: display.change,
-            period: display.period_label,
-            change_positive: display.change_positive,
-            stale: display.stale,
-            status: loc::t(display.status_key),
-        }
+        crypto_spec(display)
     }
 
     fn gitstatus_dev_pill(&self, id: &str) -> WidgetChipSpec {
@@ -328,12 +377,12 @@ impl WidgetRuntime {
             .branch
             .clone()
             .or_else(|| display.repository_name.clone())
-            .unwrap_or_else(|| loc::t("WidgetGitStatus"));
+            .unwrap_or_else(|| loc::t(loc::Key::WidgetGitStatus).to_owned());
         let secondary = display.changed_files.map(|changed| {
             if changed == 0 {
-                loc::t("GitStatusClean")
+                loc::t(loc::Key::GitStatusClean).to_owned()
             } else {
-                loc::t_fmt("GitStatusChangedFiles", &[&changed.to_string()])
+                loc::t(loc::Key::GitStatusChangedFiles.arg(&changed.to_string()))
             }
         });
         WidgetChipSpec::IslandDevPill {
@@ -404,7 +453,8 @@ impl WidgetRuntime {
             "gitstatus" => self.gitstatus_dev_pill(id),
             "githubactivity" => self.githubactivity_dev_pill(id),
             "crypto" => self.crypto_chip("crypto", settings, true),
-            _ => self.chip_spec(id, settings, is_dark),
+            // The island keeps the original chip, whatever the dock look is.
+            _ => self.original_chip_spec(id, settings, is_dark),
         }
     }
 
@@ -457,7 +507,26 @@ impl WidgetRuntime {
         }
     }
 
-    pub fn chip_spec(&self, id: &str, settings: &DockSettings, is_dark: bool) -> WidgetChipSpec {
+    /// Shared per-refresh wall clock: every world-clock chip and tooltip in one refresh
+    /// reuses one `GetLocalTime`/`GetSystemTime` pair instead of re-querying per widget.
+    pub(crate) fn live_city_time(&self, city: telemetry::WorldCity) -> telemetry::WorldCityTime {
+        self.clock_sample
+            .get_or_sample(telemetry::ClockSample::now)
+            .city_time(city)
+    }
+
+    /// Shared per-refresh battery reading for the chip, its tooltip and `tick`.
+    pub(crate) fn battery_info(&self) -> telemetry::BatteryInfo {
+        self.battery_sample.get_or_sample(telemetry::sample_battery)
+    }
+
+    /// Chip of a widget without its opt-in dock look.
+    pub(crate) fn original_chip_spec(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+        is_dark: bool,
+    ) -> WidgetChipSpec {
         let pal = opentaskbar_design::active_palette(is_dark);
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             return super::developer::chip(widget, settings, is_dark);
@@ -469,7 +538,7 @@ impl WidgetRuntime {
                 custom_widgets::icon_for(&custom_widgets::CustomChip::default(), id, settings);
             if !custom_widgets::is_approved(id, settings) {
                 return WidgetChipSpec::Custom {
-                    label: loc::t("WidgetApprovalRequired"),
+                    label: loc::t(loc::Key::WidgetApprovalRequired).to_owned(),
                     value: "!".to_owned(),
                     ratio: None,
                     icon: fallback_icon,
@@ -494,7 +563,7 @@ impl WidgetRuntime {
                     WidgetChipSpec::Custom {
                         label: error
                             .clone()
-                            .unwrap_or_else(|| loc::t("AiUsageStatusLoading")),
+                            .unwrap_or_else(|| loc::t(loc::Key::AiUsageStatusLoading).to_owned()),
                         value: if error.is_some() { "—" } else { "…" }.to_owned(),
                         ratio: None,
                         icon: fallback_icon,
@@ -554,7 +623,7 @@ impl WidgetRuntime {
                     opentaskbar_design::remaining_quota_ratio(used),
                 )
             };
-            return match ai.id {
+            let spec = match ai.id {
                 "aiusage_claude" | "aiusage_codex" | "aiusage_ollama"
                     if ai.id != "aiusage_ollama" || !snap.windows.is_empty() =>
                 {
@@ -569,13 +638,13 @@ impl WidgetRuntime {
                         win.map_or_else(|| "—".to_owned(), |w| w.live_reset_text(now_secs))
                     };
                     let s_row = (
-                        loc::t("AiUsageSessionShort"),
+                        loc::t(loc::Key::AiUsageSessionShort).to_owned(),
                         s_used,
                         s_used.map_or(pal.text_secondary, bar_accent),
                         reset(s_win),
                     );
                     let w_row = (
-                        loc::t("AiUsageWeeklyShort"),
+                        loc::t(loc::Key::AiUsageWeeklyShort).to_owned(),
                         w_used,
                         w_used.map_or(pal.text_secondary, bar_accent),
                         reset(w_win),
@@ -626,47 +695,7 @@ impl WidgetRuntime {
                     }
                 }
                 "aiusage_opencode" => {
-                    let order_labels = match ring {
-                        AiUsageRing::Weekly => ["7d", "30d", "5h"],
-                        AiUsageRing::Session | AiUsageRing::Highest | AiUsageRing::Unknown => {
-                            ["5h", "7d", "30d"]
-                        }
-                    };
-                    let mut cols: Vec<(String, String, Option<f32>, Rgb, String)> = order_labels
-                        .into_iter()
-                        .map(|lbl| {
-                            if let Some(w) = snap.windows.iter().find(|w| w.label == lbl) {
-                                let col = bar_accent(w.used);
-                                (
-                                    lbl.to_owned(),
-                                    format_percent(
-                                        (opentaskbar_design::remaining_quota_ratio(w.used) * 100.0)
-                                            .round() as u32,
-                                    ),
-                                    Some(w.used),
-                                    col,
-                                    w.reset_text.clone(),
-                                )
-                            } else {
-                                (
-                                    lbl.to_owned(),
-                                    "—".to_owned(),
-                                    None,
-                                    pal.text_secondary,
-                                    "—".to_owned(),
-                                )
-                            }
-                        })
-                        .collect();
-                    if ring == AiUsageRing::Highest {
-                        cols.sort_by(|a, b| match (a.2, b.2) {
-                            (Some(a), Some(b)) => b.total_cmp(&a),
-                            (Some(_), None) => std::cmp::Ordering::Less,
-                            (None, Some(_)) => std::cmp::Ordering::Greater,
-                            (None, None) => std::cmp::Ordering::Equal,
-                        });
-                    }
-                    WidgetChipSpec::AiOpenCode { columns: cols }
+                    crate::opencode::build_opencode_chip_spec(&snap, settings, &pal)
                 }
                 "aiusage_copilot" => {
                     let brand = ai_provider_color_for_theme("aiusage_copilot", is_dark);
@@ -685,9 +714,9 @@ impl WidgetRuntime {
                         WidgetChipSpec::AiCopilot {
                             value_text: "—".to_owned(),
                             meta_text: if snap.has_cred {
-                                loc::t("SystemDataUnavailable")
+                                loc::t(loc::Key::SystemDataUnavailable).to_owned()
                             } else {
-                                loc::t("AiUsageStatusSignIn")
+                                loc::t(loc::Key::AiUsageStatusSignIn).to_owned()
                             },
                             used: None,
                             bar_color: brand,
@@ -711,12 +740,21 @@ impl WidgetRuntime {
                     percent: telemetry::AiPercentMode::Off,
                 },
             };
+            let style = settings.ai_widget_style(ai.id);
+            if style.appearance.is_original() {
+                return spec;
+            }
+            return WidgetChipSpec::AiStyled {
+                base: Box::new(spec),
+                appearance: style.appearance,
+                show_reset: style.show_reset,
+            };
         }
 
         match id {
             "worldclock" => {
                 let city = self.worldclock_chip_city(raw_id, settings);
-                let now = telemetry::live_city_time(city);
+                let now = self.live_city_time(city);
                 WidgetChipSpec::WorldClock {
                     code: now.city.code.to_owned(),
                     city: now.city.name.to_owned(),
@@ -728,23 +766,32 @@ impl WidgetRuntime {
             }
             "clock" => clock_chip_spec(settings),
             "weather" => {
-                // Only the flyout needs the forecast vectors and hourly labels.
+                // Opt-in styled appearances read cached metrics already fetched for the flyout.
                 let cache = self.weather_cache_for_widget(raw_id, settings);
-                let (available, loading, kind, city, condition, formatted_temp, formatted_range) =
-                    cache
-                        .lock()
-                        .map(|snap| {
-                            (
-                                !snap.temp_c.is_empty(),
-                                snap.loading,
-                                snap.kind,
-                                snap.city.clone(),
-                                snap.condition.clone(),
-                                weather_temperature(&snap, settings),
-                                weather_range(&snap, settings),
-                            )
-                        })
-                        .unwrap_or_default();
+                let (
+                    available,
+                    loading,
+                    kind,
+                    city,
+                    condition,
+                    formatted_temp,
+                    formatted_range,
+                    style,
+                ) = cache
+                    .lock()
+                    .map(|snap| {
+                        (
+                            !snap.temp_c.is_empty(),
+                            snap.loading,
+                            snap.kind,
+                            snap.city.clone(),
+                            snap.condition.clone(),
+                            weather_temperature(&snap, settings),
+                            weather_range(&snap, settings),
+                            crate::weather_style::build_weather_style_data(&snap, settings),
+                        )
+                    })
+                    .unwrap_or_default();
                 let place = if city.is_empty() {
                     settings.weather_city_for_widget(raw_id).unwrap_or_default()
                 } else {
@@ -753,9 +800,9 @@ impl WidgetRuntime {
                 let condition = if available {
                     condition
                 } else if loading {
-                    loc::t("WeatherLoading").to_owned()
+                    loc::t(loc::Key::WeatherLoading).to_owned()
                 } else {
-                    loc::t("WeatherUnavailable").to_owned()
+                    loc::t(loc::Key::WeatherUnavailable).to_owned()
                 };
                 let icon_color = weather_icon_color(kind, is_dark);
                 WidgetChipSpec::Weather {
@@ -772,37 +819,16 @@ impl WidgetRuntime {
                     place,
                     condition,
                     today_range: (!formatted_range.is_empty()).then_some(formatted_range),
+                    style,
                 }
             }
             "currency" => {
                 // `raw_id` keeps the pair of an additional `currency:<BASE>-<QUOTE>` chip.
-                let display = self.currency_widget_display(raw_id, settings);
-                WidgetChipSpec::Currency {
-                    pair: display.pair,
-                    rate: display.rate,
-                    change: display.change,
-                    change_positive: display.change_positive,
-                    stale: display.stale,
-                    status: loc::t(display.status_key),
-                }
+                currency_spec(self.currency_widget_display(raw_id, settings))
             }
             "crypto" => self.crypto_chip(raw_id, settings, false),
             "stockmarket" => {
-                let display = self.stock_market_widget_display(raw_id, settings, false);
-                let icon = opentaskbar_design::brand_paths::stock_brand_path(&display.symbol)
-                    .map_or(WidgetIcon::Glyph(0xE9D9), |path| {
-                        WidgetIcon::PathData(path.to_owned())
-                    });
-                WidgetChipSpec::StockMarket {
-                    icon,
-                    symbol: display.symbol,
-                    price: display.price,
-                    change: display.change,
-                    change_positive: display.change_positive,
-                    freshness: display.freshness,
-                    stale: display.stale,
-                    status: loc::t(display.status_key),
-                }
+                stock_market_spec(self.stock_market_widget_display(raw_id, settings, false))
             }
             "gitstatus" => self.gitstatus_dev_pill(raw_id),
             "githubactivity" => self.githubactivity_pr_issues_chip(raw_id),
@@ -815,22 +841,26 @@ impl WidgetRuntime {
                 let address = account.map(|acct| acct.address.clone()).unwrap_or_default();
                 let unread_count =
                     account.and_then(|acct| acct.unread_count.filter(|_| !acct.stale));
+                let [sign_in_label, settings_label] = loc::t([
+                    loc::Key::EmailSignInRequired,
+                    loc::Key::EmailGoToSettingsShort,
+                ]);
                 WidgetChipSpec::Email {
                     provider,
                     address,
                     unread_count,
                     signed_out,
-                    sign_in_label: loc::t("EmailSignInRequired"),
-                    settings_label: loc::t("EmailGoToSettingsShort"),
+                    sign_in_label,
+                    settings_label,
                 }
             }
             "dayprogress" => {
                 let (day, _, _, left) = day_progress_metrics();
-                let left_suffix = loc::t_fmt("WidgetDurationHour", &[&left.to_string()]);
+                let left_suffix = loc::t(loc::Key::WidgetDurationHour.arg(&left.to_string()));
                 WidgetChipSpec::DayProgress {
                     ratio: day,
                     percent: day_progress_percent_text(day),
-                    unit: format!("{} · {left_suffix}", loc::t("DayProgressUnit")),
+                    unit: format!("{} · {left_suffix}", loc::t(loc::Key::DayProgressUnit)),
                     mode: settings.period_progress_chip_mode("dayprogress"),
                 }
             }
@@ -853,7 +883,7 @@ impl WidgetRuntime {
                         detail.year_remaining_days(),
                     ),
                 };
-                let left_suffix = loc::t_fmt("WidgetDurationDay", &[&left_days.to_string()]);
+                let left_suffix = loc::t(loc::Key::WidgetDurationDay.arg(&left_days.to_string()));
                 WidgetChipSpec::DayProgress {
                     ratio,
                     percent: day_progress_percent_text(ratio),
@@ -897,9 +927,9 @@ impl WidgetRuntime {
                 };
                 let available = moment.is_some();
                 let status = if !configured {
-                    Some(loc::t("PrayerChooseCity").to_owned())
+                    Some(loc::t(loc::Key::PrayerChooseCity).to_owned())
                 } else if !available && self.prayer_fetching_for(raw_id, settings) {
-                    Some(loc::t("PrayerStatusFetching").to_owned())
+                    Some(loc::t(loc::Key::PrayerStatusFetching).to_owned())
                 } else if !available {
                     let key = self
                         .prayer_error_status_key_for(raw_id, settings)
@@ -956,67 +986,155 @@ impl WidgetRuntime {
             }
             "stats" => {
                 let pal = opentaskbar_design::active_palette(is_dark);
+                let appearance = settings.stats_appearance.resolved();
+                let alert_colors = settings.stats_alert_colors;
                 let show_cpu = settings.stats_meters & 1 != 0;
                 let show_ram = settings.stats_meters & 2 != 0;
                 let show_gpu = settings.stats_meters & 16 != 0;
                 let show_gpu_temp = settings.stats_meters & 32 != 0;
                 let gpu_ready = gpu_metrics_visible(self.gpu_samples, self.gpu_misses);
+                let [cpu_label, ram_label, gpu_label] = loc::t([
+                    loc::Key::StatsCpuShort,
+                    loc::Key::StatsRamShort,
+                    loc::Key::StatsGpuShort,
+                ]);
+                let unit = settings.effective_stats_temperature_unit();
                 let mut columns = Vec::with_capacity(4);
-                if show_cpu {
-                    columns.push(SystemStatColumn {
-                        label: loc::t("StatsCpuShort"),
-                        value_text: format_percent(self.cpu_pct),
-                        ratio: (self.cpu_pct as f32 / 100.0).clamp(0.0, 1.0),
-                        bar_color: threshold_color(&pal, self.cpu_pct, pal.widget_blue),
-                        warm_text: self.cpu_pct >= 85,
-                    });
-                }
-                if show_ram {
-                    columns.push(SystemStatColumn {
-                        label: loc::t("StatsRamShort"),
-                        value_text: format_percent(self.ram_pct),
-                        ratio: (self.ram_pct as f32 / 100.0).clamp(0.0, 1.0),
-                        bar_color: threshold_color(&pal, self.ram_pct, pal.widget_accent),
-                        warm_text: self.ram_pct >= 85,
-                    });
-                }
-                if show_gpu && gpu_ready {
-                    columns.push(SystemStatColumn {
-                        label: loc::t("StatsGpuShort"),
-                        value_text: format_percent(self.gpu_pct),
-                        ratio: (self.gpu_pct as f32 / 100.0).clamp(0.0, 1.0),
-                        bar_color: threshold_color(&pal, self.gpu_pct, pal.success),
-                        warm_text: self.gpu_pct >= 85,
-                    });
-                }
-                if show_gpu_temp && let Some(c) = self.gpu_temp_c {
-                    let unit = weather_unit(settings);
-                    let unit_lbl = match unit {
-                        opentaskbar_core::settings::TemperatureUnit::Celsius
-                        | opentaskbar_core::settings::TemperatureUnit::Unknown => {
-                            loc::t("GpuCelsius")
+                let mut histories = Vec::new();
+                let mut temp_text = None;
+
+                if appearance.is_original() {
+                    if show_cpu {
+                        columns.push(SystemStatColumn {
+                            label: cpu_label,
+                            value_text: format_percent(self.cpu_pct),
+                            ratio: (self.cpu_pct as f32 / 100.0).clamp(0.0, 1.0),
+                            bar_color: threshold_color(&pal, self.cpu_pct, pal.widget_blue),
+                            warm_text: self.cpu_pct >= 85,
+                        });
+                    }
+                    if show_ram {
+                        columns.push(SystemStatColumn {
+                            label: ram_label,
+                            value_text: format_percent(self.ram_pct),
+                            ratio: (self.ram_pct as f32 / 100.0).clamp(0.0, 1.0),
+                            bar_color: threshold_color(&pal, self.ram_pct, pal.widget_accent),
+                            warm_text: self.ram_pct >= 85,
+                        });
+                    }
+                    if show_gpu && gpu_ready {
+                        columns.push(SystemStatColumn {
+                            label: gpu_label,
+                            value_text: format_percent(self.gpu_pct),
+                            ratio: (self.gpu_pct as f32 / 100.0).clamp(0.0, 1.0),
+                            bar_color: threshold_color(&pal, self.gpu_pct, pal.success),
+                            warm_text: self.gpu_pct >= 85,
+                        });
+                    }
+                    if show_gpu_temp && let Some(c) = self.gpu_temp_c {
+                        let unit_lbl = match unit {
+                            opentaskbar_core::settings::TemperatureUnit::Celsius
+                            | opentaskbar_core::settings::TemperatureUnit::Unknown => {
+                                loc::t(loc::Key::GpuCelsius)
+                            }
+                            opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
+                                loc::t(loc::Key::GpuFahrenheit)
+                            }
+                        };
+                        let temp_bar_color = match self.gpu_thermal_state {
+                            2 => pal.danger,
+                            1 => pal.warning,
+                            _ => pal.success,
+                        };
+                        columns.push(SystemStatColumn {
+                            label: unit_lbl,
+                            value_text: telemetry::format_temperature(f64::from(c), unit),
+                            ratio: (c as f32 / 100.0).clamp(0.0, 1.0),
+                            bar_color: temp_bar_color,
+                            warm_text: self.gpu_thermal_state >= 1,
+                        });
+                    }
+                } else {
+                    let want_history =
+                        appearance == opentaskbar_core::settings::SystemStatsAppearance::Sparklines;
+                    let cpu_base = (0x3b, 0x8e, 0xf3);
+                    let ram_base = (0x2a, 0xb5, 0x8a);
+                    let gpu_base = (0x8b, 0x75, 0xf6);
+                    if show_cpu {
+                        columns.push(SystemStatColumn {
+                            label: cpu_label,
+                            value_text: format_percent(self.cpu_pct),
+                            ratio: (self.cpu_pct as f32 / 100.0).clamp(0.0, 1.0),
+                            bar_color: resource_styles::stats_opt_in_tone(
+                                &pal,
+                                self.cpu_pct,
+                                cpu_base,
+                                alert_colors,
+                            ),
+                            warm_text: alert_colors && self.cpu_pct >= 80,
+                        });
+                        if want_history {
+                            histories.push(resource_styles::trailing_sparkline_samples(
+                                &self.stats.cpu_history.as_vec(),
+                            ));
                         }
-                        opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
-                            loc::t("GpuFahrenheit")
+                    }
+                    if show_ram {
+                        columns.push(SystemStatColumn {
+                            label: ram_label,
+                            value_text: format_percent(self.ram_pct),
+                            ratio: (self.ram_pct as f32 / 100.0).clamp(0.0, 1.0),
+                            bar_color: resource_styles::stats_opt_in_tone(
+                                &pal,
+                                self.ram_pct,
+                                ram_base,
+                                alert_colors,
+                            ),
+                            warm_text: alert_colors && self.ram_pct >= 80,
+                        });
+                        if want_history {
+                            histories.push(resource_styles::trailing_sparkline_samples(
+                                &self.stats.ram_history.as_vec(),
+                            ));
                         }
-                    };
-                    let temp_bar_color = match self.gpu_thermal_state {
-                        2 => pal.danger,
-                        1 => pal.warning,
-                        _ => pal.success,
-                    };
-                    columns.push(SystemStatColumn {
-                        label: unit_lbl,
-                        value_text: telemetry::format_temperature(f64::from(c), unit),
-                        ratio: (c as f32 / 100.0).clamp(0.0, 1.0),
-                        bar_color: temp_bar_color,
-                        warm_text: self.gpu_thermal_state >= 1,
-                    });
+                    }
+                    if show_gpu && gpu_ready {
+                        columns.push(SystemStatColumn {
+                            label: gpu_label,
+                            value_text: format_percent(self.gpu_pct),
+                            ratio: (self.gpu_pct as f32 / 100.0).clamp(0.0, 1.0),
+                            bar_color: resource_styles::stats_opt_in_tone(
+                                &pal,
+                                self.gpu_pct,
+                                gpu_base,
+                                alert_colors,
+                            ),
+                            warm_text: alert_colors && self.gpu_pct >= 80,
+                        });
+                        if want_history {
+                            histories.push(resource_styles::trailing_sparkline_samples(
+                                &self.stats.gpu_history.as_vec(),
+                            ));
+                        }
+                    }
+                    if show_gpu_temp && let Some(c) = self.gpu_temp_c {
+                        temp_text = Some(telemetry::format_temperature(f64::from(c), unit));
+                    }
                 }
-                WidgetChipSpec::SystemStats { columns }
+                WidgetChipSpec::SystemStats {
+                    columns,
+                    appearance,
+                    alert_colors,
+                    temp_text,
+                    temp_alert: self.gpu_thermal_state,
+                    histories,
+                }
             }
             "netspeed" => {
-                let down = network_speed_text(self.net.rx_bps);
+                let unit = settings.net_speed_unit.resolved();
+                let decimals = settings.net_speed_show_decimals;
+                let down = network_speed_text_with(self.net.rx_bps, unit, decimals);
+                let up = network_speed_text_with(self.net.tx_bps, unit, decimals);
                 let peak = self
                     .net_down_history
                     .iter()
@@ -1035,16 +1153,32 @@ impl WidgetRuntime {
                     .iter()
                     .map(|&v| (v as f32 / peak).clamp(0.0, 1.0))
                     .collect();
+                let down_ratio = down_history
+                    .last()
+                    .copied()
+                    .or_else(|| self.net.rx_bps.map(|v| (v as f32 / peak).clamp(0.0, 1.0)))
+                    .unwrap_or(0.0);
+                let up_ratio = up_history
+                    .last()
+                    .copied()
+                    .or_else(|| self.net.tx_bps.map(|v| (v as f32 / peak).clamp(0.0, 1.0)))
+                    .unwrap_or(0.0);
+                let down_dominant = self.net.rx_bps.unwrap_or(0) >= self.net.tx_bps.unwrap_or(0);
                 WidgetChipSpec::NetSpeed {
                     down,
-                    up: network_speed_text(self.net.tx_bps),
+                    up,
                     down_history,
                     up_history,
                     compact: netspeed_compact(settings),
+                    appearance: settings.net_speed_appearance.resolved(),
+                    show_icon: settings.net_speed_show_icon,
+                    down_ratio,
+                    up_ratio,
+                    down_dominant,
                 }
             }
             "battery" => {
-                let b = sample_battery();
+                let b = self.battery_info();
                 let wave_phase = battery_wave_phase(
                     settings,
                     b.has_battery,
@@ -1059,56 +1193,45 @@ impl WidgetRuntime {
                 }
             }
             "bluetoothbattery" => {
-                let ignored = setting_string_list(settings, "IgnoredWirelessDevices");
-                let kind_overrides = telemetry::parse_bluetooth_kind_overrides(
-                    setting_value(settings, "WirelessBatteryKindOverrides").as_ref(),
-                );
-                let low_threshold = setting_i64(
-                    settings,
-                    "WirelessBatteryLowThreshold",
-                    i64::from(settings.wireless_battery_low_threshold.max(0)),
-                )
-                .max(0) as u32;
-                let devices: Vec<(telemetry::BluetoothDeviceKind, u32, bool, bool, bool)> = self
-                    .bt_battery
-                    .lock()
-                    .ok()
-                    .map(|g| {
-                        g.devices
-                            .iter()
-                            .filter(|d| !bt_is_ignored(&ignored, d))
-                            .take(BLUETOOTH_MAX_TILES)
-                            .map(|d| {
-                                // A retained last-known level never shows the live low-battery
-                                // or charging accent.
-                                let live = d.is_live();
-                                let kind =
-                                    telemetry::resolve_bluetooth_device_kind(d, &kind_overrides);
-                                (
-                                    kind,
-                                    d.percent,
-                                    live && low_threshold > 0 && d.percent <= low_threshold,
-                                    live && d.charging,
-                                    !live,
-                                )
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                WidgetChipSpec::Bluetooth { devices }
+                let appearance = settings.wireless_battery_appearance.resolved();
+                let shelf = opentaskbar_ui::layout::size_profile(settings).shelf;
+                let tier =
+                    opentaskbar_ui::chip_spec::WirelessBatterySizeTier::from_shelf_dips(shelf);
+                let devices = self.bluetooth_chip_devices(settings);
+                WidgetChipSpec::Bluetooth {
+                    appearance,
+                    tier,
+                    devices,
+                }
             }
             "storage" => {
+                let appearance = settings.storage_appearance.resolved();
                 let primary_only = setting_bool(settings, "StorageCompactMode", false);
                 let density_compact =
                     opentaskbar_core::settings::resolve_widget_density(settings, "storage")
                         == WidgetDensityMode::Compact;
-                let (drives, ratios) = build_storage_chip_drives(
-                    self.poll_snapshot.fixed_drives(),
-                    primary_only,
-                    density_compact,
-                );
+                let (drives, ratios, entries, all_entries, show_all_drives) = {
+                    let snapshot = self.poll_snapshot();
+                    let fixed = snapshot.fixed_drives();
+                    let (drives, ratios) =
+                        build_storage_chip_drives(fixed, primary_only, density_compact);
+                    let (entries, all_entries, show_all_drives) = if appearance.is_original() {
+                        (Vec::new(), Vec::new(), false)
+                    } else {
+                        resource_styles::build_storage_entries(fixed, settings)
+                    };
+                    drop(snapshot);
+                    (drives, ratios, entries, all_entries, show_all_drives)
+                };
                 set_chip_storage_ratios(ratios);
-                WidgetChipSpec::Storage { drives }
+                WidgetChipSpec::Storage {
+                    drives,
+                    appearance,
+                    entries,
+                    all_entries,
+                    alert_colors: settings.storage_alert_colors,
+                    show_all_drives,
+                }
             }
             "media" => {
                 let snap = self.media_snapshot();
@@ -1148,11 +1271,15 @@ impl WidgetRuntime {
                     } else {
                         None
                     },
+                    style: settings.media_chip_style(),
+                    title_width: settings.media_title_width(),
+                    adaptive_bg_enabled: settings.media_adaptive_background_enabled(),
+                    color_intensity: settings.media_color_intensity(),
                 });
                 let title = if has_media {
                     snap.title
                 } else {
-                    loc::t("MediaNothingPlaying")
+                    loc::t(loc::Key::MediaNothingPlaying).to_owned()
                 };
                 let (position_text, duration_text) = if timeline_ready {
                     let dur_u64 = dur_f64.round().max(0.0) as u64;
@@ -1162,7 +1289,7 @@ impl WidgetRuntime {
                         media_ext::format_clock(dur_u64),
                     )
                 } else if has_media && snap.timeline_status.is_live() {
-                    (loc::t("MediaLive"), String::new())
+                    (loc::t(loc::Key::MediaLive).to_owned(), String::new())
                 } else {
                     (String::new(), String::new())
                 };
@@ -1189,6 +1316,18 @@ impl WidgetRuntime {
                     show_percent: settings.brightness_show_percent(),
                 }
             }
+            "powermode" => self
+                .power_mode
+                .lock()
+                .map(|mut ctrl| ctrl.chip_spec_for(settings))
+                .unwrap_or_else(|_| WidgetChipSpec::PowerMode {
+                    mode: opentaskbar_ui::chip_spec::PowerModeChipLevel::Balanced,
+                    appearance: settings.power_mode_appearance.resolved(),
+                    color_emphasis: settings.power_mode_color_emphasis,
+                    label: "—".into(),
+                    source_label: "".into(),
+                    available: false,
+                }),
             "quicksettings" => {
                 let modules = self
                     .quick_settings_modules(settings)
@@ -1240,13 +1379,13 @@ impl WidgetRuntime {
                 let count = notes.len();
                 drop(store);
                 WidgetChipSpec::IslandProductivity(island_productivity::ProductivityChip::Notes {
-                    latest: latest.unwrap_or_else(|| loc::t("WidgetQuickNotes")),
+                    latest: latest.unwrap_or_else(|| loc::t(loc::Key::WidgetQuickNotes).to_owned()),
                     count,
                 })
             }
             "todo" => {
                 let (active_task, remaining_count) = self.local_widget_store.lock().map_or_else(
-                    |_| (loc::t("LocalWidgetDataError"), 0usize),
+                    |_| (loc::t(loc::Key::LocalWidgetDataError).to_owned(), 0usize),
                     |store| {
                         let tasks = store
                             .data()
@@ -1254,16 +1393,17 @@ impl WidgetRuntime {
                             .unwrap_or_default();
                         let remaining: Vec<_> =
                             tasks.iter().filter(|task| !task.completed).collect();
-                        let title = remaining
-                            .first()
-                            .map_or_else(|| loc::t("TodoAllClear"), |task| task.title.clone());
+                        let title = remaining.first().map_or_else(
+                            || loc::t(loc::Key::TodoAllClear).to_owned(),
+                            |task| task.title.clone(),
+                        );
                         (title, remaining.len())
                     },
                 );
                 let remaining_label = if remaining_count == 0 {
-                    loc::t("TodoAllClear")
+                    loc::t(loc::Key::TodoAllClear).to_owned()
                 } else {
-                    loc::t_fmt("TodoRemainingCount", &[&remaining_count.to_string()])
+                    loc::t(loc::Key::TodoRemainingCount.arg(&remaining_count.to_string()))
                 };
                 WidgetChipSpec::Todo {
                     active_task,
@@ -1273,7 +1413,12 @@ impl WidgetRuntime {
             }
             "filedrop" => {
                 let (count_label, types_summary) = self.local_widget_store.lock().map_or_else(
-                    |_| (loc::t("LocalWidgetDataError"), String::new()),
+                    |_| {
+                        (
+                            loc::t(loc::Key::LocalWidgetDataError).to_owned(),
+                            String::new(),
+                        )
+                    },
                     |store| {
                         let entries = store
                             .data()
@@ -1281,11 +1426,9 @@ impl WidgetRuntime {
                             .unwrap_or_default();
                         let count = entries.len();
                         let count_label = if count == 0 {
-                            loc::t("FileDropEmpty")
-                        } else if count == 1 {
-                            loc::t_fmt("FileDropCountOne", &[&count.to_string()])
+                            loc::t(loc::Key::FileDropEmpty).to_owned()
                         } else {
-                            loc::t_fmt("FileDropCountMany", &[&count.to_string()])
+                            loc::t("FileDropCount".count(count as i64))
                         };
                         let mut exts: Vec<String> = Vec::new();
                         for entry in &entries {
@@ -1316,7 +1459,7 @@ impl WidgetRuntime {
                 } else {
                     WidgetChipSpec::IslandProductivity(
                         island_productivity::ProductivityChip::Clipboard {
-                            latest: loc::t("DetailClipboardNoHistory"),
+                            latest: loc::t(loc::Key::DetailClipboardNoHistory).to_owned(),
                         },
                     )
                 }
@@ -1345,10 +1488,22 @@ impl WidgetRuntime {
                 let snapshot = self.awake.snapshot(settings, Instant::now());
                 WidgetChipSpec::Awake {
                     mood: snapshot.mood,
-                    label: loc::t("AwakeChipLabel"),
+                    label: loc::t(loc::Key::AwakeChipLabel),
                     remaining: awake::remaining_label(&snapshot),
                     keep_display: snapshot.keep_display,
                 }
+            }
+            "screentime" => {
+                let today = opentaskbar_widgets::screen_time::local_now().0;
+                let icon_rev = self.screen_time_icon_rev.load(Ordering::Relaxed);
+                let guard = self
+                    .screen_time
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.screen_time_chip
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(guard.as_ref(), today, icon_rev, settings)
             }
             "twitch" => {
                 let configured_channels = twitch_channels(settings);
@@ -1473,11 +1628,11 @@ impl WidgetRuntime {
                     brand_color: ai_provider_color_for_theme(platform.widget_id(), is_dark),
                     handle,
                     primary_count,
-                    primary_label: loc::t(platform.primary_label_key()),
+                    primary_label: loc::t(platform.primary_label_key()).to_owned(),
                     secondary_count,
                     secondary_label: platform
                         .has_following()
-                        .then(|| loc::t("SocialFollowingShort")),
+                        .then(|| loc::t(loc::Key::SocialFollowingShort).to_owned()),
                     configured,
                 }
             }
@@ -1503,12 +1658,7 @@ impl WidgetRuntime {
     /// Concise reference-style tooltip above each hovered widget.
     /// Per-frame accessor. The expensive path (COM device name, disk queries, file checks)
     /// runs at most twice per second for the same sub-button instead of on every VSync.
-    pub fn hover_tooltip(
-        &mut self,
-        id: &'static str,
-        sub: Option<u8>,
-        settings: &DockSettings,
-    ) -> &str {
+    pub fn hover_tooltip(&mut self, id: &str, sub: Option<u8>, settings: &DockSettings) -> &str {
         let now = Instant::now();
         let settings_key = tooltip_settings_key(settings);
         let cached = self.tooltip_text.as_ref().is_some_and(|c| {
@@ -1520,7 +1670,7 @@ impl WidgetRuntime {
         if !cached {
             let text = self.build_hover_tooltip(id, sub, settings);
             self.tooltip_text = Some(TooltipTextCache {
-                id,
+                id: id.to_owned(),
                 sub,
                 settings_key,
                 text,
@@ -1532,20 +1682,104 @@ impl WidgetRuntime {
             .map_or("", |cache| cache.text.as_str())
     }
 
-    /// Names of the devices the BluetoothBattery chip shows, in tile order.
-    pub fn shown_bluetooth_device_names(&self, settings: &DockSettings) -> Vec<String> {
-        let ignored = setting_string_list(settings, "IgnoredWirelessDevices");
-        self.bt_battery
+    /// Builds the grouped, filtered wireless device rows shared by the dock chip,
+    /// width calculator, and hover tooltips across all 6 appearances.
+    pub fn bluetooth_chip_devices(
+        &self,
+        settings: &DockSettings,
+    ) -> Vec<opentaskbar_ui::chip_spec::BluetoothChipDevice> {
+        use opentaskbar_ui::chip_spec::{BluetoothChipDevice, WirelessChipState};
+        let ignored = &settings.ignored_wireless_devices;
+        let low_threshold = settings.wireless_battery_low_threshold.max(0) as u32;
+        let raw_visible: Vec<telemetry::BluetoothBatteryDevice> = self
+            .bt_battery
             .lock()
+            .ok()
             .map(|g| {
                 g.devices
                     .iter()
-                    .filter(|d| !bt_is_ignored(&ignored, d))
-                    .take(BLUETOOTH_MAX_TILES)
-                    .map(|d| d.name.clone())
+                    .filter(|d| !bt_is_ignored(ignored, d))
+                    .cloned()
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if raw_visible.is_empty() {
+            return Vec::new();
+        }
+        let kind_overrides = telemetry::parse_bluetooth_kind_overrides(
+            setting_value(settings, "WirelessBatteryKindOverrides").as_ref(),
+        );
+        let grouped = opentaskbar_widgets::wireless_history::group_wireless_devices(&raw_visible);
+        grouped
+            .into_iter()
+            .map(|g| {
+                let probe = telemetry::BluetoothBatteryDevice {
+                    id: g.id.clone(),
+                    name: g.name.clone(),
+                    percent: u32::from(g.percent),
+                    kind: g.kind,
+                    source_label: g.source_label.clone(),
+                    charging: g.charging,
+                    stale: g.stale,
+                    connected: g.connected,
+                    sampled_at: g.sampled_at,
+                    secondary_level: None,
+                };
+                let kind = telemetry::resolve_bluetooth_device_kind(&probe, &kind_overrides);
+                let live = g.connected && !g.stale;
+                let pct = u32::from(g.percent);
+                let classic_low = live && low_threshold > 0 && pct <= low_threshold;
+                let state = if !live {
+                    if g.stale {
+                        WirelessChipState::Sleeping
+                    } else {
+                        WirelessChipState::Disconnected
+                    }
+                } else if g.charging {
+                    WirelessChipState::Charging
+                } else if pct <= 10 {
+                    WirelessChipState::Critical
+                } else if low_threshold > 0 && pct <= low_threshold {
+                    WirelessChipState::Low
+                } else {
+                    WirelessChipState::Normal
+                };
+                BluetoothChipDevice {
+                    id: g.id,
+                    name: g.name,
+                    kind,
+                    is_earbuds: g.is_earbuds,
+                    percent: pct,
+                    state,
+                    classic_low,
+                    coarse: g.coarse,
+                }
+            })
+            .collect()
+    }
+
+    /// Names of the devices the BluetoothBattery chip shows, in device order.
+    pub fn shown_bluetooth_device_names(&self, settings: &DockSettings) -> Vec<String> {
+        self.bluetooth_chip_devices(settings)
+            .into_iter()
+            .map(|d| d.name)
+            .collect()
+    }
+
+    /// Hover sub-tile index into [`Self::bluetooth_chip_devices`] under `rel_x` DIPs.
+    pub fn bluetooth_tile_at_for(
+        &self,
+        settings: &DockSettings,
+        rel_x: f32,
+        width: f32,
+    ) -> Option<u8> {
+        let appearance = settings.wireless_battery_appearance.resolved();
+        let tier = opentaskbar_ui::chip_spec::WirelessBatterySizeTier::from_shelf_dips(
+            opentaskbar_ui::layout::size_profile(settings).shelf,
+        );
+        let devices = self.bluetooth_chip_devices(settings);
+        opentaskbar_ui::chip_spec::bluetooth_chip_tile_at(appearance, tier, &devices, rel_x, width)
+            .and_then(|idx| u8::try_from(idx).ok())
     }
 
     pub fn build_hover_tooltip(
@@ -1574,7 +1808,7 @@ impl WidgetRuntime {
                 format!(
                     "{} · {}",
                     telemetry::market_display_ticker(&symbol),
-                    loc::t("MarketsLoading")
+                    loc::t(loc::Key::MarketsLoading)
                 )
             };
         }
@@ -1630,26 +1864,14 @@ impl WidgetRuntime {
                 }
                 return format!("{} · {count_text} {metric}", analytics.name);
             }
-            let status = if !telemetry::analytics_has_api_key(analytics.id) {
-                loc::t("AnalyticsApiKeyMissing")
-            } else if analytics.requires_site_id
-                && telemetry::plausible_site_id(settings).is_empty()
-            {
-                loc::t("AnalyticsSiteMissing")
-            } else if snap.loading {
-                loc::t("AiUsageStatusLoading")
-            } else if let Some(err) = snap.error {
-                loc::t(err.status_key())
-            } else {
-                loc::t("AnalyticsStatusUnavailable")
-            };
+            let status = analytics_status(analytics, &snap, settings);
             return format!("{} · {status}", analytics.name);
         }
         if let Some(ai) = telemetry::ai_provider_meta(id) {
-            let status = if telemetry::ai_provider_detected(ai.id) {
-                loc::t("AiUsageAccountConnected")
+            let status = if self.cached_ai_provider_detected(ai.id) {
+                loc::t(loc::Key::AiUsageAccountConnected)
             } else {
-                loc::t("AiUsageStatusSignIn")
+                loc::t(loc::Key::AiUsageStatusSignIn)
             };
             return format!("{} · {status}", ai.name);
         }
@@ -1657,7 +1879,7 @@ impl WidgetRuntime {
         // so resolve them before the literal-id match below.
         if canonical_widget_id(id) == "worldclock" {
             let city = self.worldclock_chip_city(id, settings);
-            let now = telemetry::live_city_time(city);
+            let now = self.live_city_time(city);
             return format!(
                 "{} · {} ({}) · {}",
                 now.city.name,
@@ -1672,7 +1894,7 @@ impl WidgetRuntime {
             let display = email_activity_display_from_shared(&self.email_activity);
             return match email::email_account_for_page(&display, id) {
                 Some(account) => format!("{} · {}", account.address, email_unread_text(account)),
-                None => loc::t(display.state_key),
+                None => loc::t(display.state_key).to_owned(),
             };
         }
         // Per-location chips (`weather@<slug>`, `prayer@<slug>`) keep their own
@@ -1683,7 +1905,7 @@ impl WidgetRuntime {
                     let cache = self.weather_cache_for_widget(id, settings);
                     return weather_tooltip(&cache, settings).unwrap_or_else(|| {
                         let city = settings.weather_city_for_widget(id).unwrap_or_default();
-                        loc::t_fmt("WeatherTooltip", &[&city])
+                        loc::t(loc::Key::WeatherTooltip.arg(&city))
                     });
                 }
                 "prayer" => {
@@ -1713,12 +1935,12 @@ impl WidgetRuntime {
                     }
                     return if self.prayer_chip_location(id, settings).is_some() {
                         if self.prayer_fetching_for(id, settings) {
-                            loc::t("PrayerStatusFetching").to_owned()
+                            loc::t(loc::Key::PrayerStatusFetching).to_owned()
                         } else {
-                            loc::t("PrayerUnavailable").to_owned()
+                            loc::t(loc::Key::PrayerUnavailable).to_owned()
                         }
                     } else {
-                        loc::t("PrayerChooseCity").to_owned()
+                        loc::t(loc::Key::PrayerChooseCity).to_owned()
                     };
                 }
                 _ => {}
@@ -1730,15 +1952,15 @@ impl WidgetRuntime {
                 let has_media = !self.media_snapshot().title.is_empty();
                 if !has_media {
                     match sub {
-                        Some(2 | 3) => loc::t("MediaPlay").to_owned(),
-                        _ => loc::t("DynamicIslandShortMedia").to_owned(),
+                        Some(2 | 3) => loc::t(loc::Key::MediaPlay).to_owned(),
+                        _ => loc::t(loc::Key::DynamicIslandShortMedia).to_owned(),
                     }
                 } else {
                     match sub {
-                        Some(0) => loc::t("MediaPrevious").to_owned(),
-                        Some(1) => loc::t("MediaPlayPause").to_owned(),
-                        Some(2) => loc::t("MediaNext").to_owned(),
-                        _ => loc::t("DynamicIslandShortMedia").to_owned(),
+                        Some(0) => loc::t(loc::Key::MediaPrevious).to_owned(),
+                        Some(1) => loc::t(loc::Key::MediaPlayPause).to_owned(),
+                        Some(2) => loc::t(loc::Key::MediaNext).to_owned(),
+                        _ => loc::t(loc::Key::DynamicIslandShortMedia).to_owned(),
                     }
                 }
             }
@@ -1748,40 +1970,44 @@ impl WidgetRuntime {
                 }),
                 settings,
             ) {
-                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Wifi)) => loc::t_fmt(
-                    "RadioWifiStatus",
-                    &[&radio_label(self.wifi_on, self.radio_loading)],
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Wifi)) => loc::t(
+                    loc::Key::RadioWifiStatus.arg(&radio_label(self.wifi_on, self.radio_loading)),
                 ),
                 Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Ethernet)) => {
-                    loc::t("EthernetConnected")
+                    loc::t(loc::Key::EthernetConnected).to_owned()
                 }
-                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Bluetooth)) => loc::t_fmt(
-                    "RadioBluetoothStatus",
-                    &[&radio_label(self.bluetooth_on, self.radio_loading)],
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Bluetooth)) => loc::t(
+                    loc::Key::RadioBluetoothStatus
+                        .arg(&radio_label(self.bluetooth_on, self.radio_loading)),
                 ),
-                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::NightLight)) => loc::t_fmt(
-                    "NightLightStatus",
-                    &[&if self.night_light_on {
-                        loc::t("QuickOn")
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::NightLight)) => {
+                    loc::t(loc::Key::NightLightStatus.arg(if self.night_light_on {
+                        loc::t(loc::Key::QuickOn)
                     } else {
-                        loc::t("QuickOff")
-                    }],
-                ),
+                        loc::t(loc::Key::QuickOff)
+                    }))
+                }
                 Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Notifications)) => {
                     self.notification_bell.tooltip()
                 }
                 Some(QuickSettingsTarget::Picker(QuickSettingsModule::Bluetooth)) => {
-                    loc::t("BluetoothDevices")
+                    loc::t(loc::Key::BluetoothDevices).to_owned()
                 }
-                Some(QuickSettingsTarget::Picker(_)) => loc::t("QuickAvailableNetworks"),
-                Some(QuickSettingsTarget::Panel) => loc::t("QuickSettingsPanel"),
-                None => loc::t("WidgetQuickSettings"),
+                Some(QuickSettingsTarget::Picker(_)) => {
+                    loc::t(loc::Key::QuickAvailableNetworks).to_owned()
+                }
+                Some(QuickSettingsTarget::Panel) => loc::t(loc::Key::QuickSettingsPanel).to_owned(),
+                None => loc::t(loc::Key::WidgetQuickSettings).to_owned(),
             },
             "screenshot" => sub
                 .and_then(|zone| widget_screenshot::CHIP_MODES.get(usize::from(zone)))
-                .map_or_else(|| loc::t("WidgetScreenshot"), |(label, _)| loc::t(label)),
+                .map_or_else(
+                    || loc::t(loc::Key::WidgetScreenshot),
+                    |(label, _)| loc::t(label),
+                )
+                .to_owned(),
             "quicknotes" | "todo" | "filedrop" => self.local_widget_store.lock().map_or_else(
-                |_| loc::t("LocalWidgetDataError"),
+                |_| loc::t(loc::Key::LocalWidgetDataError).to_owned(),
                 |store| {
                     let (value, label, _) = local_widgets::local_widget_chip_text(
                         &store,
@@ -1792,7 +2018,7 @@ impl WidgetRuntime {
                 },
             ),
             "clipboardhistory" => self.local_widget_store.lock().map_or_else(
-                |_| loc::t("LocalWidgetDataError"),
+                |_| loc::t(loc::Key::LocalWidgetDataError).to_owned(),
                 |store| {
                     let (count, summary, _) = local_widgets::clipboard_history_chip_text(
                         &store,
@@ -1803,11 +2029,11 @@ impl WidgetRuntime {
             ),
             "audio" => {
                 let dev = telemetry::default_audio_device_name(false)
-                    .unwrap_or_else(|| loc::t("AudioOutput").to_owned());
+                    .unwrap_or_else(|| loc::t(loc::Key::AudioOutput).to_owned());
                 if self.audio_muted {
-                    loc::t_fmt("AudioDeviceMuted", &[&dev])
+                    loc::t(loc::Key::AudioDeviceMuted.arg(&dev))
                 } else {
-                    loc::t_fmt("AudioDeviceVolume", &[&dev, &self.audio_vol.to_string()])
+                    loc::t(loc::Key::AudioDeviceVolume.args(&[&dev, &self.audio_vol.to_string()]))
                 }
             }
             "brightness" => {
@@ -1815,20 +2041,20 @@ impl WidgetRuntime {
                 let supported: Vec<&brightness::MonitorBrightness> =
                     snap.monitors.iter().filter(|m| m.is_supported()).collect();
                 match supported.as_slice() {
-                    [] => loc::t("BrightnessDdcUnavailable"),
+                    [] => loc::t(loc::Key::BrightnessDdcUnavailable).to_owned(),
                     [only] => format!("{} · {}", only.name, format_percent(u32::from(only.level))),
                     _ => {
                         let primary_pct = Self::brightness_primary_percent(&snap).unwrap_or(0);
                         let base = format!(
                             "{} · {}",
-                            loc::t_fmt(
-                                "BrightnessDisplayCount",
-                                &[&snap.monitors.len().to_string()]
+                            loc::t(
+                                loc::Key::BrightnessDisplayCount
+                                    .arg(&snap.monitors.len().to_string())
                             ),
                             format_percent(u32::from(primary_pct))
                         );
                         if settings.brightness_unison() {
-                            format!("{base} · {}", loc::t("BrightnessLinked"))
+                            format!("{base} · {}", loc::t(loc::Key::BrightnessLinked))
                         } else {
                             base
                         }
@@ -1836,7 +2062,7 @@ impl WidgetRuntime {
                 }
             }
             "weather" => weather_tooltip(&self.weather, settings)
-                .unwrap_or_else(|| loc::t_fmt("WeatherTooltip", &[&settings.weather_city])),
+                .unwrap_or_else(|| loc::t(loc::Key::WeatherTooltip.arg(&settings.weather_city))),
             "currency" => self.currency_tooltip("currency", settings),
             "crypto" => {
                 let display = crypto_display_from_shared(&self.crypto, settings);
@@ -1879,43 +2105,44 @@ impl WidgetRuntime {
                 format!("{top} · {bottom}")
             }
             "stats" => {
-                let history = self.stats.cpu_history.as_vec();
-                let avg = if history.is_empty() {
-                    0.0
-                } else {
-                    history.iter().sum::<f32>() / history.len() as f32
-                };
-                let gpu = if gpu_metrics_visible(self.gpu_samples, self.gpu_misses) {
-                    match self.gpu_temp_c {
-                        Some(t) => loc::t_fmt(
-                            "StatsGpuTooltipWithTemp",
-                            &[&self.gpu_pct.to_string(), &t.to_string()],
+                // One metric per line: the dock tooltip surface is a multi-line
+                // DirectWrite layout, and a vertical list scans faster than the
+                // single horizontal line (issue #668).
+                let percent = |value: u32| loc::t(loc::Key::Percent.arg(&value.to_string()));
+                let mut lines = vec![format!(
+                    "{} {}",
+                    loc::t(loc::Key::StatsUptime),
+                    self.stats_uptime
+                )];
+                lines.push(format!(
+                    "{} {}",
+                    loc::t(loc::Key::StatsCpuShort),
+                    percent(self.cpu_pct)
+                ));
+                lines.push(format!(
+                    "{} {}",
+                    loc::t(loc::Key::StatsRamShort),
+                    percent(self.ram_pct)
+                ));
+                if gpu_metrics_visible(self.gpu_samples, self.gpu_misses) {
+                    lines.push(match self.gpu_temp_c {
+                        Some(t) => loc::t(
+                            loc::Key::StatsGpuTooltipWithTemp
+                                .args(&[&self.gpu_pct.to_string(), &t.to_string()]),
                         ),
-                        None => loc::t_fmt("StatsGpuTooltip", &[&self.gpu_pct.to_string()]),
-                    }
-                } else {
-                    String::new()
-                };
-                loc::t_fmt(
-                    "StatsTooltip",
-                    &[
-                        &self.cpu_pct.to_string(),
-                        &format!("{avg:.0}"),
-                        &self.ram_pct.to_string(),
-                        &gpu,
-                        &loc::t("StatsUptime"),
-                        &self.stats_uptime,
-                    ],
-                )
+                        None => loc::t(loc::Key::StatsGpuTooltip.arg(&self.gpu_pct.to_string())),
+                    });
+                }
+                lines.join("\n")
             }
             "dayprogress" => {
                 let (day, _, _, left) = day_progress_metrics();
                 format!(
                     "{} · {}",
-                    loc::t("DayProgressUnit"),
-                    loc::t_fmt(
-                        "WidgetDayProgressTooltip",
-                        &[&format!("{:.0}", day * 100.0), &left.to_string()],
+                    loc::t(loc::Key::DayProgressUnit),
+                    loc::t(
+                        loc::Key::WidgetDayProgressTooltip
+                            .args(&[&format!("{:.0}", day * 100.0), &left.to_string()])
                     )
                 )
             }
@@ -1941,9 +2168,9 @@ impl WidgetRuntime {
                 format!(
                     "{} · {}",
                     loc::t(unit_key),
-                    loc::t_fmt(
-                        "WidgetPeriodProgressTooltip",
-                        &[&format!("{:.0}", ratio * 100.0), &left_days.to_string()],
+                    loc::t(
+                        loc::Key::WidgetPeriodProgressTooltip
+                            .args(&[&format!("{:.0}", ratio * 100.0), &left_days.to_string()])
                     )
                 )
             }
@@ -1959,13 +2186,45 @@ impl WidgetRuntime {
                 let snapshot = self.awake.snapshot(settings, Instant::now());
                 format!(
                     "{} · {}",
-                    loc::t("WidgetAwake"),
+                    loc::t(loc::Key::WidgetAwake),
                     awake::status_badge(&snapshot)
                 )
             }
-            "keyboard" => loc::t_fmt("KeyboardLayoutTooltip", &[&self.current_keyboard_code()]),
+            "screentime" => {
+                let today = opentaskbar_widgets::screen_time::local_now().0;
+                let total_secs = self
+                    .screen_time
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().map(|t| t.store().day_total_secs(today)))
+                    .unwrap_or(0);
+                if !settings.screen_time_tracking_enabled() {
+                    format!(
+                        "{} · {}",
+                        loc::t(loc::Key::WidgetScreenTime),
+                        loc::t(loc::Key::WidgetDetailPaused)
+                    )
+                } else {
+                    format!(
+                        "{} · {}",
+                        loc::t(loc::Key::WidgetScreenTime),
+                        flyout::format_screen_time_duration_with(
+                            total_secs,
+                            settings.screen_time_duration_format(),
+                        )
+                    )
+                }
+            }
+            "powermode" => self
+                .power_mode
+                .lock()
+                .map(|mut ctrl| ctrl.tooltip().to_owned())
+                .unwrap_or_else(|_| loc::t("PowerModeUnavailable").to_owned()),
+            "keyboard" => {
+                loc::t(loc::Key::KeyboardLayoutTooltip.arg(&self.current_keyboard_code()))
+            }
             "storage" => self
-                .poll_snapshot
+                .poll_snapshot()
                 .fixed_drives()
                 .iter()
                 .take(3)
@@ -1974,43 +2233,85 @@ impl WidgetRuntime {
                 .join("  |  "),
             "netspeed" => format!(
                 "↓ {} · ↑ {}",
-                network_speed_text(self.net.rx_bps),
-                network_speed_text(self.net.tx_bps)
+                network_speed_text_with(
+                    self.net.rx_bps,
+                    settings.net_speed_unit,
+                    settings.net_speed_show_decimals
+                ),
+                network_speed_text_with(
+                    self.net.tx_bps,
+                    settings.net_speed_unit,
+                    settings.net_speed_show_decimals
+                )
             ),
             "battery" => {
-                let b = sample_battery();
+                let b = self.battery_info();
                 if !b.has_battery {
-                    loc::t("BatteryUnavailable").to_owned()
+                    loc::t(loc::Key::BatteryUnavailable).to_owned()
                 } else if b.charging {
-                    loc::t_fmt("BatteryChargingPercent", &[&b.percent.to_string()])
+                    loc::t(loc::Key::BatteryChargingPercent.arg(&b.percent.to_string()))
                 } else if b.on_ac {
-                    loc::t_fmt("BatteryPluggedIn", &[&b.percent.to_string()])
+                    loc::t(loc::Key::BatteryPluggedIn.arg(&b.percent.to_string()))
                 } else if let Some(secs) = b.life_secs.filter(|&s| s >= 60) {
                     let h = secs / 3600;
                     let m = (secs % 3600) / 60;
                     if h > 0 {
-                        loc::t_fmt(
-                            "BatteryRemainingHours",
-                            &[&b.percent.to_string(), &h.to_string(), &m.to_string()],
-                        )
+                        loc::t(loc::Key::BatteryRemainingHours.args(&[
+                            &b.percent.to_string(),
+                            &h.to_string(),
+                            &m.to_string(),
+                        ]))
                     } else {
-                        loc::t_fmt(
-                            "BatteryRemainingMinutes",
-                            &[&b.percent.to_string(), &m.to_string()],
+                        loc::t(
+                            loc::Key::BatteryRemainingMinutes
+                                .args(&[&b.percent.to_string(), &m.to_string()]),
                         )
                     }
                 } else {
-                    loc::t_fmt("BatteryPercent", &[&b.percent.to_string()])
+                    loc::t(loc::Key::BatteryPercent.arg(&b.percent.to_string()))
                 }
             }
-            // Each tile names its own device; the chip edge falls back to the widget name.
-            "bluetoothbattery" => sub
-                .and_then(|tile| {
-                    self.shown_bluetooth_device_names(settings)
-                        .get(usize::from(tile))
-                        .cloned()
-                })
-                .unwrap_or_else(|| loc::t("BluetoothBattery").to_owned()),
+            // Each tile names its own device + live percent; the chip edge falls back to the widget name.
+            "bluetoothbattery" => {
+                let devices = self.bluetooth_chip_devices(settings);
+                sub.and_then(|tile| devices.get(usize::from(tile)))
+                    .map(|dev| match dev.state {
+                        opentaskbar_ui::chip_spec::WirelessChipState::Disconnected => {
+                            format!("{} · {}", dev.name, loc::t("StockMarketDisconnected"))
+                        }
+                        opentaskbar_ui::chip_spec::WirelessChipState::Sleeping => {
+                            format!(
+                                "{} · {}",
+                                dev.name,
+                                loc::t_fmt("WirelessBatteryStale", &[&format_percent(dev.percent)])
+                            )
+                        }
+                        opentaskbar_ui::chip_spec::WirelessChipState::Charging => {
+                            format!(
+                                "{} · {} · {}",
+                                dev.name,
+                                format_percent(dev.percent),
+                                loc::t("Charging")
+                            )
+                        }
+                        opentaskbar_ui::chip_spec::WirelessChipState::Low => format!(
+                            "{} · {} · {}",
+                            dev.name,
+                            format_percent(dev.percent),
+                            loc::t("WirelessBatteryStateLow")
+                        ),
+                        opentaskbar_ui::chip_spec::WirelessChipState::Critical => format!(
+                            "{} · {} · {}",
+                            dev.name,
+                            format_percent(dev.percent),
+                            loc::t("WirelessBatteryStateCritical")
+                        ),
+                        opentaskbar_ui::chip_spec::WirelessChipState::Normal => {
+                            format!("{} · {}", dev.name, format_percent(dev.percent))
+                        }
+                    })
+                    .unwrap_or_else(|| loc::t("BluetoothBattery").to_owned())
+            }
             "prayer" => {
                 if let Some(moment) = self.prayer_moment(settings)
                     && let Some(cache) = self.prayer_cache(settings)
@@ -2035,12 +2336,12 @@ impl WidgetRuntime {
                     )
                 } else if settings.prayer_location().is_some() {
                     if self.prayer_fetching() {
-                        loc::t("PrayerStatusFetching").to_owned()
+                        loc::t(loc::Key::PrayerStatusFetching).to_owned()
                     } else {
-                        loc::t("PrayerUnavailable").to_owned()
+                        loc::t(loc::Key::PrayerUnavailable).to_owned()
                     }
                 } else {
-                    loc::t("PrayerChooseCity").to_owned()
+                    loc::t(loc::Key::PrayerChooseCity).to_owned()
                 }
             }
             "social_youtube" => {
@@ -2060,12 +2361,12 @@ impl WidgetRuntime {
                         "{} · {} {}",
                         stats.title,
                         count,
-                        loc::t("SocialSubscribers")
+                        loc::t(loc::Key::SocialSubscribers)
                     )
                 } else if let Some(err) = snap.error {
                     format!(
                         "{} · {}",
-                        loc::t("WidgetSocialYouTube"),
+                        loc::t(loc::Key::WidgetSocialYouTube),
                         loc::t(err.status_key())
                     )
                 } else if !telemetry::social_is_configured(
@@ -2080,9 +2381,13 @@ impl WidgetRuntime {
                         } else {
                             "SocialStatusConfigure"
                         };
-                    format!("{} · {}", loc::t("WidgetSocialYouTube"), loc::t(status_key))
+                    format!(
+                        "{} · {}",
+                        loc::t(loc::Key::WidgetSocialYouTube),
+                        loc::t(status_key)
+                    )
                 } else {
-                    loc::t("WidgetSocialYouTube")
+                    loc::t(loc::Key::WidgetSocialYouTube).to_owned()
                 }
             }
             "social_twitch" | "social_kick" | "social_instagram" | "social_x" => {
@@ -2129,7 +2434,7 @@ impl WidgetRuntime {
                             "{} · {} {} · {} {}",
                             stats.handle,
                             fol,
-                            loc::t("SocialFollowingShort"),
+                            loc::t(loc::Key::SocialFollowingShort),
                             count,
                             loc::t(platform.primary_label_key())
                         )
@@ -2151,13 +2456,13 @@ impl WidgetRuntime {
                     format!(
                         "{} · {}",
                         loc::t(platform.title_key()),
-                        loc::t("SocialStatusConfigure")
+                        loc::t(loc::Key::SocialStatusConfigure)
                     )
                 } else if !telemetry::social_is_configured(platform.widget_id(), raw_handle) {
                     format!(
                         "{} · {}",
                         loc::t(platform.title_key()),
-                        loc::t("SocialStatusApiKeyRequired")
+                        loc::t(loc::Key::SocialStatusApiKeyRequired)
                     )
                 } else {
                     format!("{} · {handle}", loc::t(platform.title_key()))
@@ -2168,8 +2473,8 @@ impl WidgetRuntime {
                 if configured_channels.is_empty() {
                     return format!(
                         "{} · {}",
-                        loc::t("WidgetTwitch"),
-                        loc::t("TwitchUnconfigured")
+                        loc::t(loc::Key::WidgetTwitch),
+                        loc::t(loc::Key::TwitchUnconfigured)
                     );
                 }
                 let cache = self
@@ -2180,7 +2485,7 @@ impl WidgetRuntime {
                 if cache.channels.is_empty() {
                     return format!(
                         "{} · {}",
-                        loc::t("WidgetTwitch"),
+                        loc::t(loc::Key::WidgetTwitch),
                         loc::t(if cache.error {
                             "SystemDataUnavailable"
                         } else {
@@ -2199,7 +2504,7 @@ impl WidgetRuntime {
                             telemetry::format_twitch_count(channel.viewers)
                         ));
                     } else {
-                        parts.push(loc::t("TwitchOfflineSection"));
+                        parts.push(loc::t(loc::Key::TwitchOfflineSection).to_owned());
                     }
                     if let Some(followers) = channel.followers {
                         parts.push(format_twitch_followers(followers));
@@ -2226,7 +2531,7 @@ impl WidgetRuntime {
                         .collect();
                     format!(
                         "{} · {}",
-                        loc::t_fmt("TwitchLiveNow", &[&live_count.to_string()]),
+                        loc::t(loc::Key::TwitchLiveNow.arg(&live_count.to_string())),
                         live_summary.join(", ")
                     )
                 } else {
@@ -2246,13 +2551,13 @@ impl WidgetRuntime {
                     if offline_summary.is_empty() {
                         format!(
                             "{} · {}",
-                            loc::t("WidgetTwitch"),
-                            loc::t("TwitchAllOffline")
+                            loc::t(loc::Key::WidgetTwitch),
+                            loc::t(loc::Key::TwitchAllOffline)
                         )
                     } else {
                         format!(
                             "{} · {}",
-                            loc::t("TwitchAllOffline"),
+                            loc::t(loc::Key::TwitchAllOffline),
                             offline_summary.join(", ")
                         )
                     }
@@ -2261,7 +2566,11 @@ impl WidgetRuntime {
             "kick" => {
                 let configured_channels = kick_channels(settings);
                 if configured_channels.is_empty() {
-                    return format!("{} · {}", loc::t("WidgetKick"), loc::t("KickUnconfigured"));
+                    return format!(
+                        "{} · {}",
+                        loc::t(loc::Key::WidgetKick),
+                        loc::t(loc::Key::KickUnconfigured)
+                    );
                 }
                 let cache = self
                     .kick
@@ -2271,7 +2580,7 @@ impl WidgetRuntime {
                 if cache.channels.is_empty() {
                     return format!(
                         "{} · {}",
-                        loc::t("WidgetKick"),
+                        loc::t(loc::Key::WidgetKick),
                         loc::t(if cache.error {
                             "SystemDataUnavailable"
                         } else {
@@ -2292,12 +2601,11 @@ impl WidgetRuntime {
                             telemetry::format_kick_count(channel.viewers)
                         ));
                     } else {
-                        parts.push(loc::t("KickOfflineSection"));
+                        parts.push(loc::t(loc::Key::KickOfflineSection).to_owned());
                     }
                     if let Some(followers) = channel.followers {
-                        parts.push(loc::t_fmt(
-                            "KickFollowers",
-                            &[&telemetry::format_kick_count(followers)],
+                        parts.push(loc::t(
+                            loc::Key::KickFollowers.arg(&telemetry::format_kick_count(followers)),
                         ));
                     }
                     return parts.join(" · ");
@@ -2313,9 +2621,9 @@ impl WidgetRuntime {
                                 format!(
                                     "{} (● {viewers} · {})",
                                     channel.display_name,
-                                    loc::t_fmt(
-                                        "KickFollowers",
-                                        &[&telemetry::format_kick_count(followers)],
+                                    loc::t(
+                                        loc::Key::KickFollowers
+                                            .arg(&telemetry::format_kick_count(followers))
                                     )
                                 )
                             } else {
@@ -2325,7 +2633,7 @@ impl WidgetRuntime {
                         .collect();
                     format!(
                         "{} · {}",
-                        loc::t_fmt("KickLiveNow", &[&live_count.to_string()]),
+                        loc::t(loc::Key::KickLiveNow.arg(&live_count.to_string())),
                         live_summary.join(", ")
                     )
                 } else {
@@ -2337,20 +2645,24 @@ impl WidgetRuntime {
                                 format!(
                                     "{} ({})",
                                     channel.display_name,
-                                    loc::t_fmt(
-                                        "KickFollowers",
-                                        &[&telemetry::format_kick_count(followers)],
+                                    loc::t(
+                                        loc::Key::KickFollowers
+                                            .arg(&telemetry::format_kick_count(followers))
                                     )
                                 )
                             })
                         })
                         .collect();
                     if offline_summary.is_empty() {
-                        format!("{} · {}", loc::t("WidgetKick"), loc::t("KickAllOffline"))
+                        format!(
+                            "{} · {}",
+                            loc::t(loc::Key::WidgetKick),
+                            loc::t(loc::Key::KickAllOffline)
+                        )
                     } else {
                         format!(
                             "{} · {}",
-                            loc::t("KickAllOffline"),
+                            loc::t(loc::Key::KickAllOffline),
                             offline_summary.join(", ")
                         )
                     }
@@ -2395,6 +2707,51 @@ impl WidgetRuntime {
         })
     }
 
+    /// Handles a direct horizontal click on the Media chip using its actual rendered
+    /// `(width_dips, height_dips)` so button hit-testing matches painting and hover exactly.
+    pub fn handle_media_click(
+        &mut self,
+        rel_x_dips: f32,
+        width_dips: f32,
+        height_dips: f32,
+        settings: &DockSettings,
+    ) -> DirectClickOutcome {
+        let has_media = !self.media_snapshot().title.is_empty();
+        match media_click_command(
+            settings.media_chip_style(),
+            width_dips,
+            height_dips,
+            has_media,
+            rel_x_dips,
+        ) {
+            Some(vk) => {
+                self.dispatch_media_command(vk);
+                DirectClickOutcome::Handled
+            }
+            // A click beside the transport buttons brings the playing app forward.
+            None if has_media => DirectClickOutcome::OpenMediaSource,
+            None => DirectClickOutcome::Handled,
+        }
+    }
+
+    /// Handles a click on the Media cell of a vertical dock.
+    pub fn handle_vertical_media_click(
+        &mut self,
+        rel_x_dips: f32,
+        width_dips: f32,
+    ) -> DirectClickOutcome {
+        let has_media = !self.media_snapshot().title.is_empty();
+        match vertical_media_command(width_dips, has_media, rel_x_dips) {
+            Some(vk) => {
+                self.dispatch_media_command(vk);
+                DirectClickOutcome::Handled
+            }
+            // A click beside the transport buttons brings the playing app forward.
+            None if has_media => DirectClickOutcome::OpenMediaSource,
+            None => DirectClickOutcome::Handled,
+        }
+    }
+
     pub fn handle_direct_click_with_launcher(
         &mut self,
         id: &str,
@@ -2417,31 +2774,7 @@ impl WidgetRuntime {
             return DirectClickOutcome::OpenFlyout;
         }
         match canonical_widget_id(id) {
-            "media" => {
-                let has_media = !self.media_snapshot().title.is_empty();
-                let command = if !has_media {
-                    (rel_x_dips >= (width_dips - 38.0).max(0.0)).then_some(VK_MEDIA_PLAY_PAUSE)
-                } else {
-                    let controls_l = (width_dips - 88.0).max(0.0);
-                    if rel_x_dips >= controls_l && rel_x_dips < controls_l + 26.0 {
-                        Some(VK_MEDIA_PREV_TRACK)
-                    } else if rel_x_dips >= controls_l + 27.0 && rel_x_dips < controls_l + 55.0 {
-                        Some(VK_MEDIA_PLAY_PAUSE)
-                    } else if rel_x_dips >= controls_l + 56.0 && rel_x_dips < controls_l + 82.0 {
-                        Some(VK_MEDIA_NEXT_TRACK)
-                    } else {
-                        None
-                    }
-                };
-                match command {
-                    Some(vk) => {
-                        self.dispatch_media_command(vk);
-                        DirectClickOutcome::Handled
-                    }
-                    None if has_media => DirectClickOutcome::OpenMediaSource,
-                    None => DirectClickOutcome::Handled,
-                }
-            }
+            "media" => self.handle_media_click(rel_x_dips, width_dips, 40.0, settings),
             "quicksettings" => {
                 let modules = self.quick_settings_modules(settings);
                 let zone = quick_settings_zone(modules.iter().copied(), rel_x_dips, width_dips);
@@ -2493,18 +2826,15 @@ impl WidgetRuntime {
             }
             // The compact Island dispatch supplies only an x coordinate. Dock clicks use the full rectangle.
             "awake" => self.handle_awake_click(rel_x_dips, 20.0, width_dips, 40.0, settings),
-            // Bluetooth Battery is flyout-free: the chip click opens native Bluetooth settings.
-            "bluetoothbattery" => {
-                launch("ms-settings:bluetooth");
-                DirectClickOutcome::Handled
-            }
-            "stopwatch"
+            "bluetoothbattery"
+            | "stopwatch"
             | "countdown"
             | "focus"
             | "clock"
             | "worldclock"
             | "audio"
             | "brightness"
+            | "powermode"
             | "weather"
             // Finance chips answer `OpenFlyout`; the dock routes them through
             // `keeps_dock_flyout` to their dedicated single-instrument flyouts.
@@ -2534,6 +2864,7 @@ impl WidgetRuntime {
             | "social_x"
             | "kick"
             | "twitch"
+            | "screentime"
             | sticky_notes::WIDGET_ID => DirectClickOutcome::OpenFlyout,
             _ => DirectClickOutcome::Handled,
         }
@@ -2556,6 +2887,16 @@ impl WidgetRuntime {
             return true;
         }
         match canonical_widget_id(id) {
+            "powermode" => {
+                let changed = self
+                    .power_mode
+                    .lock()
+                    .is_ok_and(|mut ctrl| ctrl.cycle().is_ok());
+                if changed {
+                    self.tooltip_text = None;
+                }
+                changed
+            }
             "audio" => {
                 toggle_audio_mute();
                 (self.audio_vol, self.audio_muted) = get_audio_state();
@@ -2602,6 +2943,10 @@ impl WidgetRuntime {
             }
             "netspeed" => {
                 pins::launch("ms-settings:network".to_owned());
+                true
+            }
+            "bluetoothbattery" => {
+                pins::launch("ms-settings:bluetooth".to_owned());
                 true
             }
             "storage" => {
@@ -2765,6 +3110,10 @@ impl WidgetRuntime {
                 pins::launch("ms-settings:display".to_owned());
                 Some(DirectClickOutcome::Handled)
             }
+            "powermode" => {
+                pins::launch("ms-settings:powersleep".to_owned());
+                Some(DirectClickOutcome::Handled)
+            }
             "quicksettings" => {
                 settings.focus_mode = !settings.focus_mode;
                 Some(DirectClickOutcome::SettingsChanged)
@@ -2772,6 +3121,14 @@ impl WidgetRuntime {
             _ => None,
         }
     }
+}
+
+/// Pure day-of-week index (`0 = Sunday ..= 6 = Saturday`) from Gregorian `(year, month, day)`.
+fn gregorian_weekday(year: i32, month: u32, day: u32) -> u32 {
+    const OFFSETS: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let m = month.clamp(1, 12) as usize;
+    let y = if m < 3 { year - 1 } else { year };
+    ((y + y / 4 - y / 100 + y / 400 + OFFSETS[m - 1] + day as i32).rem_euclid(7)) as u32
 }
 
 /// The Clock chip, which needs nothing but the settings and the local time, so
@@ -2788,13 +3145,55 @@ pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
     } else {
         info.weekday_short
     };
+    let month_short: String = telemetry::month_name(info.month).chars().take(3).collect();
+    let weekday_full = telemetry::weekday_name(gregorian_weekday(info.year, info.month, info.day));
     WidgetChipSpec::Clock {
         layout: settings.clock_date_layout,
+        appearance: settings.clock_appearance.resolved(),
         sky_time: SkyTime::from_minutes(info.hour * 60 + info.minute),
         time,
         date,
         weekday,
+        hour: info.hour.min(23) as u8,
+        minute: info.minute.min(59) as u8,
+        day: info.day.clamp(1, 31) as u8,
+        month_short,
+        weekday_full,
+        year: info.year,
+        tz_label: info.tz_label,
+        numeric_date: settings.date_style
+            == opentaskbar_core::settings::ClockDateStyle::NumericDate,
     }
+}
+
+/// Media key of the transport button under `rel_x`.
+fn media_click_command(
+    style: opentaskbar_core::settings::MediaChipStyle,
+    width_dips: f32,
+    height_dips: f32,
+    has_media: bool,
+    rel_x: f32,
+) -> Option<u16> {
+    use opentaskbar_ui::media_style::{MediaButtonAction, media_hit_button};
+    media_hit_button(style, width_dips, height_dips, has_media, rel_x).map(|(_, action)| {
+        match action {
+            MediaButtonAction::Prev => VK_MEDIA_PREV_TRACK,
+            MediaButtonAction::PlayPause => VK_MEDIA_PLAY_PAUSE,
+            MediaButtonAction::Next => VK_MEDIA_NEXT_TRACK,
+        }
+    })
+}
+
+/// A vertical cell never paints the selected media style, so its click zones stay the
+/// original ones and do not move with buttons that are not on screen.
+fn vertical_media_command(width_dips: f32, has_media: bool, rel_x: f32) -> Option<u16> {
+    media_click_command(
+        opentaskbar_core::settings::MediaChipStyle::Original,
+        width_dips,
+        40.0,
+        has_media,
+        rel_x,
+    )
 }
 
 #[cfg(test)]
@@ -2863,11 +3262,36 @@ mod chip_behavior_tests {
     }
 
     #[test]
-    fn media_and_bluetooth_are_flyout_free_while_dayprogress_opens_flyout() {
+    fn vertical_media_clicks_keep_their_zones_for_every_style() {
+        let width = 56.0;
+        assert_eq!(
+            vertical_media_command(width, true, 10.0),
+            Some(VK_MEDIA_PREV_TRACK)
+        );
+        assert_eq!(
+            vertical_media_command(width, true, 40.0),
+            Some(VK_MEDIA_PLAY_PAUSE)
+        );
+        assert_eq!(vertical_media_command(width, false, 10.0), None);
+        assert_eq!(
+            vertical_media_command(width, false, 30.0),
+            Some(VK_MEDIA_PLAY_PAUSE)
+        );
+        // The horizontal styles hit other buttons at the same spot.
+        assert!(
+            opentaskbar_core::settings::MediaChipStyle::ALL
+                .into_iter()
+                .any(|style| media_click_command(style, width, 40.0, true, 10.0)
+                    != vertical_media_command(width, true, 10.0))
+        );
+    }
+
+    #[test]
+    fn media_is_flyout_free_while_wireless_and_dayprogress_open_flyout() {
         let mut runtime = WidgetRuntime::default();
         let mut settings = DockSettings::default();
         assert!(!widget_has_flyout("media"));
-        assert!(!widget_has_flyout("bluetoothbattery"));
+        assert!(widget_has_flyout("bluetoothbattery"));
         assert!(widget_has_flyout("dayprogress"));
         assert!(widget_has_flyout("weekprogress"));
         assert!(widget_has_flyout("monthprogress"));
@@ -2878,7 +3302,7 @@ mod chip_behavior_tests {
             runtime.handle_direct_click("media", 20.0, 244.0, &mut settings),
             DirectClickOutcome::Handled
         );
-        // Capture the URI without opening Windows Settings during tests.
+        // Wireless Battery now opens the Layout B flyout (Bluetooth settings moved to middle-click & flyout header).
         let launched = std::cell::RefCell::new(Vec::new());
         assert_eq!(
             runtime.handle_direct_click_with_launcher(
@@ -2888,9 +3312,9 @@ mod chip_behavior_tests {
                 &mut settings,
                 |uri| launched.borrow_mut().push(uri.to_owned()),
             ),
-            DirectClickOutcome::Handled
+            DirectClickOutcome::OpenFlyout
         );
-        assert_eq!(*launched.borrow(), vec!["ms-settings:bluetooth"]);
+        assert!(launched.borrow().is_empty());
         // The Claude chip opens its usage flyout unless "open Claude" is on.
         launched.borrow_mut().clear();
         let mut click_claude = |settings: &mut DockSettings| {
@@ -2947,14 +3371,14 @@ mod chip_behavior_tests {
             "WirelessBatteryKindOverrides".to_owned(),
             serde_json::json!({ "hid:046d:c547:1": "mouse" }),
         );
-        let WidgetChipSpec::Bluetooth { devices } =
+        let WidgetChipSpec::Bluetooth { devices, .. } =
             runtime.chip_spec("bluetoothbattery", &settings, true)
         else {
             panic!("expected Bluetooth chip");
         };
         assert_eq!(devices.len(), 1);
-        assert_eq!(devices[0].0, BluetoothDeviceKind::Mouse);
-        assert_eq!(devices[0].1, 82);
+        assert_eq!(devices[0].kind, BluetoothDeviceKind::Mouse);
+        assert_eq!(devices[0].percent, 82);
     }
 
     #[test]
@@ -2973,16 +3397,19 @@ mod chip_behavior_tests {
             cache.devices.push(device);
         }
 
-        let WidgetChipSpec::Bluetooth { devices } =
+        let WidgetChipSpec::Bluetooth { devices, .. } =
             runtime.chip_spec("bluetoothbattery", &DockSettings::default(), true)
         else {
             panic!("expected Bluetooth chip");
         };
         assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].kind, BluetoothDeviceKind::Headphones);
+        assert_eq!(devices[0].percent, 42);
         assert_eq!(
-            devices[0],
-            (BluetoothDeviceKind::Headphones, 42, false, false, true)
+            devices[0].state,
+            opentaskbar_ui::chip_spec::WirelessChipState::Sleeping
         );
+        assert!(!devices[0].classic_low);
     }
 
     #[test]

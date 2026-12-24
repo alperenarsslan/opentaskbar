@@ -120,7 +120,7 @@ pub(crate) const fn zoomed_window_matches_monitor(
 #[must_use]
 pub(crate) fn cursor_at_monitor_edge(
     edge: DockEdge,
-    monitor: MonitorInfo,
+    monitor: &MonitorInfo,
     x: i32,
     y: i32,
     dpi: f32,
@@ -792,7 +792,12 @@ impl DockState {
         let mut pt = POINT { x: 0, y: 0 };
         let at_edge = !suppress_launcher_edge
             && unsafe { GetCursorPos(&mut pt) != 0 }
-            && cursor_at_monitor_edge(edge, self.monitor.clone(), pt.x, pt.y, self.dpi);
+            && cursor_at_monitor_edge(edge, &self.monitor, pt.x, pt.y, self.dpi);
+        if at_edge {
+            // A dock revealed from the edge may never see the pointer enter it, so the
+            // auto-hide delay also starts from here.
+            self.pointer_left_at = Some(now);
+        }
         let overlap = if self.settings.auto_hide == AutoHideMode::Smart {
             if allow_cross_process {
                 // `dirty` comes only from a real shell/foreground change; even then
@@ -982,6 +987,13 @@ pub(crate) unsafe fn apply_hwnd_hidden(hwnd: HWND, hide: bool) -> bool {
 
 impl DockState {
     pub(crate) fn desired_native_visibility(&self) -> NativeDockVisibility {
+        // The native taskbar is restored before the dock windows are destroyed.
+        // Once shutdown starts, keep the dock hidden so a late work-area or
+        // edge-reveal event cannot put it back over Explorer's taskbar during
+        // the remaining teardown.
+        if crate::dock::run::shutdown_requested() {
+            return NativeDockVisibility::Hidden;
+        }
         let interaction_locked = self.interaction_locked();
         let base = native_dock_visibility(
             self.target_hidden,
@@ -1006,12 +1018,13 @@ impl DockState {
 
     pub(crate) fn desired_show_desktop_visible(&self) -> bool {
         let desired = self.desired_native_visibility();
-        self.show_desktop_corner.is_some()
-            && show_desktop_corner_should_be_visible(
-                self.settings.show_desktop_button,
-                self.fullscreen_on_own_monitor,
-                desired,
-            )
+        // The corner HWND is created lazily after the first frame, so the
+        // setting (not its current existence) decides the desired state.
+        show_desktop_corner_should_be_visible(
+            self.settings.show_desktop_button,
+            self.fullscreen_on_own_monitor,
+            desired,
+        )
     }
 
     fn clear_transient_input_for_hide(&mut self, hwnd: HWND) {
@@ -1054,12 +1067,30 @@ impl DockState {
         }
         let hwnd = self.hwnd as HWND;
         let desired = self.desired_native_visibility();
-        let corner_visible = self.show_desktop_corner.is_some()
-            && show_desktop_corner_should_be_visible(
-                self.settings.show_desktop_button,
-                self.fullscreen_on_own_monitor,
-                desired,
-            );
+        let corner_visible = show_desktop_corner_should_be_visible(
+            self.settings.show_desktop_button,
+            self.fullscreen_on_own_monitor,
+            desired,
+        );
+        // The corner owns a layered HWND, an accessible child and a first
+        // render; create it only after the dock has painted and only when the
+        // setting can use it. One attempt per settings generation: a failed
+        // CreateWindowEx is not retried every frame.
+        if self.startup_frame_painted
+            && self.settings.show_desktop_button
+            && !self.startup_corner_attempted
+        {
+            self.startup_corner_attempted = true;
+            if self.show_desktop_corner.is_none() {
+                self.show_desktop_corner = ShowDesktopCorner::new_for_edge(
+                    effective_edge(&self.settings),
+                    self.monitor.clone(),
+                    self.effective.corner_height_dips(&self.settings),
+                    self.is_dark,
+                    corner_visible,
+                );
+            }
+        }
 
         let want_hidden = desired == NativeDockVisibility::Hidden;
         let was_hidden = self.native_window.visibility == NativeDockVisibility::Hidden;
@@ -1132,7 +1163,15 @@ impl DockState {
             GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE,
             SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
         };
-        if self.hwnd == 0 || self.target_hidden {
+        if self.hwnd == 0 {
+            return;
+        }
+        // A foreground app covering this monitor owns the top of the topmost
+        // band. Even a non-activating promotion during its display-mode switch
+        // can minimize a launching fullscreen game, so suppress every raise.
+        let foreground_fullscreen = self.fullscreen_on_own_monitor
+            || win32::is_any_fullscreen_on_monitor_cached(&self.monitor, false);
+        if !topmost_promotion_allowed(self.target_hidden, foreground_fullscreen) {
             return;
         }
         // Screen capture (Win+Shift+S): the overlay owns the top of the
@@ -1184,6 +1223,14 @@ impl DockState {
         self.target_hidden = hidden;
         if hidden {
             self.clear_keyboard_navigation(false);
+        } else {
+            // The poll runs at the slow hidden cadence; catch up immediately on
+            // reveal so shell and tray state are fresh when the dock shows.
+            self.wakes.set_at(
+                super::wake_scheduler::WakeSource::Poll,
+                std::time::Instant::now(),
+            );
+            self.arm_wake_timer();
         }
         // Native visibility is reconciled by `evaluate_auto_hide_inner`, which
         // every caller invokes immediately after this setter. Keeping the sync
@@ -1200,7 +1247,7 @@ impl DockState {
         let rect = compute_window_rect_with(
             &self.settings,
             self.slots.len(),
-            self.monitor.clone(),
+            &self.monitor,
             &self.effective,
         );
         let edge = effective_edge(&self.settings);
@@ -1270,7 +1317,7 @@ impl DockState {
                     zoomed_window_matches_monitor(window_monitor, self.monitor.handle);
                 if is_full_screen_on_monitor(
                     (rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top),
-                    self.monitor.clone(),
+                    &self.monitor,
                     2,
                 ) || (on_this_monitor && IsZoomed(hwnd) != 0)
                 {
@@ -1342,6 +1389,13 @@ impl Drop for FullscreenWatch {
 /// Whether a window rectangle covers a whole monitor rectangle.
 fn covers_monitor(window: (i32, i32, i32, i32), monitor: (i32, i32, i32, i32)) -> bool {
     window.0 <= monitor.0 && window.1 <= monitor.1 && window.2 >= monitor.2 && window.3 >= monitor.3
+}
+
+/// Topmost promotion is suppressed while a foreground app owns this monitor.
+/// A fullscreen game must keep the top of the topmost band; promoting the dock
+/// during a display-mode switch can minimize it even without activation.
+fn topmost_promotion_allowed(target_hidden: bool, foreground_fullscreen: bool) -> bool {
+    !target_hidden && !foreground_fullscreen
 }
 
 /// Updates the set of monitor-covering windows and reports whether any window
@@ -1441,6 +1495,14 @@ mod tests {
         assert!(covers_monitor((-8, -8, 2568, 1448), monitor));
         assert!(!covers_monitor((0, 0, 2560, 1392), monitor));
         assert!(!covers_monitor((200, 200, 1400, 900), monitor));
+    }
+
+    #[test]
+    fn topmost_promotion_yields_to_a_foreground_fullscreen_app() {
+        assert!(topmost_promotion_allowed(false, false));
+        assert!(!topmost_promotion_allowed(false, true));
+        assert!(!topmost_promotion_allowed(true, false));
+        assert!(!topmost_promotion_allowed(true, true));
     }
 
     #[test]
@@ -1551,35 +1613,35 @@ mod tests {
 
         assert!(cursor_at_monitor_edge(
             DockEdge::Bottom,
-            primary.clone(),
+            &primary,
             960,
             1079,
             1.0
         ));
         assert!(!cursor_at_monitor_edge(
             DockEdge::Bottom,
-            primary,
+            &primary,
             960,
             900,
             1.0
         ));
         assert!(cursor_at_monitor_edge(
             DockEdge::Bottom,
-            left_secondary.clone(),
+            &left_secondary,
             -960,
             1077,
             1.0
         ));
         assert!(cursor_at_monitor_edge(
             DockEdge::Left,
-            left_secondary,
+            &left_secondary,
             -1918,
             540,
             1.0
         ));
         assert!(cursor_at_monitor_edge(
             DockEdge::Bottom,
-            top_secondary,
+            &top_secondary,
             960,
             -2,
             1.0
@@ -1847,21 +1909,21 @@ mod tests {
         // Edge hit on left vertical monitor does not trigger primary, and vice versa.
         assert!(cursor_at_monitor_edge(
             DockEdge::Left,
-            left_vertical.clone(),
+            &left_vertical,
             -1079,
             500,
             1.0
         ));
         assert!(!cursor_at_monitor_edge(
             DockEdge::Bottom,
-            primary.clone(),
+            &primary,
             -1079,
             500,
             1.5
         ));
         assert!(cursor_at_monitor_edge(
             DockEdge::Bottom,
-            primary,
+            &primary,
             1280,
             1439,
             1.5

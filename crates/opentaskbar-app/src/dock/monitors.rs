@@ -1,5 +1,6 @@
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::*;
+use std::sync::Arc;
 
 const DISPLAY_REFRESH_RETRIES: u8 = 3;
 thread_local! {
@@ -108,7 +109,7 @@ impl DockState {
     }
 
     fn compare_displays(&mut self, dpi_changed: bool) {
-        if run::shutdown_requested() || REBUILD_DOCKS.load(Ordering::SeqCst) {
+        if run::shutdown_requested() || run::rebuild_pending() {
             return;
         }
         let Some(current) = read_monitors() else {
@@ -134,7 +135,11 @@ impl DockState {
             }
             return;
         }
-        if !REBUILD_DOCKS.swap(true, Ordering::SeqCst) {
+        if run::request_rebuild(if dpi_changed {
+            run::RebuildReason::Dpi
+        } else {
+            run::RebuildReason::DisplayTopology
+        }) {
             self.cancel_genie(true);
             opentaskbar_core::log::info(format!(
                 "Dock rebuild requested: display topology or DPI changed ({}).",
@@ -170,7 +175,8 @@ impl DockState {
         }
         let mut running = self.window_inventory.clone();
         if self.settings.current_desktop_only {
-            running.retain(|window| tracker::is_on_current_desktop(window.hwnd));
+            Arc::make_mut(&mut running)
+                .retain(|window| tracker::is_on_current_desktop(window.hwnd));
         }
         let global_slots = build_slot_list(&self.pins, &running, None, &self.settings);
         let target = global_slots
@@ -199,7 +205,7 @@ impl DockState {
     /// Preserve the originating display for new Shell launches. Activating an
     /// existing window continues through the normal activation path.
     pub(crate) fn launch_app_on_dock(&self, path: String, window: Option<usize>, elevated: bool) {
-        pins::launch_app_on_monitor(path, window, elevated, self.hwnd, self.monitor.clone());
+        pins::launch_app_on_monitor(path, window, elevated, self.monitor.clone());
     }
 }
 
@@ -217,6 +223,14 @@ pub fn display_dock_dpi_scale(monitor: &MonitorInfo, settings: &DockSettings) ->
 
 pub fn monitor_topology_changed(prev: &DockSettings, next: &DockSettings) -> bool {
     prev.target_display != next.target_display
+        || prev
+            .monitor_dock_profiles
+            .iter()
+            .map(|(id, profile)| (id, profile.mode, profile.edge))
+            .ne(next
+                .monitor_dock_profiles
+                .iter()
+                .map(|(id, profile)| (id, profile.mode, profile.edge)))
         || prev.show_on_all_monitors != next.show_on_all_monitors
         || prev.mirror_main_dock != next.mirror_main_dock
         || prev

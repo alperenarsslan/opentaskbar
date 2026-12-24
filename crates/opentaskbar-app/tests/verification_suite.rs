@@ -113,7 +113,7 @@ fn builtin_catalog_ids() -> Vec<&'static str> {
     WIDGET_BUILTINS
         .iter()
         .filter(|w| w.catalog)
-        .map(|w| w.id)
+        .map(|w| w.id.as_ref())
         .collect()
 }
 
@@ -1343,11 +1343,18 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../../opentaskbar-settings/src/widget_cards.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/ai_drawer.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/analytics_drawer.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/appearance_pickers.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/card.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/developer_drawer.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/drawer.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/helpers.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/media_style_picker.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/net_speed.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/opencode_drawer.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/preview.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/resource_pickers.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/screen_time.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/weather_appearance.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/git_status.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/github_activity.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/email.rs"),
@@ -1370,6 +1377,7 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../../opentaskbar-settings/src/pages/themes/cards.rs"),
         include_str!("../../opentaskbar-settings/src/pages/themes/page.rs"),
         include_str!("../../opentaskbar-settings/src/pages/themes/studio.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/troubleshooting.rs"),
         include_str!("../../opentaskbar-settings/src/pages/weather.rs"),
         include_str!("../../opentaskbar-settings/src/pages/widgets.rs"),
         include_str!("../../opentaskbar-settings/src/components.rs"),
@@ -1527,7 +1535,7 @@ fn every_search_entry_maps_to_real_target_row() {
     }
 
     let prev_lang = loc::language();
-    for lang in ["en-US", "tr-TR"] {
+    for lang in ["en-US", "tr-TR", "ar"] {
         assert!(loc::set_language(lang), "must switch to {lang}");
         let entries = SettingsSearchCatalog::load().items();
         assert!(!entries.is_empty(), "search catalog must not be empty");
@@ -1883,9 +1891,9 @@ fn app_group_rebuild_performs_no_filesystem_or_com_resolutions() {
     let win = |hwnd: usize, exe: &str| RunningWindow {
         hwnd,
         pid: 4000 + hwnd as u32,
-        title: format!("Window {hwnd}"),
-        exe_path: exe.to_owned(),
-        aumid: String::new(),
+        title: format!("Window {hwnd}").into(),
+        exe_path: exe.into(),
+        aumid: "".into(),
         is_foreground: false,
     };
     let running = vec![

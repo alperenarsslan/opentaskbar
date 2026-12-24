@@ -10,6 +10,7 @@ pub(crate) enum TargetSpace {
 }
 
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct HitTarget {
     pub(crate) id: u32,
     pub(crate) rect: RECT,
@@ -19,6 +20,9 @@ pub struct HitTarget {
     pub(crate) is_seek: bool,
     /// C2 `TextInput`: click focuses an in-place editor.
     pub(crate) is_text: bool,
+    /// Nested overlay button inside a larger card (e.g. per-card hide action);
+    /// hit-tested before regular content targets while preserving Tab order.
+    pub(crate) overlay: bool,
     /// Rows sharing a group can be dragged into a new order (`LiveEvent::Reorder`);
     /// their order in the target list is their order in the group.
     pub(crate) drag_group: Option<u32>,
@@ -37,6 +41,20 @@ impl HitTarget {
         Self::with_menu(id, id, rect)
     }
 
+    pub(crate) const fn header_click(id: u32, rect: RECT) -> Self {
+        Self {
+            space: TargetSpace::Header,
+            ..Self::click(id, rect)
+        }
+    }
+
+    pub(crate) const fn overlay_click(id: u32, rect: RECT) -> Self {
+        Self {
+            overlay: true,
+            ..Self::click(id, rect)
+        }
+    }
+
     pub(crate) const fn h_scroll_click(id: u32, rect: RECT) -> Self {
         Self {
             space: TargetSpace::ImageStrip,
@@ -52,6 +70,7 @@ impl HitTarget {
             is_slider: false,
             is_seek: false,
             is_text: false,
+            overlay: false,
             drag_group: None,
             space: TargetSpace::Content,
         }
@@ -65,6 +84,7 @@ impl HitTarget {
             is_slider: true,
             is_seek,
             is_text: false,
+            overlay: false,
             drag_group: None,
             space: TargetSpace::Content,
         }
@@ -78,6 +98,7 @@ impl HitTarget {
             is_slider: false,
             is_seek: false,
             is_text: true,
+            overlay: false,
             drag_group: None,
             space: TargetSpace::Content,
         }
@@ -144,8 +165,24 @@ pub fn keyboard_target_action(
             return None;
         }
         let delta = match key {
-            VK_LEFT | VK_DOWN => -0.05,
-            VK_RIGHT | VK_UP => 0.05,
+            VK_DOWN => -0.05,
+            VK_UP => 0.05,
+            VK_LEFT => {
+                if target.is_seek {
+                    -0.05
+                } else {
+                    crate::direction::horizontal_step(crate::direction::direction(), true) as f32
+                        * 0.05
+                }
+            }
+            VK_RIGHT => {
+                if target.is_seek {
+                    0.05
+                } else {
+                    crate::direction::horizontal_step(crate::direction::direction(), false) as f32
+                        * 0.05
+                }
+            }
             _ => return None,
         };
         let ratio = if target.is_seek {
@@ -353,8 +390,13 @@ pub(crate) fn draw_panel_slider(
     track: D2D1_COLOR_F,
 ) {
     let r = 4.0 * dpi;
+    let dir = crate::direction::direction();
     let thumb = thumb_geometry(ratio, width, PANEL_THUMB_RADIUS_DIPS * dpi);
-    let x = left + thumb.center;
+    let x = if dir.is_rtl() {
+        left + width - thumb.center
+    } else {
+        left + thumb.center
+    };
     d2d.fill_rrect_bordered(
         left,
         y - r,
@@ -365,7 +407,12 @@ pub(crate) fn draw_panel_slider(
         d2d_rgba((0x83, 0x83, 0x83), 1.0),
         dpi,
     );
-    d2d.fill_rrect(left, y - r, x, y + r, r, fill);
+    let (fl, fr) = if dir.is_rtl() {
+        (x, left + width)
+    } else {
+        (left, x)
+    };
+    d2d.fill_rrect(fl, y - r, fr, y + r, r, fill);
     d2d.fill_circle(x, y, thumb.radius, fill);
 }
 
@@ -389,6 +436,42 @@ pub fn draw_slider_track(
     thumb_core: D2D1_COLOR_F,
     thumb_halo: D2D1_COLOR_F,
 ) {
+    draw_slider_track_with_policy(
+        d2d,
+        left,
+        width,
+        mid_y,
+        ratio,
+        hot_t,
+        dpi,
+        track_col,
+        fill_col,
+        ring_col,
+        thumb_core,
+        thumb_halo,
+        crate::direction::SliderDirectionPolicy::LocaleInline,
+    );
+}
+
+/// Policy-aware variant of [`draw_slider_track`] so media seek timelines can
+/// stay `AlwaysLtr` while scalar controls follow `LocaleInline`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_slider_track_with_policy(
+    d2d: &DcD2d,
+    left: f32,
+    width: f32,
+    mid_y: f32,
+    ratio: f32,
+    hot_t: f32,
+    dpi: f32,
+    track_col: D2D1_COLOR_F,
+    fill_col: D2D1_COLOR_F,
+    ring_col: D2D1_COLOR_F,
+    thumb_core: D2D1_COLOR_F,
+    thumb_halo: D2D1_COLOR_F,
+    policy: crate::direction::SliderDirectionPolicy,
+) {
+    let mirror = policy.should_mirror();
     let sf = |v: f32| v * dpi;
     let tr_h = sf(5.0).max(4.0);
     let tr_r = tr_h * 0.5;
@@ -402,14 +485,12 @@ pub fn draw_slider_track(
     );
     let fill_w = width * ratio.clamp(0.0, 1.0);
     if fill_w > sf(2.0) {
-        d2d.fill_rrect(
-            left,
-            mid_y - tr_r,
-            left + fill_w,
-            mid_y + tr_r,
-            tr_r,
-            fill_col,
-        );
+        let (fl, fr) = if mirror {
+            (left + width - fill_w, left + width)
+        } else {
+            (left, left + fill_w)
+        };
+        d2d.fill_rrect(fl, mid_y - tr_r, fr, mid_y + tr_r, tr_r, fill_col);
     }
     let hot_t = if hot_t.is_finite() {
         hot_t.clamp(0.0, 1.0)
@@ -418,22 +499,16 @@ pub fn draw_slider_track(
     };
     let thumb = thumb_geometry(ratio, width, thumb_radius_px(hot_t, dpi));
     let thumb_r = thumb.radius;
+    let thumb_x = if mirror {
+        left + width - thumb.center
+    } else {
+        left + thumb.center
+    };
     if hot_t > 0.0 {
-        d2d.fill_circle(
-            left + thumb.center,
-            mid_y,
-            thumb_r + sf(3.5) * hot_t,
-            thumb_halo,
-        );
+        d2d.fill_circle(thumb_x, mid_y, thumb_r + sf(3.5) * hot_t, thumb_halo);
     }
-    d2d.fill_circle(left + thumb.center, mid_y, thumb_r, thumb_core);
-    d2d.stroke_circle(
-        left + thumb.center,
-        mid_y,
-        thumb_r,
-        ring_col,
-        sf(1.6).max(1.2),
-    );
+    d2d.fill_circle(thumb_x, mid_y, thumb_r, thumb_core);
+    d2d.stroke_circle(thumb_x, mid_y, thumb_r, ring_col, sf(1.6).max(1.2));
 }
 
 /// Resting thumb radius (5.5 DIP) and hot thumb radius (6.5 DIP) blended by `hot_t`.
@@ -485,8 +560,27 @@ pub fn thumb_geometry(ratio: f32, width: f32, radius: f32) -> ThumbGeometry {
 /// Pointer x (physical pixels, relative to the track) → ratio in `0.0..=1.0`, derived from the
 /// same thumb inset the painter uses. Shared with the island timeline bar,
 /// whose DIP-space twin is the identical formula.
+pub fn slider_ratio_at_with_policy(
+    x: f32,
+    width: f32,
+    radius: f32,
+    policy: crate::direction::SliderDirectionPolicy,
+) -> f32 {
+    let raw = opentaskbar_widgets::media_ext::island_slider_ratio_at(x, width, radius);
+    if policy.should_mirror() {
+        1.0 - raw
+    } else {
+        raw
+    }
+}
+
 pub fn slider_ratio_at(x: f32, width: f32, radius: f32) -> f32 {
-    opentaskbar_widgets::media_ext::island_slider_ratio_at(x, width, radius)
+    slider_ratio_at_with_policy(
+        x,
+        width,
+        radius,
+        crate::direction::SliderDirectionPolicy::LocaleInline,
+    )
 }
 
 /// Physical resting thumb radius used for slider hit-testing (see [`thumb_geometry`]).
@@ -549,11 +643,15 @@ pub fn app_row_targets_for(
     let pin_l = (cursor - action_w).max(left);
     let pin = (pin_l, cursor);
     let main = (left, pin_l.max(left));
-    [main, pin, stop, close].map(|(l, r)| RECT {
-        left: l,
-        top,
-        right: r,
-        bottom,
+    let dir = crate::direction::direction();
+    [main, pin, stop, close].map(|(l, r)| {
+        let (ml, mr) = crate::direction::mirror_span_i32(dir, left, right, l, r);
+        RECT {
+            left: ml,
+            top,
+            right: mr,
+            bottom,
+        }
     })
 }
 
@@ -572,17 +670,20 @@ pub fn quote_row_targets(left: i32, right: i32, top: i32, dpi: f32) -> [RECT; 2]
     let pin_w = (30.0 * dpi).round() as i32;
     let bottom = top + (QUOTE_ROW_HEIGHT_DIPS * dpi).round() as i32;
     let pin_l = (right - pin_w).max(left);
+    let dir = crate::direction::direction();
+    let (bl, br) = crate::direction::mirror_span_i32(dir, left, right, left, pin_l);
+    let (pl, pr) = crate::direction::mirror_span_i32(dir, left, right, pin_l, right);
     [
         RECT {
-            left,
+            left: bl,
             top,
-            right: pin_l,
+            right: br,
             bottom,
         },
         RECT {
-            left: pin_l,
+            left: pl,
             top,
-            right,
+            right: pr,
             bottom,
         },
     ]
@@ -771,7 +872,7 @@ pub fn is_single_pua_glyph(s: &str) -> Option<char> {
 }
 
 pub fn is_audio_input_label(label: &str) -> bool {
-    label == loc::t("AudioInput") || label.eq_ignore_ascii_case("input")
+    label == loc::t(loc::Key::AudioInput) || label.eq_ignore_ascii_case("input")
 }
 
 /// Column count and per-tile width for `ToggleGrid`/`IconToggleGrid`.
@@ -808,8 +909,10 @@ pub struct TrayGridMetrics {
 
 impl TrayGridMetrics {
     #[must_use]
-    pub const fn cell_rect(&self, index: usize, pad: i32, top: i32) -> RECT {
-        let left = pad + self.inset + (index % self.cols) as i32 * (self.cell + self.gap);
+    pub fn cell_rect(&self, index: usize, pad: i32, top: i32) -> RECT {
+        let col =
+            crate::direction::grid_col(crate::direction::direction(), index % self.cols, self.cols);
+        let left = pad + self.inset + col as i32 * (self.cell + self.gap);
         let top = top + (index / self.cols) as i32 * (self.cell + self.gap);
         rect_i32(left, top, left + self.cell, top + self.cell)
     }
@@ -880,8 +983,15 @@ pub fn tray_grid_key_target(
         VK_HOME => 0,
         VK_END if cells > 0 => cells - 1,
         VK_END => last,
-        VK_LEFT => index.saturating_sub(1),
-        VK_RIGHT => (index + 1).min(last),
+        VK_LEFT | VK_RIGHT => {
+            let delta =
+                crate::direction::horizontal_step(crate::direction::direction(), key == VK_LEFT);
+            if delta < 0 {
+                index.saturating_sub(1)
+            } else {
+                (index + 1).min(last)
+            }
+        }
         VK_UP if stacked && index > cells => index - 1,
         VK_UP if index >= cells => cells.saturating_sub(1),
         VK_UP => index.checked_sub(cols).unwrap_or(index),
@@ -938,7 +1048,14 @@ pub fn header_action_rect(width_px: i32, pad: i32, dpi: f32) -> RECT {
     let size = s(28.0);
     let right = width_px - pad + s(4.0);
     let top = pad - s(3.0);
-    rect_i32(right - size, top, right, top + size)
+    let (ml, mr) = crate::direction::mirror_span_i32(
+        crate::direction::direction(),
+        0,
+        width_px,
+        right - size,
+        right,
+    );
+    rect_i32(ml, top, mr, top + size)
 }
 
 /// Nominal tile width (DIP) for `AppTileGrid`; the grid drops columns on
@@ -1044,16 +1161,19 @@ pub fn image_strip_tile_rects(index: usize, pad: i32, top: i32, dpi: f32) -> (RE
     let inset = s(4.0);
     let left = pad + s(3.0) + index as i32 * (tile_w + gap);
     let tile = rect_i32(left, top, left + tile_w, top + tile_h);
-    let delete = rect_i32(
+    let (dl, dr) = crate::direction::mirror_span_i32(
+        crate::direction::direction(),
+        tile.left,
+        tile.right,
         tile.right - inset - del,
-        top + inset,
         tile.right - inset,
-        top + inset + del,
     );
+    let delete = rect_i32(dl, top + inset, dr, top + inset + del);
     (tile, delete)
 }
 
-/// `true` when `spec` uses the Team B redesigned panel layout (`HeaderBar` or `ClockHero` lead).
+/// `true` when `spec` uses the Team B redesigned panel layout (`HeaderBar`, `ClockHero`,
+/// gallery surface, Screen Time dashboard, or Wireless Battery Layout B panel).
 #[must_use]
 pub fn is_team_b_panel(spec: &FlyoutSpec) -> bool {
     matches!(
@@ -1061,6 +1181,8 @@ pub fn is_team_b_panel(spec: &FlyoutSpec) -> bool {
         Some(
             FlyoutBlock::HeaderBar { .. }
                 | FlyoutBlock::ClockHero { .. }
+                | FlyoutBlock::ScreenTimePanel(_)
+                | FlyoutBlock::WirelessBatteryPanel(_)
                 | FlyoutBlock::Gallery {
                     item: super::GalleryItem::Surface(_),
                     ..
@@ -1069,10 +1191,26 @@ pub fn is_team_b_panel(spec: &FlyoutSpec) -> bool {
     )
 }
 
+#[must_use]
+pub(crate) fn is_screen_time_panel(spec: &FlyoutSpec) -> bool {
+    spec.blocks
+        .iter()
+        .any(|block| matches!(block, FlyoutBlock::ScreenTimePanel(_)))
+}
+
+#[must_use]
+pub(crate) fn is_wireless_battery_panel(spec: &FlyoutSpec) -> bool {
+    spec.blocks
+        .iter()
+        .any(|block| matches!(block, FlyoutBlock::WirelessBatteryPanel(_)))
+}
+
 /// Outer padding in DIPs, including the border for panels with inset headers.
 #[must_use]
 pub fn flyout_pad_dips(spec: &FlyoutSpec) -> f32 {
-    if is_gallery_panel(spec) {
+    if is_wireless_battery_panel(spec) {
+        15.0
+    } else if is_gallery_panel(spec) {
         21.0 // 20 DIP content inset plus the one-DIP border
     } else if is_team_b_panel(spec) {
         20.0
@@ -1226,6 +1364,13 @@ fn max_panel_height(spec: &FlyoutSpec) -> f32 {
     if filter_list(spec).is_some() {
         return 620.0;
     }
+    if let Some(FlyoutBlock::WirelessBatteryPanel(panel)) = spec.blocks.first() {
+        return match panel.view {
+            // 15 pad + 38 pinned header + 318 scrollable grid viewport + 15 bottom pad.
+            WirelessFlyoutView::Grid => 386.0,
+            WirelessFlyoutView::Detail(_) => MAX_FLYOUT_H_DIPS,
+        };
+    }
     if !is_gallery_panel(spec) {
         return MAX_FLYOUT_H_DIPS;
     }
@@ -1246,6 +1391,9 @@ fn max_panel_height(spec: &FlyoutSpec) -> f32 {
 fn flyout_content_top(spec: &FlyoutSpec, dpi: f32) -> i32 {
     let s = |v: f32| (v * dpi).round() as i32;
     let pad = s(flyout_pad_dips(spec));
+    if is_wireless_battery_panel(spec) {
+        return pad + s(WB_HEADER_TOTAL_H_DIPS);
+    }
     if spec.title.is_empty() {
         return pad;
     }
@@ -1266,6 +1414,63 @@ pub fn image_strip_bounds(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> Option<
             let h = image_strip_height_px(items.len(), dpi);
             let total_w = image_strip_content_width_px(items.len(), dpi);
             return Some((rect_i32(pad, y, pad + content_w, y + h), total_w));
+        }
+        y += block_height_px_for_width(block, dpi, content_w);
+    }
+    None
+}
+
+fn process_table_visible_rows(total: usize) -> i32 {
+    total.min(PROCESS_TABLE_MAX_VISIBLE_ROWS) as i32
+}
+
+/// Fixed header plus the internally scrolling row window of the first
+/// `ProcessTable`, in content coordinates. Wheel input and paint share it so
+/// the scrollable area never covers the whole flyout.
+#[derive(Clone, Copy)]
+pub struct ProcessTableBounds {
+    /// Row window below the fixed header.
+    pub viewport: RECT,
+    /// Height of every process row.
+    pub content_h_px: i32,
+    /// Height of the visible row window.
+    pub visible_h_px: i32,
+}
+
+impl ProcessTableBounds {
+    #[must_use]
+    pub fn max_scroll_px(&self) -> i32 {
+        (self.content_h_px - self.visible_h_px).max(0)
+    }
+}
+
+#[must_use]
+pub fn process_table_bounds(
+    spec: &FlyoutSpec,
+    width_px: i32,
+    dpi: f32,
+) -> Option<ProcessTableBounds> {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let pad = s(flyout_pad_dips(spec));
+    let content_w = (width_px - pad - pad).max(s(120.0));
+    let mut y = flyout_content_top(spec, dpi);
+    for block in &spec.blocks {
+        if let FlyoutBlock::ProcessTable { rows, .. } = block {
+            if rows.is_empty() {
+                return None;
+            }
+            let row_h = s(PROCESS_TABLE_ROW_HEIGHT_DIPS);
+            let visible_h = row_h * process_table_visible_rows(rows.len());
+            return Some(ProcessTableBounds {
+                viewport: rect_i32(
+                    pad,
+                    y + s(PROCESS_TABLE_HEADER_HEIGHT_DIPS),
+                    pad + content_w,
+                    y + s(PROCESS_TABLE_HEADER_HEIGHT_DIPS) + visible_h,
+                ),
+                content_h_px: row_h * rows.len() as i32,
+                visible_h_px: visible_h,
+            });
         }
         y += block_height_px_for_width(block, dpi, content_w);
     }
@@ -1600,6 +1805,499 @@ pub fn prayer_grid_height_px(item_count: usize, dpi: f32) -> i32 {
     rows * s(45.0)
 }
 
+/// Shared pixel metrics for [`FlyoutBlock::ScreenTimePanel`] so layout, hit
+/// testing, and Direct2D painting stay pixel-locked across all DPI scales.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScreenTimeLayoutMetrics {
+    pub header_top: i32,
+    pub header_h: i32,
+    pub hero_top: i32,
+    pub hero_h: i32,
+    pub divider_y: i32,
+    pub day_header_top: i32,
+    pub day_header_h: i32,
+    pub rows_top: i32,
+    pub row_h: i32,
+    pub rows_h: i32,
+    pub chart_top: i32,
+    pub chart_h: i32,
+    pub footer_top: i32,
+    pub footer_h: i32,
+    pub total_h: i32,
+}
+
+#[must_use]
+pub(crate) fn screen_time_layout_metrics(
+    panel: &ScreenTimePanelSpec,
+    dpi: f32,
+    content_w: i32,
+) -> ScreenTimeLayoutMetrics {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let header_top = 0;
+    let header_h = s(18.0);
+    let hero_top = header_top + header_h + s(6.0);
+    let hero_h = s(58.0);
+    let divider_y = hero_top + hero_h + s(6.0);
+    let day_header_top = divider_y + s(7.0);
+    let day_header_h = s(20.0);
+    let rows_top = day_header_top + day_header_h + s(6.0);
+    let row_h = s(35.0);
+    let rows_h = row_h * 5;
+    let chart_top = rows_top + rows_h + s(10.0);
+    let chart_h = s(98.0);
+    let footer_top = chart_top + chart_h + s(10.0);
+    let footer_rows = wrapped_text_rows_for(&panel.footer, dpi, content_w, 11.0, 0.0).max(2);
+    let footer_h = footer_rows * s(15.0) + s(4.0);
+    let total_h = footer_top + footer_h;
+    ScreenTimeLayoutMetrics {
+        header_top,
+        header_h,
+        hero_top,
+        hero_h,
+        divider_y,
+        day_header_top,
+        day_header_h,
+        rows_top,
+        row_h,
+        rows_h,
+        chart_top,
+        chart_h,
+        footer_top,
+        footer_h,
+        total_h,
+    }
+}
+
+/// Horizontal column bounds `(left, right)` for day `index` (`0..7`) in the
+/// 7-day Screen Time bar chart.
+#[must_use]
+pub(crate) fn screen_time_day_column_x(
+    index: usize,
+    pad: i32,
+    content_w: i32,
+    dpi: f32,
+) -> (i32, i32) {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let inset = s(8.0);
+    let inner_l = pad + inset;
+    let inner_r = (pad + content_w - inset).max(inner_l + 7);
+    let inner_w = inner_r - inner_l;
+    let vis_idx = crate::direction::grid_col(crate::direction::direction(), index, 7) as i32;
+    let left = inner_l + (inner_w * vis_idx) / 7;
+    let right = if vis_idx == 6 {
+        inner_r
+    } else {
+        inner_l + (inner_w * (vis_idx + 1)) / 7
+    };
+    (left, right)
+}
+
+/// Pinned header height + bottom gap for [`FlyoutBlock::WirelessBatteryPanel`].
+pub(crate) const WB_HEADER_H_DIPS: f32 = 28.0;
+pub(crate) const WB_HEADER_GAP_DIPS: f32 = 10.0;
+pub(crate) const WB_HEADER_TOTAL_H_DIPS: f32 = WB_HEADER_H_DIPS + WB_HEADER_GAP_DIPS;
+
+/// Pinned header geometry for [`FlyoutBlock::WirelessBatteryPanel`] in client pixels.
+#[derive(Clone, Copy)]
+pub(crate) struct WirelessHeaderRects {
+    pub header_rect: RECT,
+    pub bt_settings_btn: RECT,
+    pub back_btn: RECT,
+    pub detail_hide_btn: RECT,
+    pub refresh_btn: RECT,
+    pub settings_btn: RECT,
+    pub title_left: i32,
+    pub actions_left: i32,
+}
+
+#[must_use]
+pub(crate) fn wireless_battery_header_rects(
+    panel: &WirelessBatteryPanelSpec,
+    pad: i32,
+    content_w: i32,
+    dpi: f32,
+) -> WirelessHeaderRects {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let top = (pad - s(2.0)).max(s(4.0));
+    let h = s(WB_HEADER_H_DIPS);
+    let bot = top + h;
+    let right = pad + content_w;
+    let btn = s(28.0);
+    let gap = s(2.0);
+    let settings_btn = rect_i32(right - btn, top, right, bot);
+    let refresh_btn = rect_i32(
+        settings_btn.left - gap - btn,
+        top,
+        settings_btn.left - gap,
+        bot,
+    );
+    let detail_hide_btn = rect_i32(
+        refresh_btn.left - gap - btn,
+        top,
+        refresh_btn.left - gap,
+        bot,
+    );
+    let actions_left = match panel.view {
+        WirelessFlyoutView::Grid => refresh_btn.left,
+        WirelessFlyoutView::Detail(_) => detail_hide_btn.left,
+    };
+    let bt_settings_btn = rect_i32(pad - s(3.0), top, pad + s(21.0), bot);
+    let back_w = (s(46.0)
+        + (estimate_button_label_width_dips(&panel.back_label, false) * dpi).round() as i32)
+        .clamp(s(100.0), (actions_left - pad - s(8.0)).max(s(100.0)));
+    let back_btn = rect_i32(pad - s(4.0), top, pad - s(4.0) + back_w, bot);
+    WirelessHeaderRects {
+        header_rect: rect_i32(pad, top, right, bot),
+        bt_settings_btn,
+        back_btn,
+        detail_hide_btn,
+        refresh_btn,
+        settings_btn,
+        title_left: pad + s(23.0),
+        actions_left,
+    }
+}
+
+/// Detail-view geometry for [`FlyoutBlock::WirelessBatteryPanel`] relative to `body_top`.
+#[derive(Clone, Copy)]
+pub(crate) struct WirelessDetailRects {
+    pub hero: RECT,
+    pub bud_tabs: [RECT; 3],
+    pub bud_count: usize,
+    pub chart_card: RECT,
+    pub chart_meta: RECT,
+    pub chart_well: RECT,
+    pub chart_plot: (f32, f32, f32, f32),
+    pub chart_axis: RECT,
+    pub toast: Option<(RECT, RECT)>,
+    pub total_h: i32,
+}
+
+#[must_use]
+pub(crate) fn wireless_battery_detail_rects(
+    panel: &WirelessBatteryPanelSpec,
+    body_top: i32,
+    pad: i32,
+    content_w: i32,
+    dpi: f32,
+) -> WirelessDetailRects {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let sf = |v: f32| v * dpi;
+    let right = pad + content_w;
+    let mut y = body_top;
+
+    let has_secondary = match panel.view {
+        WirelessFlyoutView::Detail(idx) => panel
+            .devices
+            .get(idx)
+            .is_some_and(|d| d.secondary_level.is_some()),
+        WirelessFlyoutView::Grid => false,
+    };
+    let hero_h = s(if has_secondary { 118.0 } else { 98.0 });
+    let hero = rect_i32(pad, y, right, y + hero_h);
+    y += hero_h + s(10.0);
+
+    let bud_count = match panel.view {
+        WirelessFlyoutView::Detail(idx) => panel
+            .devices
+            .get(idx)
+            .and_then(|d| d.earbuds.as_ref())
+            .map_or(0, |parts| parts.len().min(3)),
+        WirelessFlyoutView::Grid => 0,
+    };
+    let mut bud_tabs = [rect_i32(0, 0, 0, 0); 3];
+    if bud_count > 0 {
+        let gap = s(6.0);
+        let tab_h = s(46.0);
+        let cols = bud_count as i32;
+        let tab_w = ((content_w - gap * (cols - 1)) / cols).max(1);
+        for (i, slot) in bud_tabs.iter_mut().take(bud_count).enumerate() {
+            let l = pad + i as i32 * (tab_w + gap);
+            let r = if i + 1 == bud_count { right } else { l + tab_w };
+            *slot = rect_i32(l, y, r, y + tab_h);
+        }
+        y += tab_h + s(10.0);
+    }
+
+    let chart_card_h = s(178.0);
+    let chart_card = rect_i32(pad, y, right, y + chart_card_h);
+    let card_pad_x = s(10.0);
+    let meta_top = y + s(9.0);
+    let chart_meta = rect_i32(
+        pad + card_pad_x,
+        meta_top,
+        right - card_pad_x,
+        meta_top + s(18.0),
+    );
+    let well_top = chart_meta.bottom + s(6.0);
+    let well_bot = chart_card.bottom - s(8.0);
+    let chart_well = rect_i32(pad + card_pad_x, well_top, right - card_pad_x, well_bot);
+    let axis_h = s(16.0);
+    let chart_axis = rect_i32(
+        chart_well.left + s(6.0),
+        chart_well.bottom - s(5.0) - axis_h,
+        chart_well.right - s(6.0),
+        chart_well.bottom - s(4.0),
+    );
+    let plot_l = chart_well.left as f32 + sf(30.0);
+    let plot_r = (chart_well.right as f32 - sf(12.0)).max(plot_l + sf(40.0));
+    let plot_t = chart_well.top as f32 + sf(14.0);
+    let plot_b = (chart_axis.top as f32 - sf(6.0)).max(plot_t + sf(40.0));
+    y += chart_card_h;
+
+    let toast = if panel.toast.is_some() {
+        let t_top = y + s(9.0);
+        let t_h = s(34.0);
+        let t_rect = rect_i32(pad, t_top, right, t_top + t_h);
+        let undo_w = s(76.0).min(content_w / 3);
+        let undo_rect = rect_i32(
+            t_rect.right - s(6.0) - undo_w,
+            t_top + s(4.0),
+            t_rect.right - s(6.0),
+            t_rect.bottom - s(4.0),
+        );
+        y = t_rect.bottom;
+        Some((t_rect, undo_rect))
+    } else {
+        None
+    };
+
+    WirelessDetailRects {
+        hero,
+        bud_tabs,
+        bud_count,
+        chart_card,
+        chart_meta,
+        chart_well,
+        chart_plot: (plot_l, plot_t, plot_r, plot_b),
+        chart_axis,
+        toast,
+        total_h: (y - body_top).max(s(64.0)),
+    }
+}
+
+/// Grid card rect and nested hide-button rect for device `idx` in `Grid` view.
+#[derive(Clone, Copy)]
+pub(crate) struct WirelessCardLayout {
+    pub card: RECT,
+    pub hide_btn: RECT,
+    pub is_feature: bool,
+    pub is_span: bool,
+}
+
+#[must_use]
+#[allow(clippy::type_complexity)]
+pub(crate) fn wireless_battery_grid_layout(
+    panel: &WirelessBatteryPanelSpec,
+    body_top: i32,
+    pad: i32,
+    content_w: i32,
+    dpi: f32,
+) -> (
+    Vec<WirelessCardLayout>,
+    Option<(RECT, RECT)>,
+    Option<(RECT, RECT)>,
+    i32,
+) {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let right = pad + content_w;
+    let count = panel.devices.len().min(32);
+
+    if count == 0 {
+        let empty_h = s(142.0);
+        let btn_h = s(30.0);
+        let btn_top = body_top + s(92.0);
+        let primary_w = (s(34.0)
+            + (estimate_button_label_width_dips(&panel.empty_action_label, true) * dpi).round()
+                as i32)
+            .clamp(s(88.0), s(148.0));
+        let bt_w = (s(24.0)
+            + (estimate_button_label_width_dips(&panel.empty_bt_settings_label, false) * dpi)
+                .round() as i32)
+            .clamp(s(96.0), s(162.0));
+        let gap = s(8.0);
+        let total_btn_w = primary_w + gap + bt_w;
+        let (primary_rc, bt_rc) = if total_btn_w <= content_w {
+            let start_x = pad + (content_w - total_btn_w) / 2;
+            (
+                rect_i32(start_x, btn_top, start_x + primary_w, btn_top + btn_h),
+                rect_i32(
+                    start_x + primary_w + gap,
+                    btn_top,
+                    start_x + total_btn_w,
+                    btn_top + btn_h,
+                ),
+            )
+        } else {
+            let start_x = pad + (content_w - primary_w) / 2;
+            (
+                rect_i32(start_x, btn_top, start_x + primary_w, btn_top + btn_h),
+                rect_i32(
+                    start_x,
+                    btn_top + btn_h + s(6.0),
+                    start_x + primary_w,
+                    btn_top + btn_h * 2 + s(6.0),
+                ),
+            )
+        };
+        let mut y = body_top + empty_h.max(bt_rc.bottom - body_top + s(12.0));
+        let toast = layout_wb_toast(panel, pad, right, &mut y, dpi);
+        return (Vec::new(), Some((primary_rc, bt_rc)), toast, y - body_top);
+    }
+
+    let gap = s(8.0);
+    let col_w = ((content_w - gap) / 2).max(s(80.0));
+    let single = count == 1;
+    let mut cards = Vec::with_capacity(count);
+    let mut y = body_top;
+
+    let make_hide = |card: RECT| {
+        let hw = s(20.0);
+        let hh = s(18.0);
+        rect_i32(
+            card.right - s(8.0) - hw,
+            card.bottom - s(7.0) - hh,
+            card.right - s(8.0),
+            card.bottom - s(7.0),
+        )
+    };
+
+    if single {
+        let is_buds = panel.devices[0].earbuds.is_some()
+            && !matches!(
+                panel.devices[0].state,
+                crate::chip_spec::WirelessChipState::Disconnected
+                    | crate::chip_spec::WirelessChipState::Sleeping
+            );
+        let h = if is_buds { s(84.0) } else { s(92.0) };
+        let card = rect_i32(pad, y, right, y + h);
+        cards.push(WirelessCardLayout {
+            card,
+            hide_btn: make_hide(card),
+            is_feature: !is_buds,
+            is_span: true,
+        });
+        y += h;
+    } else {
+        let pair_h = s(100.0);
+        let span_h = s(74.0);
+        let mut idx = 0;
+        while idx < count {
+            if idx > 0 {
+                y += gap;
+            }
+            if idx + 1 == count {
+                // Odd trailing card spans both columns.
+                let card = rect_i32(pad, y, right, y + span_h);
+                cards.push(WirelessCardLayout {
+                    card,
+                    hide_btn: make_hide(card),
+                    is_feature: false,
+                    is_span: true,
+                });
+                y += span_h;
+                idx += 1;
+            } else {
+                let left_card = rect_i32(pad, y, pad + col_w, y + pair_h);
+                let right_card = rect_i32(pad + col_w + gap, y, right, y + pair_h);
+                cards.push(WirelessCardLayout {
+                    card: left_card,
+                    hide_btn: make_hide(left_card),
+                    is_feature: false,
+                    is_span: false,
+                });
+                cards.push(WirelessCardLayout {
+                    card: right_card,
+                    hide_btn: make_hide(right_card),
+                    is_feature: false,
+                    is_span: false,
+                });
+                y += pair_h;
+                idx += 2;
+            }
+        }
+    }
+
+    if count > 6 {
+        y += s(14.0);
+    }
+
+    let toast = layout_wb_toast(panel, pad, right, &mut y, dpi);
+    (cards, None, toast, (y - body_top).max(s(48.0)))
+}
+
+fn layout_wb_toast(
+    panel: &WirelessBatteryPanelSpec,
+    pad: i32,
+    right: i32,
+    y: &mut i32,
+    dpi: f32,
+) -> Option<(RECT, RECT)> {
+    panel.toast.as_ref()?;
+    let s = |v: f32| (v * dpi).round() as i32;
+    let t_top = *y + s(9.0);
+    let t_h = s(34.0);
+    let t_rect = rect_i32(pad, t_top, right, t_top + t_h);
+    let undo_w = s(76.0).min((right - pad) / 3);
+    let undo_rect = rect_i32(
+        t_rect.right - s(6.0) - undo_w,
+        t_top + s(4.0),
+        t_rect.right - s(6.0),
+        t_rect.bottom - s(4.0),
+    );
+    *y = t_rect.bottom;
+    Some((t_rect, undo_rect))
+}
+
+/// Height (physical px) of the scrollable body of [`FlyoutBlock::WirelessBatteryPanel`].
+#[must_use]
+pub(crate) fn wireless_battery_panel_height_px(
+    panel: &WirelessBatteryPanelSpec,
+    dpi: f32,
+    content_w: i32,
+) -> i32 {
+    match panel.view {
+        WirelessFlyoutView::Grid => wireless_battery_grid_layout(panel, 0, 0, content_w, dpi).3,
+        WirelessFlyoutView::Detail(_) => {
+            wireless_battery_detail_rects(panel, 0, 0, content_w, dpi).total_h
+        }
+    }
+}
+
+/// Maps a client-space pointer point to the nearest 24-hour chart bucket (`0..=48`)
+/// when inside the active Detail view's chart well.
+#[must_use]
+pub(crate) fn wireless_battery_chart_index_at(
+    spec: &FlyoutSpec,
+    width_px: i32,
+    dpi: f32,
+    scroll_y: i32,
+    pt: (f32, f32),
+) -> Option<u8> {
+    let FlyoutBlock::WirelessBatteryPanel(panel) = spec.blocks.first()? else {
+        return None;
+    };
+    if !matches!(panel.view, WirelessFlyoutView::Detail(_)) {
+        return None;
+    }
+    let s = |v: f32| (v * dpi).round() as i32;
+    let pad = s(flyout_pad_dips(spec));
+    let content_w = (width_px - pad - pad).max(s(120.0));
+    let content_top = flyout_content_top(spec, dpi);
+    let rects = wireless_battery_detail_rects(panel, content_top - scroll_y, pad, content_w, dpi);
+    let (px, py) = pt;
+    if px < rects.chart_well.left as f32
+        || px > rects.chart_well.right as f32
+        || py < rects.chart_well.top as f32
+        || py > rects.chart_well.bottom as f32
+    {
+        return None;
+    }
+    let (plot_l, _, plot_r, _) = rects.chart_plot;
+    let ratio = ((px - plot_l) / (plot_r - plot_l).max(1.0)).clamp(0.0, 1.0);
+    Some((ratio * 48.0).round().clamp(0.0, 48.0) as u8)
+}
+
 #[must_use]
 pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) -> i32 {
     let s = |v: f32| (v * dpi).round() as i32;
@@ -1659,7 +2357,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::GlyphStatRow { .. } => s(30.0),
         FlyoutBlock::ProcessTable { rows, .. } => {
             s(PROCESS_TABLE_HEADER_HEIGHT_DIPS)
-                + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * rows.len() as i32
+                + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * process_table_visible_rows(rows.len())
                 - if rows.is_empty() { 0 } else { s(9.0) }
         }
         FlyoutBlock::GlyphActionRow { subtitle, .. } => {
@@ -1811,6 +2509,13 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::PrayerGrid { items, .. } => prayer_grid_height_px(items.len(), dpi),
         FlyoutBlock::PeriodVisual(visual) => period_visual_height_px(visual, dpi, content_w),
         FlyoutBlock::PeriodFooter { .. } => s(54.0),
+        FlyoutBlock::ScreenTimePanel(panel) => {
+            screen_time_layout_metrics(panel, dpi, content_w).total_h
+        }
+        FlyoutBlock::PowerModePanel(panel) => power_mode_panel_height_px(panel, content_w, dpi),
+        FlyoutBlock::WirelessBatteryPanel(panel) => {
+            wireless_battery_panel_height_px(panel, dpi, content_w)
+        }
     }
 }
 
@@ -2200,18 +2905,16 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 let right = pad + content_w;
                 let box_l = right - s(CHECK_BOX_HIT_DIPS);
                 let delete_l = box_l - s(CHECK_DELETE_HIT_DIPS);
-                targets.push(HitTarget::click(
-                    *check_id,
-                    rect_i32(box_l, y, right, y + h),
-                ));
-                targets.push(HitTarget::click(
-                    *delete_id,
-                    rect_i32(delete_l, y, box_l, y + h),
-                ));
+                let dir = crate::direction::direction();
+                let (cl, cr) = crate::direction::mirror_span_i32(dir, pad, right, box_l, right);
+                let (dl, dr) = crate::direction::mirror_span_i32(dir, pad, right, delete_l, box_l);
+                let (rl, rr) = crate::direction::mirror_span_i32(dir, pad, right, pad, delete_l);
+                targets.push(HitTarget::click(*check_id, rect_i32(cl, y, cr, y + h)));
+                targets.push(HitTarget::click(*delete_id, rect_i32(dl, y, dr, y + h)));
                 targets.push(HitTarget::reorderable(
                     *id,
                     *group,
-                    rect_i32(pad, y, delete_l, y + h),
+                    rect_i32(rl, y, rr, y + h),
                 ));
                 y += h + s(4.0);
             }
@@ -2260,14 +2963,21 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             FlyoutBlock::ProcessTable {
                 name_header_id,
                 cpu_header_id,
+                gpu_header_id,
                 memory_header_id,
+                gpu_header,
                 rows,
                 ..
             } => {
                 let header_h = s(PROCESS_TABLE_HEADER_HEIGHT_DIPS);
                 let cpu_w = s(PROCESS_TABLE_CPU_WIDTH_DIPS);
+                let gpu_w = if gpu_header.is_some() {
+                    s(PROCESS_TABLE_GPU_WIDTH_DIPS)
+                } else {
+                    0
+                };
                 let mem_w = s(PROCESS_TABLE_MEMORY_WIDTH_DIPS);
-                let name_w = (content_w - cpu_w - mem_w).max(s(40.0));
+                let name_w = (content_w - cpu_w - gpu_w - mem_w).max(s(40.0));
                 // One wide Name target covers the icon/gutter area too.
                 targets.push(HitTarget::click(
                     *name_header_id,
@@ -2277,16 +2987,28 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     *cpu_header_id,
                     rect_i32(pad + name_w, y, pad + name_w + cpu_w, y + header_h),
                 ));
+                if gpu_header.is_some() {
+                    targets.push(HitTarget::click(
+                        *gpu_header_id,
+                        rect_i32(
+                            pad + name_w + cpu_w,
+                            y,
+                            pad + name_w + cpu_w + gpu_w,
+                            y + header_h,
+                        ),
+                    ));
+                }
                 targets.push(HitTarget::click(
                     *memory_header_id,
                     rect_i32(
-                        pad + name_w + cpu_w,
+                        pad + name_w + cpu_w + gpu_w,
                         y,
-                        pad + name_w + cpu_w + mem_w,
+                        pad + name_w + cpu_w + gpu_w + mem_w,
                         y + header_h,
                     ),
                 ));
-                y += header_h + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * rows.len() as i32
+                y += header_h
+                    + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * process_table_visible_rows(rows.len())
                     - if rows.is_empty() { 0 } else { s(9.0) };
             }
             FlyoutBlock::GlyphActionRow { id, subtitle, .. } => {
@@ -2897,6 +3619,108 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += period_visual_height_px(visual, dpi, content_w);
             }
             FlyoutBlock::PeriodFooter { .. } => y += s(54.0),
+            FlyoutBlock::ScreenTimePanel(panel) => {
+                let m = screen_time_layout_metrics(panel, dpi, content_w);
+                let chart_hit_top = y + m.chart_top + s(4.0);
+                let chart_hit_bot = y + m.chart_top + m.chart_h - s(4.0);
+                for day_idx in 0..7 {
+                    let (col_l, col_r) = screen_time_day_column_x(day_idx, pad, content_w, dpi);
+                    targets.push(HitTarget::click(
+                        SCREEN_TIME_DAY_BASE + day_idx as u32,
+                        rect_i32(col_l, chart_hit_top, col_r, chart_hit_bot),
+                    ));
+                }
+                let row_count = panel.apps.len().min(5);
+                for row_idx in 0..row_count {
+                    let top = y + m.rows_top + row_idx as i32 * m.row_h;
+                    targets.push(HitTarget::click(
+                        SCREEN_TIME_ROW_BASE + row_idx as u32,
+                        rect_i32(pad, top, pad + content_w, top + m.row_h),
+                    ));
+                }
+                y += m.total_h;
+            }
+            FlyoutBlock::PowerModePanel(panel) => {
+                y += layout_power_mode_panel(panel, pad, content_w, y, dpi, &mut targets);
+            }
+            FlyoutBlock::WirelessBatteryPanel(panel) => {
+                let hdr = wireless_battery_header_rects(panel, pad, content_w, dpi);
+                match panel.view {
+                    WirelessFlyoutView::Grid => {
+                        targets.push(HitTarget::header_click(
+                            WIRELESS_BATTERY_BT_SETTINGS_ID,
+                            hdr.bt_settings_btn,
+                        ));
+                    }
+                    WirelessFlyoutView::Detail(_) => {
+                        targets.push(HitTarget::header_click(
+                            WIRELESS_BATTERY_BACK_ID,
+                            hdr.back_btn,
+                        ));
+                        targets.push(HitTarget::header_click(
+                            WIRELESS_BATTERY_DETAIL_HIDE_ID,
+                            hdr.detail_hide_btn,
+                        ));
+                    }
+                }
+                targets.push(HitTarget::header_click(
+                    WIRELESS_BATTERY_REFRESH_ID,
+                    hdr.refresh_btn,
+                ));
+                targets.push(HitTarget::header_click(
+                    WIRELESS_BATTERY_SETTINGS_ID,
+                    hdr.settings_btn,
+                ));
+
+                match panel.view {
+                    WirelessFlyoutView::Grid => {
+                        let (cards, empty_btns, toast, total_h) =
+                            wireless_battery_grid_layout(panel, y, pad, content_w, dpi);
+                        if let Some((primary_rc, bt_rc)) = empty_btns {
+                            targets.push(HitTarget::click(
+                                WIRELESS_BATTERY_EMPTY_ACTION_ID,
+                                primary_rc,
+                            ));
+                            targets.push(HitTarget::click(
+                                WIRELESS_BATTERY_EMPTY_BT_SETTINGS_ID,
+                                bt_rc,
+                            ));
+                        } else {
+                            for (i, card) in cards.iter().enumerate() {
+                                targets.push(HitTarget::click(
+                                    WIRELESS_BATTERY_CARD_BASE + i as u32,
+                                    card.card,
+                                ));
+                                targets.push(HitTarget::overlay_click(
+                                    WIRELESS_BATTERY_HIDE_BASE + i as u32,
+                                    card.hide_btn,
+                                ));
+                            }
+                        }
+                        if let Some((_, undo_rc)) = toast {
+                            targets.push(HitTarget::click(WIRELESS_BATTERY_UNDO_HIDE_ID, undo_rc));
+                        }
+                        y += total_h;
+                    }
+                    WirelessFlyoutView::Detail(_) => {
+                        let rects = wireless_battery_detail_rects(panel, y, pad, content_w, dpi);
+                        for (i, &tab) in rects.bud_tabs.iter().take(rects.bud_count).enumerate() {
+                            targets.push(HitTarget::click(
+                                WIRELESS_BATTERY_BUD_TAB_BASE + i as u32,
+                                tab,
+                            ));
+                        }
+                        targets.push(HitTarget::click(
+                            WIRELESS_BATTERY_CHART_ID,
+                            rects.chart_well,
+                        ));
+                        if let Some((_, undo_rc)) = rects.toast {
+                            targets.push(HitTarget::click(WIRELESS_BATTERY_UNDO_HIDE_ID, undo_rc));
+                        }
+                        y += rects.total_h;
+                    }
+                }
+            }
         }
     }
     // A trailing button bar or inline add row sits on the outer padding, so drop its inter-block gap
@@ -2946,7 +3770,7 @@ mod height_parity_tests {
                 );
                 let spec = FlyoutSpec {
                     atmosphere: None,
-                    title: String::new(),
+                    title: std::borrow::Cow::Borrowed(""),
                     subtitle: None,
                     width_dips: 314.0,
                     blocks: vec![block],
@@ -2975,7 +3799,7 @@ mod height_parity_tests {
             FlyoutBlock::HeroHeader {
                 glyph: 0xE7F5,
                 glyph_color: (10, 10, 10),
-                title: "header".to_owned(),
+                title: std::borrow::Cow::Borrowed("header"),
                 subtitle: Some("sub".to_owned()),
                 right_value: Some("42".to_owned()),
             },
@@ -2991,7 +3815,7 @@ mod height_parity_tests {
                 active: true,
             },
             FlyoutBlock::StatusHeader {
-                title: "status".to_owned(),
+                title: std::borrow::Cow::Borrowed("status"),
                 status_label: "ok".to_owned(),
                 status_color: (1, 2, 3),
                 action_id: Some(2),
@@ -3023,7 +3847,7 @@ mod height_parity_tests {
                 badge: Some("badge".to_owned()),
             },
             FlyoutBlock::StatRow {
-                label: "label".to_owned(),
+                label: std::borrow::Cow::Borrowed("label"),
                 value: "value".to_owned(),
             },
             FlyoutBlock::ProgressBar {
@@ -3080,7 +3904,7 @@ mod height_parity_tests {
             },
             FlyoutBlock::TextInput {
                 id: 16,
-                label: "input".to_owned(),
+                label: std::borrow::Cow::Borrowed("input"),
                 value: "42".to_owned(),
                 numeric: true,
                 password: false,
@@ -3134,7 +3958,7 @@ mod height_parity_tests {
                 columns: 4,
             },
             FlyoutBlock::Separator,
-            FlyoutBlock::Note("note".to_owned()),
+            FlyoutBlock::Note(std::borrow::Cow::Borrowed("note")),
             audio_block(30, true),
             audio_block(32, false),
             FlyoutBlock::QuickSettingsGrid(vec![
@@ -3142,28 +3966,28 @@ mod height_parity_tests {
                     id: 40,
                     more_id: Some(41),
                     glyph: 0xE701,
-                    label: "Wi-Fi".to_owned(),
+                    label: std::borrow::Cow::Borrowed("Wi-Fi"),
                     active: true,
                 },
                 QuickTile {
                     id: 42,
                     more_id: None,
                     glyph: 0xE708,
-                    label: "Night".to_owned(),
+                    label: std::borrow::Cow::Borrowed("Night"),
                     active: false,
                 },
                 QuickTile {
                     id: 43,
                     more_id: None,
                     glyph: 0xE709,
-                    label: "Flight".to_owned(),
+                    label: std::borrow::Cow::Borrowed("Flight"),
                     active: false,
                 },
                 QuickTile {
                     id: 44,
                     more_id: Some(45),
                     glyph: 0xE702,
-                    label: "Bluetooth".to_owned(),
+                    label: std::borrow::Cow::Borrowed("Bluetooth"),
                     active: false,
                 },
             ]),
@@ -3178,7 +4002,7 @@ mod height_parity_tests {
             },
             FlyoutBlock::EmptyState {
                 glyph: 0xE702,
-                label: "Bluetooth off".to_owned(),
+                label: std::borrow::Cow::Borrowed("Bluetooth off"),
                 detail: Some("Turn it on to connect".to_owned()),
             },
             FlyoutBlock::WifiNetworkRow {
@@ -3239,13 +4063,13 @@ mod height_parity_tests {
             },
             FlyoutBlock::FullWidthButton {
                 id: 60,
-                label: "Open mixer".to_owned(),
+                label: std::borrow::Cow::Borrowed("Open mixer"),
                 primary: false,
             },
         ];
         let spec = FlyoutSpec {
             atmosphere: None,
-            title: "Title".to_owned(),
+            title: std::borrow::Cow::Borrowed("Title"),
             subtitle: None,
             width_dips: 314.0,
             blocks,
@@ -3267,7 +4091,7 @@ mod height_parity_tests {
         let pad = s(FLYOUT_PAD_DIPS);
         let content_w = (width_px - pad - pad).max(s(120.0));
         let header = FlyoutBlock::StatusHeader {
-            title: "Mixer".to_owned(),
+            title: std::borrow::Cow::Borrowed("Mixer"),
             status_label: "ok".to_owned(),
             status_color: (1, 2, 3),
             action_id: None,
@@ -3288,7 +4112,7 @@ mod height_parity_tests {
         ];
         let spec = FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: std::borrow::Cow::Borrowed(""),
             subtitle: None,
             width_dips: 314.0,
             blocks: blocks.clone(),
@@ -3334,7 +4158,7 @@ mod height_parity_tests {
             .collect();
         let spec = FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: std::borrow::Cow::Borrowed(""),
             subtitle: None,
             width_dips: 400.0,
             blocks: vec![FlyoutBlock::AppTileGrid(tiles)],
@@ -3367,7 +4191,7 @@ mod height_parity_tests {
     fn editable_title_separates_name_click_from_the_edit_button() {
         let spec = FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: std::borrow::Cow::Borrowed(""),
             subtitle: None,
             width_dips: 264.0,
             blocks: vec![FlyoutBlock::EditableTitle {

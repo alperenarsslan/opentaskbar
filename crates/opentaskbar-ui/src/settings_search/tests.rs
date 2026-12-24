@@ -31,15 +31,15 @@ fn full_catalog() -> Vec<SettingsSearchEntry> {
 fn fake_widgets() -> Vec<SearchWidgetRef> {
     vec![
         SearchWidgetRef {
-            id: "brightness",
+            id: "brightness".to_owned(),
             name: "Brightness".to_owned(),
-            category: "System",
+            category: "System".to_owned(),
             category_label: "System".to_owned(),
         },
         SearchWidgetRef {
-            id: "clock",
+            id: "clock".to_owned(),
             name: "Clock".to_owned(),
-            category: "Time",
+            category: "Time".to_owned(),
             category_label: "Time".to_owned(),
         },
     ]
@@ -72,7 +72,7 @@ fn all_terms_must_match() {
     let entries = fixture();
     let hits = search(&entries, "dock bottom");
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].title, loc::t("DockAlignment"));
+    assert_eq!(hits[0].title, loc::t(loc::Key::DockAlignment));
     assert_eq!(search(&entries, "bottom effects").len(), 0);
 }
 
@@ -245,9 +245,9 @@ fn new_runtime_rows_are_searchable() {
         .iter()
         .find(|entry| entry.row_id == "WheelVolume")
         .expect("WheelVolume entry");
-    assert_eq!(wheel.title, loc::t("WheelVolume"));
+    assert_eq!(wheel.title, loc::t(loc::Key::WheelVolume));
     assert!(matches!(wheel.page, SettingsPage::Widgets));
-    assert_eq!(wheel.expand_widget, Some("audio"));
+    assert_eq!(wheel.expand_widget.as_deref(), Some("audio"));
     let hits = search(&catalog, "ara");
     assert!(
         hits.iter().any(|entry| entry.row_id == "ShowSearchButton"),
@@ -381,4 +381,164 @@ fn conditional_rows_follow_the_current_settings() {
         );
     }
     assert!(has(&no_mouseover_catalog, "AnimMouseoverEffect"));
+}
+
+#[test]
+fn developer_widgets_are_found_by_their_chip_looks() {
+    let ids = [
+        "dev_github_notifications",
+        "githubactivity",
+        "dev_github_activity",
+        "dev_github_overview",
+        "gitstatus",
+        "dev_resend",
+        "dev_linear",
+        "dev_supabase",
+        "dev_leetcode",
+        "dev_plausible",
+        "dev_datafast",
+        "dev_dub",
+    ];
+    let widgets: Vec<_> = ids
+        .map(|id| SearchWidgetRef {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            category: "Developer".to_owned(),
+            category_label: "Developer".to_owned(),
+        })
+        .into();
+    let entries = catalog(&DockSettings::default(), true, &widgets, true);
+    for (query, expected) in [
+        ("appearance", &ids[..]),
+        ("pull requests badge", &ids[..2]),
+        ("streak", &ids[2..3]),
+        ("growth", &ids[3..4]),
+        ("sync commit", &ids[4..5]),
+        ("delivery rate", &ids[5..6]),
+        ("priority", &ids[6..7]),
+        ("region", &ids[7..8]),
+        ("solved", &ids[8..9]),
+        ("change badge", &ids[9..]),
+        ("trend", &ids[9..]),
+    ] {
+        let found: Vec<_> = search_widgets(&entries, query)
+            .into_iter()
+            .map(|entry| entry.row_id.as_str())
+            .collect();
+        for id in expected {
+            let row = format!("widget-{id}");
+            assert!(found.contains(&row.as_str()), "{query}: {id}");
+        }
+    }
+}
+
+#[test]
+fn stream_and_follower_widgets_are_found_by_their_chip_looks() {
+    let ids = [
+        "twitch",
+        "kick",
+        "social_youtube",
+        "social_twitch",
+        "social_kick",
+        "social_instagram",
+        "social_x",
+    ];
+    let widgets: Vec<_> = ids
+        .map(|id| SearchWidgetRef {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            category: "Social".to_owned(),
+            category_label: "Social".to_owned(),
+        })
+        .into();
+    let entries = catalog(&DockSettings::default(), true, &widgets, true);
+    for (query, expected) in [
+        ("appearance", &ids[..]),
+        ("live viewers", &ids[..2]),
+        ("subscribers", &ids[2..3]),
+        ("brand stripe", &ids[2..]),
+        ("followers badge", &ids[3..]),
+        ("following columns", &ids[5..]),
+    ] {
+        let found: Vec<_> = search_widgets(&entries, query)
+            .into_iter()
+            .map(|entry| entry.row_id.as_str())
+            .collect();
+        for id in ids {
+            let row = format!("widget-{id}");
+            assert_eq!(
+                found.contains(&row.as_str()),
+                expected.contains(&id),
+                "{query}: {id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn personal_and_custom_widgets_are_found_by_their_chip_looks() {
+    let ids = [
+        "quicknotes",
+        "stickynotes",
+        "todo",
+        "filedrop",
+        "clipboardhistory",
+        "email",
+        "custom:usd-try",
+    ];
+    let widgets: Vec<_> = ids
+        .map(|id| SearchWidgetRef {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            category: "Productivity".to_owned(),
+            category_label: "Productivity".to_owned(),
+        })
+        .into();
+    let entries = catalog(&DockSettings::default(), true, &widgets, true);
+    for (query, expected) in [
+        ("appearance", &ids[..]),
+        ("notes badge", &ids[..2]),
+        ("tasks remaining", &ids[2..3]),
+        ("shelf types", &ids[3..4]),
+        ("clips kind", &ids[4..5]),
+        ("unread badge", &ids[5..6]),
+        ("look ring", &ids[6..]),
+        ("usd-try", &ids[6..]),
+    ] {
+        let found: Vec<_> = search_widgets(&entries, query)
+            .into_iter()
+            .map(|entry| entry.row_id.as_str())
+            .collect();
+        for id in ids {
+            let row = format!("widget-{id}");
+            assert_eq!(
+                found.contains(&row.as_str()),
+                expected.contains(&id),
+                "{query}: {id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn finance_widgets_are_found_by_their_chip_looks() {
+    let widgets: Vec<_> = ["currency", "crypto", "stockmarket"]
+        .map(|id| SearchWidgetRef {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            category: "Finance".to_owned(),
+            category_label: "Finance".to_owned(),
+        })
+        .into();
+    let entries = catalog(&DockSettings::default(), true, &widgets, true);
+    for query in ["trend", "arrow", "change badge", "appearance"] {
+        let found: Vec<_> = search_widgets(&entries, query)
+            .into_iter()
+            .map(|entry| entry.row_id.as_str())
+            .collect();
+        for id in ["currency", "crypto", "stockmarket"] {
+            let row = format!("widget-{id}");
+            assert!(found.contains(&row.as_str()), "{query}: {id}");
+        }
+    }
 }

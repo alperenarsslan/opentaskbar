@@ -268,6 +268,140 @@ macro_rules! enum_setting {
 }
 
 impl DockSettings {
+    /// Resolve a display profile by its persistent identity, ignoring case.
+    pub fn monitor_dock_profile(&self, id: &str) -> Option<&MonitorDockProfile> {
+        self.monitor_dock_profiles
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(id))
+            .map(|(_, profile)| profile)
+    }
+
+    /// Whether a connected secondary display can host routed dock widgets.
+    pub fn monitor_accepts_widget_overflow(&self, id: &str) -> bool {
+        match self.monitor_dock_profile(id).map(|profile| profile.mode) {
+            Some(MonitorDockMode::Disabled | MonitorDockMode::LightStrip) => false,
+            Some(
+                MonitorDockMode::FullDock
+                | MonitorDockMode::WidgetsOnly
+                | MonitorDockMode::MirrorMain,
+            ) => true,
+            None | Some(MonitorDockMode::Inherit) => {
+                let light_strip = match self.extra.get("secondary_light_strip") {
+                    Some(serde_json::Value::Bool(value)) => *value,
+                    None => self.show_on_all_monitors,
+                    _ => false,
+                };
+                self.show_on_all_monitors && (self.mirror_main_dock || !light_strip)
+            }
+        }
+    }
+
+    pub fn monitor_dock_profile_mut(&mut self, id: &str) -> &mut MonitorDockProfile {
+        let key = self
+            .monitor_dock_profiles
+            .keys()
+            .find(|key| key.eq_ignore_ascii_case(id))
+            .cloned()
+            .unwrap_or_else(|| id.to_owned());
+        self.monitor_dock_profiles.entry(key).or_default()
+    }
+
+    pub fn remove_monitor_dock_profile(&mut self, id: &str) {
+        self.monitor_dock_profiles
+            .retain(|key, _| !key.eq_ignore_ascii_case(id));
+    }
+
+    /// Apply overrides to a dock-local snapshot. The persisted global settings
+    /// remain the source for fields without an override.
+    pub fn apply_monitor_dock_profile(&mut self, id: &str) {
+        let Some(profile) = self.monitor_dock_profile(id).cloned() else {
+            return;
+        };
+        match profile.mode {
+            MonitorDockMode::Inherit | MonitorDockMode::Disabled => {}
+            MonitorDockMode::LightStrip
+            | MonitorDockMode::FullDock
+            | MonitorDockMode::WidgetsOnly
+            | MonitorDockMode::MirrorMain => {
+                self.show_on_all_monitors = true;
+                self.mirror_main_dock = profile.mode == MonitorDockMode::MirrorMain;
+                self.secondary_widgets = profile.mode != MonitorDockMode::LightStrip;
+                self.extra.insert(
+                    "secondary_light_strip".into(),
+                    serde_json::Value::Bool(profile.mode == MonitorDockMode::LightStrip),
+                );
+                if profile.mode == MonitorDockMode::WidgetsOnly {
+                    self.show_start_button = false;
+                    self.show_search_button = false;
+                    self.show_task_view_button = false;
+                    self.show_desktop_button = false;
+                    self.show_tray_button = false;
+                    self.show_recycle_bin = false;
+                    self.secondary_widgets = true;
+                    self.stack_folders.clear();
+                }
+            }
+        }
+        if let Some(value) = profile.background {
+            self.dock_background = value;
+        }
+        if let Some(value) = profile.opacity.filter(|value| value.is_finite()) {
+            self.dock_opacity = value.clamp(0.0, 1.0);
+        }
+        if let Some(value) = profile.size {
+            self.size = value;
+        }
+        if let Some(value) = profile.edge {
+            self.edge = value;
+        }
+        if let Some(value) = profile.shell_style {
+            self.dock_shell_style = value;
+        }
+        if let Some(value) = profile.auto_hide {
+            self.auto_hide = value;
+        }
+        if let Some(value) = profile.width_mode {
+            self.dock_width_mode = value;
+        }
+        if let Some(value) = profile
+            .width_pixels
+            .filter(|value| (72..=5000).contains(value))
+        {
+            self.dock_width_pixels = value;
+        }
+        if let Some(value) = profile
+            .width_percent
+            .filter(|value| (10..=100).contains(value))
+        {
+            self.dock_width_percent = value;
+        }
+        if let Some(value) = profile.height_mode {
+            self.dock_height_mode = value;
+        }
+        if let Some(value) = profile
+            .height_pixels
+            .filter(|value| (20..=400).contains(value))
+        {
+            self.dock_height_pixels = value;
+        }
+        if let Some(value) = profile
+            .height_percent
+            .filter(|value| (2..=25).contains(value))
+        {
+            self.dock_height_percent = value;
+        }
+        if let Some(value) = profile.apps {
+            self.secondary_apps = value;
+        }
+        if let Some(value) = profile.widgets {
+            self.show_clock_widget = false;
+            self.show_system_stats_widget = false;
+            self.enabled_widgets = canonical_widget_list(&value);
+        }
+        if let Some(value) = profile.widget_order {
+            self.widget_order = canonical_widget_list(&value);
+        }
+    }
     /// Effective launcher hotkey: custom text wins over the persisted enum choice.
     /// `"Disabled"`, `"Backspace"`, `"Esc"` and `"Escape"` are explicit opt-outs and never
     /// fall back to the legacy binding (WIP behavior).
@@ -2090,6 +2224,79 @@ impl DockSettings {
             step,
             Self::BRIGHTNESS_WHEEL_STEP_MIN,
             Self::BRIGHTNESS_WHEEL_STEP_MAX,
+        );
+    }
+
+    // ---- Screen Time Widget (local foreground app usage tracker) ----
+
+    pub const SCREEN_TIME_TRACKING_SETTING: &str = "ScreenTimeTrackingEnabled";
+    pub const SCREEN_TIME_STYLE_SETTING: &str = "ScreenTimeChipStyle";
+    pub const SCREEN_TIME_DAILY_GOAL_SECS_SETTING: &str = "ScreenTimeDailyGoalSecs";
+    pub const SCREEN_TIME_DURATION_FORMAT_SETTING: &str = "ScreenTimeDurationFormat";
+
+    pub const SCREEN_TIME_DAILY_GOAL_DEFAULT_SECS: u32 = 6 * 3600;
+    pub const SCREEN_TIME_DAILY_GOAL_MIN_SECS: u32 = 3600;
+    pub const SCREEN_TIME_DAILY_GOAL_MAX_SECS: u32 = 24 * 3600;
+    pub const SCREEN_TIME_DAILY_GOAL_PRESETS: [u32; 5] =
+        [4 * 3600, 6 * 3600, 8 * 3600, 10 * 3600, 12 * 3600];
+
+    /// Whether local foreground app usage tracking is active while the widget is enabled.
+    pub fn screen_time_tracking_enabled(&self) -> bool {
+        self.extra_bool(Self::SCREEN_TIME_TRACKING_SETTING, true)
+    }
+
+    pub fn set_screen_time_tracking_enabled(&mut self, enabled: bool) {
+        self.set_extra_bool(Self::SCREEN_TIME_TRACKING_SETTING, enabled);
+    }
+
+    /// Dock chip appearance style for Screen Time (defaults to [`ScreenTimeChipStyle::AppStack`]).
+    pub fn screen_time_chip_style(&self) -> ScreenTimeChipStyle {
+        self.extra
+            .get(Self::SCREEN_TIME_STYLE_SETTING)
+            .and_then(Value::as_str)
+            .map(ScreenTimeChipStyle::from_str_sanitized)
+            .unwrap_or_default()
+    }
+
+    pub fn set_screen_time_chip_style(&mut self, style: ScreenTimeChipStyle) {
+        self.extra.insert(
+            Self::SCREEN_TIME_STYLE_SETTING.to_owned(),
+            Value::String(style.as_str().to_owned()),
+        );
+    }
+
+    /// Daily screen time goal in seconds for goal-ring, remaining, and focus-capsule views.
+    pub fn screen_time_daily_goal_secs(&self) -> u32 {
+        self.extra_u32_clamped(
+            Self::SCREEN_TIME_DAILY_GOAL_SECS_SETTING,
+            Self::SCREEN_TIME_DAILY_GOAL_DEFAULT_SECS,
+            Self::SCREEN_TIME_DAILY_GOAL_MIN_SECS,
+            Self::SCREEN_TIME_DAILY_GOAL_MAX_SECS,
+        )
+    }
+
+    pub fn set_screen_time_daily_goal_secs(&mut self, secs: u32) {
+        self.set_extra_u32_clamped(
+            Self::SCREEN_TIME_DAILY_GOAL_SECS_SETTING,
+            secs,
+            Self::SCREEN_TIME_DAILY_GOAL_MIN_SECS,
+            Self::SCREEN_TIME_DAILY_GOAL_MAX_SECS,
+        );
+    }
+
+    /// Duration display format on the Screen Time taskbar chip (defaults to [`ScreenTimeDurationFormat::Short`]).
+    pub fn screen_time_duration_format(&self) -> ScreenTimeDurationFormat {
+        self.extra
+            .get(Self::SCREEN_TIME_DURATION_FORMAT_SETTING)
+            .and_then(Value::as_str)
+            .map(ScreenTimeDurationFormat::from_str_sanitized)
+            .unwrap_or_default()
+    }
+
+    pub fn set_screen_time_duration_format(&mut self, format: ScreenTimeDurationFormat) {
+        self.extra.insert(
+            Self::SCREEN_TIME_DURATION_FORMAT_SETTING.to_owned(),
+            Value::String(format.as_str().to_owned()),
         );
     }
 

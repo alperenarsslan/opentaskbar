@@ -55,9 +55,9 @@ use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::ffi::c_void;
 use std::fmt::Write as FmtWrite;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::windows::process::CommandExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
@@ -66,18 +66,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::paths;
 use opentaskbar_core::settings::{DockSettings, save_to, settings_path, try_load_from};
+use opentaskbar_core::threads::WorkerSlot;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-use windows_sys::Win32::System::Threading::OpenProcess;
 
 use opentaskbar_design::widget_pack::parse_json_lenient;
 use opentaskbar_platform::{pins, toast};
 use opentaskbar_ui::chip_spec::WidgetIcon;
 use opentaskbar_ui::flyout::{BarTone, FlyoutBlock, FlyoutSpec};
+use std::borrow::Cow;
 
 use super::catalog_ops::setting_value;
-use super::registry::{HardwareNeed, ShrinkPriority, WIDGET_CATEGORIES, WidgetDescriptor};
+use super::registry::{
+    HardwareNeed, ShrinkPriority, WIDGET_CATEGORIES, WidgetDescriptor, WidgetDescriptorHandle,
+};
 use super::widget_icons::{resolve_widget_icon, safe_id};
 
 pub const ID_PREFIX: &str = "custom:";
@@ -89,6 +92,16 @@ const MIN_POLL_SECS: u32 = 5;
 const MAX_POLL_SECS: u32 = 86_400;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
+const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
+const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+const WAIT_OBJECT_0: u32 = 0;
+const WAIT_TIMEOUT: u32 = 0x0000_0102;
+const INFINITE: u32 = 0xFFFF_FFFF;
+const STILL_ACTIVE: u32 = 259;
 const MAX_BACKOFF_SECS: u64 = 60;
 /// A single NDJSON reply must fit in this budget; oversized lines are rejected.
 const MAX_REPLY_LINE_BYTES: usize = 512 * 1024;
@@ -155,11 +168,182 @@ struct JobExtendedLimitInformation {
     peak_process_memory_used: usize,
     peak_job_memory_used: usize,
 }
+#[repr(C)]
+struct SecurityAttributes {
+    n_length: u32,
+    lp_security_descriptor: *mut c_void,
+    b_inherit_handle: i32,
+}
+#[repr(C)]
+struct StartupInfoW {
+    cb: u32,
+    lp_reserved: *mut u16,
+    lp_desktop: *mut u16,
+    lp_title: *mut u16,
+    dw_x: u32,
+    dw_y: u32,
+    dw_x_size: u32,
+    dw_y_size: u32,
+    dw_x_count_chars: u32,
+    dw_y_count_chars: u32,
+    dw_fill_attribute: u32,
+    dw_flags: u32,
+    w_show_window: u16,
+    cb_reserved2: u16,
+    lp_reserved2: *mut u8,
+    h_std_input: HANDLE,
+    h_std_output: HANDLE,
+    h_std_error: HANDLE,
+}
+#[repr(C)]
+struct StartupInfoExW {
+    startup_info: StartupInfoW,
+    lp_attribute_list: *mut c_void,
+}
+#[repr(C)]
+struct ProcessInformation {
+    h_process: HANDLE,
+    h_thread: HANDLE,
+    dw_process_id: u32,
+    dw_thread_id: u32,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<SecurityAttributes>() == 24);
+    assert!(size_of::<StartupInfoW>() == 104);
+    assert!(size_of::<StartupInfoExW>() == 112);
+    assert!(size_of::<ProcessInformation>() == 24);
+};
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<SecurityAttributes>() == 12);
+    assert!(size_of::<StartupInfoW>() == 68);
+    assert!(size_of::<StartupInfoExW>() == 72);
+    assert!(size_of::<ProcessInformation>() == 16);
+};
 unsafe extern "system" {
     fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> HANDLE;
     fn SetInformationJobObject(job: HANDLE, class: u32, info: *const c_void, info_len: u32) -> i32;
     fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> i32;
     fn TerminateJobObject(job: HANDLE, exit_code: u32) -> i32;
+    fn CreatePipe(
+        read_pipe: *mut HANDLE,
+        write_pipe: *mut HANDLE,
+        security_attributes: *const SecurityAttributes,
+        size: u32,
+    ) -> i32;
+    fn SetHandleInformation(handle: HANDLE, mask: u32, flags: u32) -> i32;
+    fn InitializeProcThreadAttributeList(
+        attribute_list: *mut c_void,
+        attribute_count: u32,
+        flags: u32,
+        size: *mut usize,
+    ) -> i32;
+    fn UpdateProcThreadAttribute(
+        attribute_list: *mut c_void,
+        flags: u32,
+        attribute: usize,
+        value: *const c_void,
+        size: usize,
+        previous_value: *mut c_void,
+        return_size: *mut usize,
+    ) -> i32;
+    fn DeleteProcThreadAttributeList(attribute_list: *mut c_void);
+    fn CreateProcessW(
+        application_name: *const u16,
+        command_line: *mut u16,
+        process_attributes: *const c_void,
+        thread_attributes: *const c_void,
+        inherit_handles: i32,
+        creation_flags: u32,
+        environment: *const c_void,
+        current_directory: *const u16,
+        startup_info: *const StartupInfoExW,
+        process_information: *mut ProcessInformation,
+    ) -> i32;
+    fn ResumeThread(thread: HANDLE) -> u32;
+    fn TerminateProcess(process: HANDLE, exit_code: u32) -> i32;
+    fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) -> u32;
+    fn GetExitCodeProcess(process: HANDLE, exit_code: *mut u32) -> i32;
+}
+
+/// RAII wrapper for a raw Win32 handle owned locally during process setup.
+struct OwnedHandle(HANDLE);
+
+impl OwnedHandle {
+    fn into_raw(mut self) -> HANDLE {
+        let handle = self.0;
+        self.0 = std::ptr::null_mut();
+        handle
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        close_job(self.0);
+        self.0 = std::ptr::null_mut();
+    }
+}
+
+/// Direct handle to a spawned sidecar process. Using `CreateProcessW` with
+/// `CREATE_SUSPENDED` lets us assign the process to its Job Object before any
+/// widget instruction executes.
+struct SidecarChild {
+    process: HANDLE,
+}
+
+// SAFETY: `SidecarChild` exclusively owns `process` and is serialized by `Sidecar::state`.
+unsafe impl Send for SidecarChild {}
+
+impl SidecarChild {
+    fn try_wait(&mut self) -> Result<Option<u32>, ()> {
+        if self.process.is_null() {
+            return Ok(Some(0));
+        }
+        // SAFETY: `self.process` is a valid owned process handle.
+        let wait = unsafe { WaitForSingleObject(self.process, 0) };
+        if wait == WAIT_TIMEOUT {
+            return Ok(None);
+        }
+        if wait != WAIT_OBJECT_0 {
+            return Err(());
+        }
+        let mut code: u32 = 0;
+        // SAFETY: `self.process` is signaled and owned.
+        if unsafe { GetExitCodeProcess(self.process, &raw mut code) } == 0 {
+            return Err(());
+        }
+        if code == STILL_ACTIVE {
+            Ok(None)
+        } else {
+            Ok(Some(code))
+        }
+    }
+
+    fn kill(&mut self) {
+        if !self.process.is_null() {
+            // SAFETY: `self.process` is an owned process handle with terminate rights.
+            unsafe {
+                let _ = TerminateProcess(self.process, 1);
+            }
+        }
+    }
+
+    fn wait(&mut self) {
+        if !self.process.is_null() {
+            // SAFETY: `self.process` is an owned process handle.
+            unsafe {
+                let _ = WaitForSingleObject(self.process, INFINITE);
+            }
+        }
+    }
+}
+
+impl Drop for SidecarChild {
+    fn drop(&mut self) {
+        close_job(self.process);
+        self.process = std::ptr::null_mut();
+    }
 }
 
 /// Job handles are only touched while holding `SidecarState`'s mutex; the newtype exists so
@@ -197,6 +381,9 @@ pub struct CustomWidgetSpec {
     pub root: PathBuf,
     /// SHA-256 of the manifest text (hex). Trust is pinned to this hash.
     pub manifest_hash: String,
+    /// Secret keys declared in `widget.json` (`"secrets": [...]`).
+    /// Missing field defaults to empty (fail-closed: no DPAPI secrets granted).
+    pub secrets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -217,12 +404,12 @@ struct CustomSnapshot {
 }
 
 struct Pipes {
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdin: std::fs::File,
+    stdout: BufReader<std::fs::File>,
 }
 
 struct SidecarState {
-    child: Option<Child>,
+    child: Option<SidecarChild>,
     job: Option<JobHandle>,
     /// Pipes are taken out while a request is in flight so the UI thread can
     /// never block on a mutex held across a blocking `read_line`.
@@ -232,7 +419,6 @@ struct SidecarState {
 struct Sidecar {
     state: Mutex<SidecarState>,
     snapshot: RwLock<CustomSnapshot>,
-    in_flight: AtomicBool,
     seq: AtomicU64,
     /// Incremented whenever a request is invalidated (timeout, manifest change, removal).
     /// Replies from an older generation are discarded instead of overwriting a newer snapshot.
@@ -243,8 +429,11 @@ struct Sidecar {
     active_token: AtomicU64,
     /// Unix millis of the last completed attempt (for backoff).
     attempt_ms: AtomicU64,
-    /// Poll/click requests waiting for the shared single worker slot.
+    /// Poll/click requests waiting for the sidecar's single request worker.
     pending: Mutex<VecDeque<(String, CustomWidgetSpec, RequestKind)>>,
+    /// Whether the sidecar's request worker is running. One long-lived worker drains
+    /// `pending`, so a 5 s poll no longer spawns a fresh OS thread every time.
+    worker_running: AtomicBool,
 }
 
 impl Sidecar {
@@ -256,18 +445,17 @@ impl Sidecar {
                 pipes: None,
             }),
             snapshot: RwLock::new(CustomSnapshot::default()),
-            in_flight: AtomicBool::new(false),
             seq: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             failures: AtomicU32::new(0),
             active_token: AtomicU64::new(0),
             attempt_ms: AtomicU64::new(0),
             pending: Mutex::new(VecDeque::new()),
+            worker_running: AtomicBool::new(false),
         }
     }
 
-    /// Kills the current child and discards every reply that belongs to it. `in_flight` is
-    /// deliberately left alone: only the request's RAII guard may clear it.
+    /// Kills the current child and discards every reply that belongs to it.
     fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.active_token.store(0, Ordering::Release);
@@ -282,25 +470,6 @@ impl Sidecar {
         }
         self.failures.store(0, Ordering::Relaxed);
         self.attempt_ms.store(0, Ordering::Relaxed);
-    }
-}
-
-/// Clears `in_flight` when a request worker exits — the only writer of that flag.
-struct InFlightGuard(Arc<Sidecar>);
-
-impl Drop for InFlightGuard {
-    fn drop(&mut self) {
-        self.0.in_flight.store(false, Ordering::Release);
-        // Hand the worker slot to the next queued request (if any) without blocking.
-        let next = self
-            .0
-            .pending
-            .lock()
-            .ok()
-            .and_then(|mut pending| pending.pop_front());
-        if let Some((id, spec, kind)) = next {
-            dispatch(&self.0, id, spec, kind);
-        }
     }
 }
 
@@ -322,7 +491,7 @@ impl Drop for Sidecar {
 
 #[derive(Default)]
 struct CustomRegistry {
-    descriptors: Arc<Vec<&'static WidgetDescriptor>>,
+    descriptors: Arc<Vec<WidgetDescriptorHandle>>,
     specs: HashMap<String, CustomWidgetSpec>,
     /// True once the widget folder has been scanned; an empty folder is not scanned again
     /// until an explicit `reload()` (the 1 Hz runtime tick used to re-scan forever).
@@ -349,10 +518,6 @@ fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 fn write_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn leak(text: String) -> &'static str {
-    Box::leak(text.into_boxed_str())
 }
 
 fn now_ms() -> u64 {
@@ -512,36 +677,58 @@ fn parse_names(value: &Value, text: &str) -> Option<(String, HashMap<String, Str
     }
 }
 
-/// Upper bound for entry-file hashing; larger files are bound by hash of
-/// their first `MAX_ENTRY_HASH_BYTES` plus an oversize marker (deterministic,
-/// and a size change still changes the marker input length fed below).
+/// Upper bound for entry-file hashing. Files exceeding this limit are rejected
+/// fail-closed instead of hashing only a prefix.
 const MAX_ENTRY_HASH_BYTES: u64 = 512 * 1024 * 1024;
 
-/// SHA-256 hex of a file, streamed. Returns `None` on any read failure.
-fn hash_entry_file(path: &Path) -> Option<String> {
-    use std::io::Read as _;
-    let mut file = std::fs::File::open(path).ok()?;
+/// Streams the entire file through SHA-256 while keeping a read-only share handle
+/// open so callers can reduce the TOCTOU window until process creation finishes.
+fn hash_entry_file_with_limit(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<(String, std::fs::File), String> {
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "entry file {} exceeds {} byte limit",
+            path.display(),
+            max_bytes
+        ));
+    }
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {
-        let read = file.read(&mut buffer).ok()?;
+        let read = file
+            .read(&mut buffer)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         if read == 0 {
             break;
         }
-        total += read as u64;
-        if total <= MAX_ENTRY_HASH_BYTES {
-            hasher.update(&buffer[..read]);
-        } else {
-            hasher.update(b"oversize");
-            break;
+        total = total
+            .checked_add(read as u64)
+            .ok_or_else(|| format!("entry file {} size overflow", path.display()))?;
+        if total > max_bytes {
+            return Err(format!(
+                "entry file {} grew past {} byte limit",
+                path.display(),
+                max_bytes
+            ));
         }
+        hasher.update(&buffer[..read]);
     }
     let mut out = String::with_capacity(64);
     for byte in hasher.finalize() {
         let _ = write!(out, "{byte:02x}");
     }
-    Some(out)
+    Ok((out, file))
 }
 
 /// Canonical path of `candidate` when it is a regular file inside the
@@ -555,29 +742,33 @@ fn in_root_file(root: &Path, candidate: &Path) -> Option<PathBuf> {
 /// Trust suffix appended to the manifest hash: `:<rel>=<sha256>,...` for
 /// every in-folder file the sidecar launch depends on — the resolved entry
 /// program and any script/file arguments that live inside the widget folder.
-/// Empty when nothing in-folder is launched (bare PATH interpreter only).
-fn entry_trust_suffix(root: &Path, exec: &[String]) -> String {
-    let Some(root_canonical) = std::fs::canonicalize(root).ok() else {
-        return String::new();
-    };
+/// Fails closed if any in-folder entry file cannot be fully hashed.
+fn entry_trust_suffix(
+    root: &Path,
+    exec: &[String],
+) -> Result<(String, Vec<std::fs::File>), String> {
+    let root_canonical = std::fs::canonicalize(root)
+        .map_err(|e| format!("failed to canonicalize widget root {}: {e}", root.display()))?;
     let mut parts: Vec<String> = Vec::new();
-    let consider = |candidate: PathBuf, parts: &mut Vec<String>| {
+    let mut guards: Vec<std::fs::File> = Vec::new();
+    let mut consider = |candidate: PathBuf| -> Result<(), String> {
         let Some(canonical) = in_root_file(&root_canonical, &candidate) else {
-            return;
+            return Ok(());
         };
         let Ok(relative) = canonical.strip_prefix(&root_canonical) else {
-            return;
+            return Ok(());
         };
         let label = relative.to_string_lossy().replace('\\', "/");
         if parts
             .iter()
             .any(|part| part.starts_with(&format!("{label}=")))
         {
-            return;
+            return Ok(());
         }
-        if let Some(digest) = hash_entry_file(&canonical) {
-            parts.push(format!("{label}={digest}"));
-        }
+        let (digest, file_guard) = hash_entry_file_with_limit(&canonical, MAX_ENTRY_HASH_BYTES)?;
+        parts.push(format!("{label}={digest}"));
+        guards.push(file_guard);
+        Ok(())
     };
     if let Some((program, rest)) = exec.split_first() {
         let program_path = Path::new(program);
@@ -586,9 +777,22 @@ fn entry_trust_suffix(root: &Path, exec: &[String]) -> String {
         } else {
             root.join(program_path)
         };
-        consider(candidate, &mut parts);
+        consider(candidate)?;
         for arg in rest {
-            if arg.starts_with('-') || arg.contains('=') {
+            if let Some((_, rhs)) = arg.split_once('=') {
+                let rhs = rhs.trim_matches(|c| c == '"' || c == '\'');
+                if !rhs.is_empty() {
+                    let arg_path = Path::new(rhs);
+                    let candidate = if arg_path.is_absolute() {
+                        arg_path.to_path_buf()
+                    } else {
+                        root.join(arg_path)
+                    };
+                    consider(candidate)?;
+                }
+                continue;
+            }
+            if arg.starts_with('-') {
                 continue;
             }
             let arg_path = Path::new(arg);
@@ -597,28 +801,36 @@ fn entry_trust_suffix(root: &Path, exec: &[String]) -> String {
             } else {
                 root.join(arg_path)
             };
-            consider(candidate, &mut parts);
+            consider(candidate)?;
         }
     }
-    if parts.is_empty() {
+    let suffix = if parts.is_empty() {
         String::new()
     } else {
         format!(":{}", parts.join(","))
-    }
+    };
+    Ok((suffix, guards))
 }
 
 /// Re-verifies the entry-file suffix embedded in a production trust hash
-/// (64 hex chars + optional suffix) immediately before spawning. Specs whose
-/// hash is not in production format (unit-test fixtures) skip the check.
-fn entry_files_unchanged(spec: &CustomWidgetSpec) -> bool {
+/// (64 hex chars + optional suffix) immediately before spawning and keeps
+/// read-only share handles open until process creation returns.
+fn verify_entry_files(spec: &CustomWidgetSpec) -> Result<Vec<std::fs::File>, String> {
     let hash = &spec.manifest_hash;
     let is_production_hash =
         hash.len() >= 64 && hash.as_bytes()[..64].iter().all(u8::is_ascii_hexdigit);
     if !is_production_hash {
-        return true;
+        return Ok(Vec::new());
     }
     let expected_suffix = &hash[64..];
-    entry_trust_suffix(&spec.root, &spec.exec) == expected_suffix
+    let (actual_suffix, guards) = entry_trust_suffix(&spec.root, &spec.exec)?;
+    if actual_suffix != expected_suffix {
+        return Err(
+            "Custom widget entry files changed since approval; approve the widget again."
+                .to_owned(),
+        );
+    }
+    Ok(guards)
 }
 
 fn parse_manifest(
@@ -657,7 +869,11 @@ fn parse_manifest(
             .collect(),
         _ => return None,
     };
-    if exec.is_empty() || exec.iter().any(|part| part.is_empty() || part.len() > 512) {
+    if exec.is_empty()
+        || exec
+            .iter()
+            .any(|part| part.is_empty() || part.len() > 512 || part.contains('\0'))
+    {
         return None;
     }
     // Bind the user's one-time approval to the entry files as well as the
@@ -666,7 +882,29 @@ fn parse_manifest(
     // must be approved again (and a changed file is refused at spawn time).
     // Bare PATH program names (interpreters such as `python`) have no
     // in-folder file to bind and keep the plain manifest hash.
-    let hash = format!("{hash}{}", entry_trust_suffix(root, &exec));
+    // Optional manifest secret allowlist (fail-closed: omitted means no secrets).
+    const MAX_DECLARED_SECRETS: usize = 16;
+    let secrets: Vec<String> = match object.get("secrets") {
+        None => Vec::new(),
+        Some(Value::Array(items)) if items.len() <= MAX_DECLARED_SECRETS => {
+            let mut parsed = Vec::with_capacity(items.len());
+            for item in items {
+                let raw = item.as_str()?.trim();
+                let bare = raw.strip_prefix(&format!("widget:{slug}:")).unwrap_or(raw);
+                if bare.is_empty() || bare.len() > 128 || bare.contains([':', '\\', '/', '\0']) {
+                    return None;
+                }
+                let scoped = format!("widget:{slug}:{bare}");
+                if !parsed.contains(&scoped) {
+                    parsed.push(scoped);
+                }
+            }
+            parsed
+        }
+        Some(_) => return None,
+    };
+    let (trust_suffix, _entry_guards) = entry_trust_suffix(root, &exec).ok()?;
+    let hash = format!("{hash}{trust_suffix}");
     Some(CustomWidgetSpec {
         id: format!("{ID_PREFIX}{slug}"),
         slug: slug.to_owned(),
@@ -678,15 +916,16 @@ fn parse_manifest(
         exec,
         root: root.to_path_buf(),
         manifest_hash: hash,
+        secrets,
     })
 }
 
 fn descriptor_for(spec: &CustomWidgetSpec) -> WidgetDescriptor {
     WidgetDescriptor {
-        id: leak(spec.id.clone()),
-        name: leak(spec.name.clone()),
-        name_key: leak(spec.name.clone()),
-        category: spec.category,
+        id: Cow::Owned(spec.id.clone()),
+        name: Cow::Owned(spec.name.clone()),
+        name_key: Cow::Owned(spec.name.clone()),
+        category: Cow::Borrowed(spec.category),
         width_dips: spec.width,
         catalog: true,
         dock_descriptor: true,
@@ -715,9 +954,14 @@ pub fn approved_hash(settings: &DockSettings, id: &str) -> Option<String> {
 
 /// Whether the currently loaded manifest is still the one the user approved.
 pub fn is_approved(id: &str, settings: &DockSettings) -> bool {
-    spec(id).is_some_and(|s| {
-        approved_hash(settings, id).is_some_and(|approved| approved == s.manifest_hash)
-    })
+    registry_read()
+        .and_then(|registry| {
+            registry
+                .specs
+                .get(id)
+                .map(|spec| spec.manifest_hash.clone())
+        })
+        .is_some_and(|hash| approved_hash(settings, id).is_some_and(|approved| approved == hash))
 }
 
 /// Records approval for the widget's current manifest hash.
@@ -737,8 +981,8 @@ pub fn approve(settings: &mut DockSettings, id: &str) -> bool {
 }
 
 /// Scans the widget folder and replaces the in-memory registry. Unchanged
-/// manifests reuse their existing leaked descriptors, so repeated Reloads do
-/// not leak.
+/// manifests reuse their existing owned descriptors, so repeated reloads keep
+/// stable handles without leaking old generations.
 /// Descriptor fields that affect rendering; the manifest hash is deliberately not among them.
 fn descriptor_matches(spec: &CustomWidgetSpec, descriptor: &WidgetDescriptor) -> bool {
     descriptor.id == spec.id
@@ -764,6 +1008,28 @@ fn read_bounded_utf8<R: Read>(reader: R, max_bytes: u64) -> Option<String> {
         return None;
     }
     String::from_utf8(bytes).ok()
+}
+
+fn is_plain_directory(entry: &std::fs::DirEntry) -> bool {
+    let Ok(ft) = entry.file_type() else {
+        return false;
+    };
+    if !ft.is_dir() || ft.is_symlink() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            return false;
+        };
+        // `FileType::is_symlink()` returns false for NTFS directory junctions.
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn reload() -> usize {
@@ -799,6 +1065,10 @@ pub fn reload() -> usize {
             else {
                 continue;
             };
+            // Do not follow symlinks or junctions into folders outside the widget root.
+            if !is_plain_directory(&entry) {
+                continue;
+            }
             let dir = entry.path();
             let path = dir.join(MANIFEST_FILE);
             let Some(text) = read_bounded_utf8_file(&path, MAX_MANIFEST_BYTES) else {
@@ -812,21 +1082,21 @@ pub fn reload() -> usize {
                 continue;
             };
             let id = parsed.id.clone();
-            // Reuse the leaked descriptor for unchanged metadata; keep the *newly resolved*
+            // Reuse the owned descriptor for unchanged metadata; keep the *newly resolved*
             // root so a moved widget folder no longer points at the old directory.
             descriptors.push(
                 old_descriptors
                     .iter()
                     .find(|d| descriptor_matches(&parsed, d))
-                    .copied()
-                    .unwrap_or_else(|| Box::leak(Box::new(descriptor_for(&parsed)))),
+                    .cloned()
+                    .unwrap_or_else(|| WidgetDescriptorHandle::owned(descriptor_for(&parsed))),
             );
             specs.insert(id, parsed);
         }
     }
     let count = specs.len();
     // A changed hash means the user must approve new code. Kill the old child now so approval
-    // cannot silently keep running the previous exec (and clear its snapshot/backoff/in_flight).
+    // cannot silently keep running the previous exec (and clear its snapshot/backoff state).
     let restarted: Vec<String> = specs
         .iter()
         .filter(|(_, spec)| hash_changed(&old, spec))
@@ -905,23 +1175,63 @@ fn ensure_loaded() {
     }
 }
 
-/// Arc snapshot of descriptors, for callers that keep the list alive.
-pub fn descriptors_arc() -> Arc<Vec<&'static WidgetDescriptor>> {
+/// One read snapshot of the registry, scanning the widget folder first when it
+/// has never been loaded.
+///
+/// Callers derive every field they need from this single guard instead of
+/// taking the `RwLock` again per accessor; nothing is cached across calls, so a
+/// reload is observed by the next snapshot.
+fn registry_read() -> Option<std::sync::RwLockReadGuard<'static, CustomRegistry>> {
+    let guard = REGISTRY.read().ok()?;
+    if guard.loaded {
+        return Some(guard);
+    }
+    drop(guard);
     ensure_loaded();
-    REGISTRY
-        .read()
-        .map(|r| Arc::clone(&r.descriptors))
+    REGISTRY.read().ok()
+}
+
+/// Arc snapshot of descriptors, for callers that keep the list alive.
+pub fn descriptors_arc() -> Arc<Vec<WidgetDescriptorHandle>> {
+    registry_read()
+        .map(|registry| Arc::clone(&registry.descriptors))
         .unwrap_or_default()
 }
 
-/// Descriptor list for the catalog and dock layout (cheap pointer-vector clone).
-pub fn descriptors() -> Vec<&'static WidgetDescriptor> {
-    descriptors_arc().as_ref().clone()
+/// Iterator over one owner-carrying descriptor generation.
+///
+/// The `Arc<Vec<…>>` keeps the generation alive for the iterator lifetime. Each
+/// yielded dynamic descriptor clones only its matched `Arc`; the vector itself
+/// is never copied just to scan or build a catalog snapshot.
+pub(crate) fn descriptor_iter() -> impl Iterator<Item = WidgetDescriptorHandle> {
+    struct SnapshotIter {
+        snapshot: Arc<Vec<WidgetDescriptorHandle>>,
+        index: usize,
+    }
+
+    impl Iterator for SnapshotIter {
+        type Item = WidgetDescriptorHandle;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            let descriptor = self.snapshot.get(self.index).cloned();
+            self.index = self.index.saturating_add(1);
+            descriptor
+        }
+    }
+
+    SnapshotIter {
+        snapshot: descriptors_arc(),
+        index: 0,
+    }
+}
+
+/// Descriptor list for callers that explicitly need an owned `Vec`.
+pub fn descriptors() -> Vec<WidgetDescriptorHandle> {
+    descriptor_iter().collect()
 }
 
 pub fn spec(id: &str) -> Option<CustomWidgetSpec> {
-    ensure_loaded();
-    REGISTRY.read().ok().and_then(|r| r.specs.get(id).cloned())
+    registry_read().and_then(|registry| registry.specs.get(id).cloned())
 }
 
 pub fn is_custom(id: &str) -> bool {
@@ -953,7 +1263,7 @@ pub fn display_name(id: &str) -> String {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-')
                     {
-                        loc::t(&s.name)
+                        loc::t(&s.name).to_owned()
                     } else {
                         s.name.clone()
                     }
@@ -977,14 +1287,17 @@ fn terminate(state: &mut SidecarState) {
         }
     }
     if let Some(child) = state.child.as_mut() {
-        let _ = child.kill();
-        let _ = child.wait();
+        child.kill();
+        child.wait();
     }
     state.child = None;
     state.pipes = None;
 }
 
-fn create_job(child_id: u32) -> Option<JobHandle> {
+/// Creates a Win32 Job Object for process-lifetime (`KILL_ON_JOB_CLOSE`) and
+/// memory containment. This is not a full security sandbox.
+fn create_job_object() -> Option<JobHandle> {
+    // SAFETY: configuring a newly created unnamed job object with valid struct size.
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {
@@ -1012,22 +1325,273 @@ fn create_job(child_id: u32) -> Option<JobHandle> {
             close_job(job);
             return None;
         }
-        const PROCESS_TERMINATE: u32 = 0x0001;
-        const PROCESS_SET_QUOTA: u32 = 0x0100;
-        let process = OpenProcess(PROCESS_TERMINATE | PROCESS_SET_QUOTA, 0, child_id);
-        if process.is_null() || AssignProcessToJobObject(job, process) == 0 {
-            if !process.is_null() {
-                let _ = CloseHandle(process);
-            }
-            close_job(job);
-            return None;
-        }
-        let _ = CloseHandle(process);
         Some(JobHandle(job))
     }
 }
 
-fn spawn_stderr_reader(id: &str, stderr: std::process::ChildStderr) -> std::io::Result<()> {
+fn quote_windows_arg(arg: &str, out: &mut String) {
+    let needs_quotes = arg.is_empty() || arg.bytes().any(|b| matches!(b, b' ' | b'\t' | b'"'));
+    if !needs_quotes {
+        out.push_str(arg);
+        return;
+    }
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..=(backslashes * 2) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+}
+
+fn build_windows_command_line(program: &Path, args: &[String]) -> Result<Vec<u16>, String> {
+    let program_str = program.to_string_lossy();
+    if program_str.contains('\0') || args.iter().any(|arg| arg.contains('\0')) {
+        return Err("custom widget command contains interior NUL byte".to_owned());
+    }
+    let mut cmdline = String::new();
+    quote_windows_arg(&program_str, &mut cmdline);
+    for arg in args {
+        cmdline.push(' ');
+        quote_windows_arg(arg, &mut cmdline);
+    }
+    Ok(cmdline.encode_utf16().chain(std::iter::once(0)).collect())
+}
+
+/// RAII wrapper for a single-attribute `PROC_THREAD_ATTRIBUTE_LIST` restricting
+/// child handle inheritance to the sidecar's own stdio pipes.
+struct ProcThreadHandleList {
+    buffer: Vec<usize>,
+    initialized: bool,
+}
+
+impl ProcThreadHandleList {
+    fn new(handles: &[HANDLE]) -> Result<Self, String> {
+        let mut bytes: usize = 0;
+        // SAFETY: querying the required attribute list byte size with a null buffer.
+        unsafe {
+            let _ = InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut bytes);
+        }
+        if bytes == 0 {
+            return Err("failed to size process attribute list".to_owned());
+        }
+        let words = bytes.div_ceil(size_of::<usize>());
+        let mut buffer = vec![0usize; words];
+        // SAFETY: `buffer` is pointer-aligned and holds at least `bytes` bytes.
+        if unsafe {
+            InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), 1, 0, &raw mut bytes)
+        } == 0
+        {
+            return Err("failed to initialize process attribute list".to_owned());
+        }
+        let list = Self {
+            buffer,
+            initialized: true,
+        };
+        // SAFETY: `handles` outlives the `CreateProcessW` call in the caller.
+        if unsafe {
+            UpdateProcThreadAttribute(
+                list.buffer.as_ptr().cast_mut().cast(),
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                handles.as_ptr().cast(),
+                size_of_val(handles),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err("failed to set process handle inherit list".to_owned());
+        }
+        Ok(list)
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut c_void {
+        self.buffer.as_mut_ptr().cast()
+    }
+}
+
+impl Drop for ProcThreadHandleList {
+    fn drop(&mut self) {
+        if self.initialized {
+            // SAFETY: initialized by `InitializeProcThreadAttributeList` once.
+            unsafe { DeleteProcThreadAttributeList(self.buffer.as_mut_ptr().cast()) };
+            self.initialized = false;
+        }
+    }
+}
+
+fn create_pipe_pair(parent_is_write: bool) -> Result<(OwnedHandle, OwnedHandle), String> {
+    let sa = SecurityAttributes {
+        n_length: size_of::<SecurityAttributes>() as u32,
+        lp_security_descriptor: std::ptr::null_mut(),
+        b_inherit_handle: 1,
+    };
+    let mut read_h: HANDLE = std::ptr::null_mut();
+    let mut write_h: HANDLE = std::ptr::null_mut();
+    // SAFETY: creating an anonymous pipe pair with valid out pointers and attributes.
+    if unsafe { CreatePipe(&raw mut read_h, &raw mut write_h, &raw const sa, 0) } == 0 {
+        return Err("failed to create sidecar pipe".to_owned());
+    }
+    let read = OwnedHandle(read_h);
+    let write = OwnedHandle(write_h);
+    let parent_raw = if parent_is_write { write.0 } else { read.0 };
+    // SAFETY: clearing inheritability on the parent-owned pipe end only.
+    if unsafe { SetHandleInformation(parent_raw, HANDLE_FLAG_INHERIT, 0) } == 0 {
+        return Err("failed to restrict pipe handle inheritance".to_owned());
+    }
+    Ok((read, write))
+}
+
+struct SpawnedSidecar {
+    child: SidecarChild,
+    job: JobHandle,
+    stdin: std::fs::File,
+    stdout: std::fs::File,
+    stderr: std::fs::File,
+}
+
+fn spawn_suspended_in_job(
+    program: &Path,
+    args: &[String],
+    current_dir: &Path,
+) -> Result<SpawnedSidecar, String> {
+    let job = create_job_object()
+        .ok_or_else(|| "Custom widget job object could not be created.".to_owned())?;
+    let (stdin_r, stdin_w) = create_pipe_pair(true).inspect_err(|_| close_job(job.0))?;
+    let (stdout_r, stdout_w) = create_pipe_pair(false).inspect_err(|_| close_job(job.0))?;
+    let (stderr_r, stderr_w) = create_pipe_pair(false).inspect_err(|_| close_job(job.0))?;
+
+    let mut cmdline =
+        build_windows_command_line(program, args).inspect_err(|_| close_job(job.0))?;
+    let cwd_str = current_dir.to_string_lossy();
+    if cwd_str.contains('\0') {
+        close_job(job.0);
+        return Err("custom widget working directory contains interior NUL byte".to_owned());
+    }
+    let cwd: Vec<u16> = cwd_str.encode_utf16().chain(std::iter::once(0)).collect();
+    // Restrict inherited handles to exactly this sidecar's three child stdio pipes
+    // so concurrent spawns never leak sibling stdin pipes (which carry secrets).
+    let inherit_handles = [stdin_r.0, stdout_w.0, stderr_w.0];
+    let mut attr_list =
+        ProcThreadHandleList::new(&inherit_handles).inspect_err(|_| close_job(job.0))?;
+    let startup = StartupInfoExW {
+        startup_info: StartupInfoW {
+            cb: size_of::<StartupInfoExW>() as u32,
+            lp_reserved: std::ptr::null_mut(),
+            lp_desktop: std::ptr::null_mut(),
+            lp_title: std::ptr::null_mut(),
+            dw_x: 0,
+            dw_y: 0,
+            dw_x_size: 0,
+            dw_y_size: 0,
+            dw_x_count_chars: 0,
+            dw_y_count_chars: 0,
+            dw_fill_attribute: 0,
+            dw_flags: STARTF_USESTDHANDLES,
+            w_show_window: 0,
+            cb_reserved2: 0,
+            lp_reserved2: std::ptr::null_mut(),
+            h_std_input: stdin_r.0,
+            h_std_output: stdout_w.0,
+            h_std_error: stderr_w.0,
+        },
+        lp_attribute_list: attr_list.as_mut_ptr(),
+    };
+    let mut pi = ProcessInformation {
+        h_process: std::ptr::null_mut(),
+        h_thread: std::ptr::null_mut(),
+        dw_process_id: 0,
+        dw_thread_id: 0,
+    };
+    // SAFETY: valid NUL-terminated UTF-16 buffers, explicit handle-list attribute
+    // restricting inheritance to `[stdin_r, stdout_w, stderr_w]`, and
+    // `CREATE_SUSPENDED` ensures no widget code runs before job assignment.
+    let created = unsafe {
+        CreateProcessW(
+            std::ptr::null(),
+            cmdline.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+            CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+            std::ptr::null(),
+            cwd.as_ptr(),
+            &raw const startup,
+            &raw mut pi,
+        )
+    };
+    drop(attr_list);
+    // Close child-side pipe ends in the parent immediately so EOF propagates properly.
+    drop(stdin_r);
+    drop(stdout_w);
+    drop(stderr_w);
+    if created == 0 {
+        close_job(job.0);
+        return Err("failed to spawn custom widget process".to_owned());
+    }
+    let child = SidecarChild {
+        process: pi.h_process,
+    };
+    let main_thread = OwnedHandle(pi.h_thread);
+    // SAFETY: `child.process` is still suspended; no widget instruction has executed.
+    let assigned = unsafe { AssignProcessToJobObject(job.0, child.process) } != 0;
+    if !assigned {
+        // SAFETY: kill and wait before releasing handles so the process can never run.
+        unsafe {
+            let _ = TerminateProcess(child.process, 1);
+            let _ = WaitForSingleObject(child.process, 5000);
+        }
+        drop(main_thread);
+        drop(child);
+        close_job(job.0);
+        return Err("Custom widget process could not be assigned to job object.".to_owned());
+    }
+    // SAFETY: `child.process` is now bound to `job` with kill-on-close and memory limits.
+    let resumed = unsafe { ResumeThread(main_thread.0) };
+    if resumed == u32::MAX {
+        unsafe {
+            let _ = TerminateJobObject(job.0, 1);
+            let _ = WaitForSingleObject(child.process, 5000);
+        }
+        drop(main_thread);
+        drop(child);
+        close_job(job.0);
+        return Err("failed to resume custom widget process".to_owned());
+    }
+    drop(main_thread);
+    // SAFETY: `stdin_w`, `stdout_r`, and `stderr_r` are exclusively owned valid pipe handles.
+    let stdin = unsafe { std::fs::File::from_raw_handle(stdin_w.into_raw()) };
+    let stdout = unsafe { std::fs::File::from_raw_handle(stdout_r.into_raw()) };
+    let stderr = unsafe { std::fs::File::from_raw_handle(stderr_r.into_raw()) };
+    Ok(SpawnedSidecar {
+        child,
+        job,
+        stdin,
+        stdout,
+        stderr,
+    })
+}
+
+fn spawn_stderr_reader(id: &str, stderr: std::fs::File) -> std::io::Result<()> {
     let widget_id = id.to_owned();
     std::thread::Builder::new()
         .name(format!("otb-widget-stderr-{id}"))
@@ -1051,10 +1615,10 @@ fn ensure_child_with_stderr_spawner(
     id: &str,
     spec: &CustomWidgetSpec,
     state: &mut SidecarState,
-    spawn_stderr: impl FnOnce(&str, std::process::ChildStderr) -> std::io::Result<()>,
+    spawn_stderr: impl FnOnce(&str, std::fs::File) -> std::io::Result<()>,
 ) -> Result<(), String> {
     if user_widgets_untrusted() {
-        return Err(loc::t("SystemDataUnavailable"));
+        return Err(loc::t(loc::Key::SystemDataUnavailable).to_owned());
     }
     if let Some(child) = state.child.as_mut()
         && child.try_wait().ok().flatten().is_none()
@@ -1062,14 +1626,9 @@ fn ensure_child_with_stderr_spawner(
         return Ok(());
     }
     terminate(state);
-    // Re-verify entry files right before (re)spawn: a file swapped after
-    // approval (or after the spec was parsed) must not be launched silently.
-    if !entry_files_unchanged(spec) {
-        return Err(
-            "Custom widget entry files changed since approval; approve the widget again."
-                .to_owned(),
-        );
-    }
+    // Re-verify entry files right before (re)spawn and keep read-only share locks
+    // alive until `CreateProcessW` returns, narrowing the TOCTOU window.
+    let _entry_guards = verify_entry_files(spec)?;
     // Relative program paths must be resolved against the widget folder: on
     // Windows CreateProcess resolves a relative application name against the
     // *parent's* cwd, not `lpCurrentDirectory`.
@@ -1077,52 +1636,23 @@ fn ensure_child_with_stderr_spawner(
     let program = if program.is_absolute() {
         program.to_path_buf()
     } else if program.components().count() > 1 || spec.root.join(program).is_file() {
-        // Explicit relative path: resolve against the widget folder, because
-        // CreateProcess resolves it against the *parent's* cwd on Windows.
         spec.root.join(program)
     } else {
-        // A bare program name is resolved through PATH (powershell.exe, python, …).
         program.to_path_buf()
     };
-    let mut command = Command::new(program);
-    command
-        .args(&spec.exec[1..])
-        .current_dir(&spec.root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW);
-    let child = command.spawn().map_err(|e| e.to_string())?;
-    let job = create_job(child.id());
-    // Register the child + job *before* any fallible pipe take so an error path can still
-    // terminate the process and close the job handle.
-    state.child = Some(child);
-    state.job = job;
-    let stdin = state
-        .child
-        .as_mut()
-        .and_then(|child| child.stdin.take())
-        .ok_or_else(|| {
-            terminate(state);
-            loc::t("CustomWidgetStdinUnavailable")
-        })?;
-    let stdout = state
-        .child
-        .as_mut()
-        .and_then(|child| child.stdout.take())
-        .ok_or_else(|| {
-            terminate(state);
-            loc::t("CustomWidgetStdoutUnavailable")
-        })?;
-    if let Some(stderr) = state.child.as_mut().and_then(|child| child.stderr.take())
-        && let Err(error) = spawn_stderr(id, stderr)
-    {
+    let spawned = spawn_suspended_in_job(&program, &spec.exec[1..], &spec.root)?;
+    drop(_entry_guards);
+    // Register the child + job *before* spawning stderr reader so any error path
+    // terminates the process and closes the job handle.
+    state.child = Some(spawned.child);
+    state.job = Some(spawned.job);
+    if let Err(error) = spawn_stderr(id, spawned.stderr) {
         terminate(state);
         return Err(format!("failed to spawn stderr reader: {error}"));
     }
     state.pipes = Some(Pipes {
-        stdin,
-        stdout: BufReader::new(stdout),
+        stdin: spawned.stdin,
+        stdout: BufReader::new(spawned.stdout),
     });
     Ok(())
 }
@@ -1294,17 +1824,17 @@ fn consume_stderr(
 
 /// Reads one bounded NDJSON line. An oversized / unterminated line is an error, never an
 /// unbounded allocation driven by a misbehaving sidecar.
-fn read_reply_line(stdout: &mut BufReader<ChildStdout>) -> Result<String, String> {
+fn read_reply_line(stdout: &mut BufReader<std::fs::File>) -> Result<String, String> {
     let mut limited = stdout.take(MAX_REPLY_LINE_BYTES as u64);
     let mut bytes = Vec::new();
     let read = limited
         .read_until(b'\n', &mut bytes)
         .map_err(|e| e.to_string())?;
     if read == 0 {
-        return Err(loc::t("CustomWidgetStdoutClosed"));
+        return Err(loc::t(loc::Key::CustomWidgetStdoutClosed).to_owned());
     }
     if !bytes.ends_with(b"\n") {
-        return Err(loc::t("CustomWidgetReplyTooLong"));
+        return Err(loc::t(loc::Key::CustomWidgetReplyTooLong).to_owned());
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -1326,7 +1856,7 @@ fn request(
     let mut line = command.clone();
     let object = line
         .as_object_mut()
-        .ok_or_else(|| loc::t("CustomWidgetCommandNotObject"))?;
+        .ok_or_else(|| loc::t(loc::Key::CustomWidgetCommandNotObject))?;
     object.insert("protocol".to_owned(), Value::from(PROTOCOL_VERSION));
     object.insert("seq".to_owned(), Value::from(seq));
 
@@ -1335,12 +1865,12 @@ fn request(
         let mut state = sidecar
             .state
             .lock()
-            .map_err(|_| loc::t("CustomWidgetLockPoisoned"))?;
+            .map_err(|_| loc::t(loc::Key::CustomWidgetLockPoisoned))?;
         ensure_child(id, spec, &mut state)?;
         state
             .pipes
             .take()
-            .ok_or_else(|| loc::t("CustomWidgetBusy"))?
+            .ok_or_else(|| loc::t(loc::Key::CustomWidgetBusy))?
     };
 
     let result = (|| -> Result<Value, String> {
@@ -1367,8 +1897,17 @@ fn request(
                     .to_owned();
                 let secret = if secrets < MAX_SECRET_REQUESTS {
                     secrets += 1;
-                    opentaskbar_widgets::telemetry::read_dpapi_secret_for_widget(&name, &spec.slug)
+                    if spec.secrets.iter().any(|allowed| allowed == &name) {
+                        opentaskbar_widgets::telemetry::read_dpapi_secret_for_widget(
+                            &name, &spec.slug,
+                        )
                         .unwrap_or_default()
+                    } else {
+                        opentaskbar_core::log::warn(format!(
+                            "Custom widget '{id}' requested an undeclared secret; refused."
+                        ));
+                        String::new()
+                    }
                 } else {
                     String::new()
                 };
@@ -1392,7 +1931,7 @@ fn request(
                 break;
             }
         }
-        Err(loc::t("CustomWidgetNoReply"))
+        Err(loc::t(loc::Key::CustomWidgetNoReply).to_owned())
     })();
 
     if result.is_err()
@@ -1435,7 +1974,7 @@ fn expire_request(sidecar: &Sidecar, token: u64, generation: u64, kind: RequestK
         && let Ok(mut snapshot) = sidecar.snapshot.write()
         && sidecar.generation.load(Ordering::Acquire) == next_generation
     {
-        snapshot.error = Some(loc::t("CustomWidgetPollTimeout"));
+        snapshot.error = Some(loc::t(loc::Key::CustomWidgetPollTimeout).to_owned());
     }
 }
 
@@ -1467,15 +2006,21 @@ impl PartialOrd for WatchdogEntry {
     }
 }
 
+/// Commands accepted by the shared watchdog worker.
+enum WatchdogCommand {
+    Entry(WatchdogEntry),
+    Shutdown,
+}
+
 /// Sender into the shared watchdog worker; `None` only when its thread failed to spawn.
-static WATCHDOG_TX: OnceLock<Option<mpsc::SyncSender<WatchdogEntry>>> = OnceLock::new();
+static WATCHDOG_TX: OnceLock<Option<WorkerSlot<WatchdogCommand>>> = OnceLock::new();
 
 /// The single persistent deadline worker. Every dispatched request used to spawn its own
 /// 10 s sleeping OS thread; with three custom widgets polling every 5 s that churned two
 /// fresh threads per widget continuously. This worker owns a deadline heap instead and
 /// fires [`expire_request`] exactly when entries come due, reusing one thread for all
 /// widgets for the whole session.
-fn watchdog_worker(rx: mpsc::Receiver<WatchdogEntry>) {
+fn watchdog_worker(rx: mpsc::Receiver<WatchdogCommand>) {
     let mut due: BinaryHeap<Reverse<WatchdogEntry>> = BinaryHeap::new();
     loop {
         let now = Instant::now();
@@ -1487,14 +2032,15 @@ fn watchdog_worker(rx: mpsc::Receiver<WatchdogEntry>) {
             expire_request(&entry.sidecar, entry.token, entry.generation, entry.kind);
         }
         // Sleep until the next deadline (or forever when nothing is armed), waking early
-        // whenever a new request is enqueued.
+        // whenever a new request is enqueued or teardown asks the worker to stop.
         match due.peek().map(|Reverse(entry)| entry.deadline) {
             None => match rx.recv() {
-                Ok(entry) => due.push(Reverse(entry)),
-                Err(_) => break,
+                Ok(WatchdogCommand::Entry(entry)) => due.push(Reverse(entry)),
+                Ok(WatchdogCommand::Shutdown) | Err(_) => break,
             },
             Some(deadline) => match rx.recv_timeout(deadline.saturating_duration_since(now)) {
-                Ok(entry) => due.push(Reverse(entry)),
+                Ok(WatchdogCommand::Entry(entry)) => due.push(Reverse(entry)),
+                Ok(WatchdogCommand::Shutdown) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             },
@@ -1502,27 +2048,38 @@ fn watchdog_worker(rx: mpsc::Receiver<WatchdogEntry>) {
     }
 }
 
+/// Stops and joins the shared watchdog worker within `timeout`. Idempotent
+/// and a no-op when it never started; a worker that does not exit in time is
+/// detached instead of delaying shutdown.
+pub fn shutdown_watchdog(timeout: Duration) -> bool {
+    WATCHDOG_TX
+        .get()
+        .and_then(Option::as_ref)
+        .is_none_or(|worker| worker.shutdown(WatchdogCommand::Shutdown, timeout))
+}
+
 /// Kills a request that is still active after `IO_TIMEOUT`, without relying on another poll.
-/// `in_flight` stays set: the worker's RAII guard clears it when the killed child unblocks it.
+/// The request worker unblocks when the killed child's pipes close and reports the failure.
 fn spawn_watchdog(sidecar: &Arc<Sidecar>, token: u64, generation: u64, kind: RequestKind) {
-    let tx = WATCHDOG_TX.get_or_init(|| {
-        let (tx, rx) = mpsc::sync_channel::<WatchdogEntry>(MAX_PENDING_REQUESTS);
+    let worker = WATCHDOG_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<WatchdogCommand>(MAX_PENDING_REQUESTS);
         std::thread::Builder::new()
             .name("otb-widget-watchdog".to_owned())
             .stack_size(WATCHDOG_STACK_BYTES)
             .spawn(move || watchdog_worker(rx))
-            .is_ok()
-            .then_some(tx)
+            .ok()
+            .map(|join| WorkerSlot::new(tx, join))
     });
-    if let Some(tx) = tx
-        && tx
-            .try_send(WatchdogEntry {
+    if let Some(worker) = worker
+        && worker
+            .sender()
+            .try_send(WatchdogCommand::Entry(WatchdogEntry {
                 deadline: Instant::now() + IO_TIMEOUT,
                 sidecar: Arc::clone(sidecar),
                 token,
                 generation,
                 kind,
-            })
+            }))
             .is_ok()
     {
         return;
@@ -1540,25 +2097,93 @@ fn spawn_watchdog(sidecar: &Arc<Sidecar>, token: u64, generation: u64, kind: Req
         });
 }
 
-/// Shared dispatcher for poll and click requests. Both kinds pass through the single
-/// `in_flight` gate, so a click can never steal the poll's pipes or write a "sidecar busy"
-/// error into the poll snapshot. Click replies never touch snapshot/backoff state.
+/// Shared dispatcher for poll and click requests. Both kinds go through the sidecar's
+/// single request queue, so a click can never steal the poll's pipes or write a "sidecar
+/// busy" error into the poll snapshot. Click replies never touch snapshot/backoff state.
 fn dispatch(sidecar: &Arc<Sidecar>, id: String, spec: CustomWidgetSpec, kind: RequestKind) {
-    if sidecar.in_flight.swap(true, Ordering::AcqRel) {
-        // Busy: queue the request instead of racing for the pipes or logging a bogus
-        // "sidecar busy" error into the poll snapshot.
-        if let Ok(mut pending) = sidecar.pending.lock() {
-            if pending.len() < MAX_PENDING_REQUESTS {
-                pending.push_back((id, spec, kind));
-            } else {
-                opentaskbar_core::log::warn(format!(
-                    "Custom widget '{id}' request queue full ({MAX_PENDING_REQUESTS}); rejecting request"
-                ));
-            }
-        }
+    let Ok(mut pending) = sidecar.pending.lock() else {
+        return;
+    };
+    if pending.len() >= MAX_PENDING_REQUESTS {
+        opentaskbar_core::log::warn(format!(
+            "Custom widget '{id}' request queue full ({MAX_PENDING_REQUESTS}); rejecting request"
+        ));
         return;
     }
-    let guard = InFlightGuard(Arc::clone(sidecar));
+    pending.push_back((id, spec, kind));
+    drop(pending);
+    ensure_request_worker(sidecar);
+}
+
+/// Starts the sidecar's request worker when it is not running. One worker drains the queue
+/// for the whole session instead of a fresh OS thread per poll/click.
+fn ensure_request_worker(sidecar: &Arc<Sidecar>) {
+    if sidecar.worker_running.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let worker = Arc::clone(sidecar);
+    let spawned = std::thread::Builder::new()
+        .name("otb-widget-worker".to_owned())
+        .spawn(move || {
+            // Clears the flag if the loop unwinds (a panic in run_request), so the
+            // next request re-arms the worker instead of queuing behind a dead one.
+            let mut running = WorkerRunningGuard::new(&worker.worker_running);
+            loop {
+                // Stop under the queue lock: a dispatcher either sees the running
+                // worker or enqueues after this store and starts a new one.
+                let next = {
+                    let mut pending = worker
+                        .pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(next) = pending.pop_front() {
+                        Some(next)
+                    } else {
+                        running.disarm();
+                        worker.worker_running.store(false, Ordering::Release);
+                        None
+                    }
+                };
+                let Some((id, spec, kind)) = next else {
+                    return;
+                };
+                run_request(&worker, id, spec, kind);
+            }
+        })
+        .is_ok();
+    if !spawned {
+        sidecar.worker_running.store(false, Ordering::Release);
+    }
+}
+
+/// Releases `worker_running` when the request worker ends by unwinding. A normal
+/// exit disarms it first, so it can never clear the flag of a successor worker.
+struct WorkerRunningGuard<'a> {
+    flag: &'a AtomicBool,
+    armed: bool,
+}
+
+impl<'a> WorkerRunningGuard<'a> {
+    fn new(flag: &'a AtomicBool) -> Self {
+        Self { flag, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for WorkerRunningGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.flag.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// Executes one queued request: arms its watchdog, talks to the sidecar and applies the
+/// reply. Runs only on the sidecar's request worker, so requests never overlap.
+fn run_request(sidecar: &Arc<Sidecar>, id: String, spec: CustomWidgetSpec, kind: RequestKind) {
     let generation = sidecar.generation.load(Ordering::Acquire);
     let seq = sidecar.seq.fetch_add(1, Ordering::Relaxed) + 1;
     sidecar.active_token.store(seq, Ordering::Release);
@@ -1567,33 +2192,23 @@ fn dispatch(sidecar: &Arc<Sidecar>, id: String, spec: CustomWidgetSpec, kind: Re
         RequestKind::Poll => serde_json::json!({"cmd": "poll"}),
         RequestKind::Click(action_id) => serde_json::json!({"cmd": "click", "id": action_id}),
     };
-    let worker_sidecar = Arc::clone(sidecar);
-    let spawned = std::thread::Builder::new()
-        .name(format!("otb-widget-{id}-{seq}"))
-        .spawn(move || {
-            let _guard = guard;
-            let reply = request(&id, &spec, &worker_sidecar, &command, seq);
-            worker_sidecar.active_token.store(0, Ordering::Release);
-            match kind {
-                RequestKind::Poll => {
-                    apply_reply(&id, reply, &worker_sidecar, generation);
-                }
-                RequestKind::Click(_) => {
-                    // A late reply from a killed worker must not trigger an action either.
-                    if worker_sidecar.generation.load(Ordering::Acquire) == generation {
-                        match reply {
-                            Ok(value) => apply_action(&id, &value),
-                            Err(err) => opentaskbar_core::log::warn(format!(
-                                "Custom widget '{id}' click action failed: {err}"
-                            )),
-                        }
-                    }
+    let reply = request(&id, &spec, sidecar, &command, seq);
+    sidecar.active_token.store(0, Ordering::Release);
+    match kind {
+        RequestKind::Poll => {
+            apply_reply_in_root(&id, reply, sidecar, generation, Some(&spec.root));
+        }
+        RequestKind::Click(_) => {
+            // A late reply from a killed worker must not trigger an action either.
+            if sidecar.generation.load(Ordering::Acquire) == generation {
+                match reply {
+                    Ok(value) => apply_action(&id, &value),
+                    Err(err) => opentaskbar_core::log::warn(format!(
+                        "Custom widget '{id}' click action failed: {err}"
+                    )),
                 }
             }
-        })
-        .is_ok();
-    if !spawned {
-        sidecar.active_token.store(0, Ordering::Release);
+        }
     }
 }
 
@@ -1659,10 +2274,10 @@ fn block_from_value(value: &Value) -> Option<FlyoutBlock> {
     let text = |key: &str| str_field(value, key);
     match kind {
         "stat" => Some(FlyoutBlock::StatRow {
-            label: text("label"),
+            label: Cow::Owned(text("label")),
             value: text("value"),
         }),
-        "note" => Some(FlyoutBlock::Note(text("text"))),
+        "note" => Some(FlyoutBlock::Note(Cow::Owned(text("text")))),
         "hero" => Some(FlyoutBlock::Hero {
             value: text("value"),
             caption: opt_str_field(value, "caption"),
@@ -1769,7 +2384,7 @@ fn block_from_value(value: &Value) -> Option<FlyoutBlock> {
             };
             Some(FlyoutBlock::TextInput {
                 id: u32_field(value, "id"),
-                label: text("label"),
+                label: Cow::Owned(text("label")),
                 value: text("value"),
                 numeric: bool_field(value, "numeric"),
                 password: false,
@@ -1778,6 +2393,28 @@ fn block_from_value(value: &Value) -> Option<FlyoutBlock> {
             })
         }
         _ => None,
+    }
+}
+
+fn sanitize_flyout_images(flyout: &mut FlyoutSpec, root: &Path) {
+    for block in &mut flyout.blocks {
+        if let FlyoutBlock::Image { path, .. } = block
+            && let Some(raw) = path.as_deref()
+        {
+            let candidate = {
+                let p = Path::new(raw);
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    root.join(p)
+                }
+            };
+            if let Some(canonical) = in_root_file(root, &candidate) {
+                *path = Some(canonical.to_string_lossy().into_owned());
+            } else {
+                *path = None;
+            }
+        }
     }
 }
 
@@ -1792,7 +2429,7 @@ fn flyout_from_value(value: &Value) -> Option<FlyoutSpec> {
         .collect();
     Some(FlyoutSpec {
         atmosphere: None,
-        title: str_field(flyout, "title"),
+        title: Cow::Owned(str_field(flyout, "title")),
         subtitle: opt_str_field(flyout, "subtitle"),
         width_dips: num_field(flyout, "width", 280.0).clamp(180.0, 640.0) as f32,
         blocks,
@@ -1819,14 +2456,16 @@ fn details_from_value(value: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-fn apply_reply(
+fn apply_reply_in_root(
     _id: &str,
     reply: Result<Value, String>,
     sidecar: &Sidecar,
     generation: u64,
+    root: Option<&Path>,
 ) -> Option<Value> {
     // A reply from a killed worker (timeout / manifest change / removal) must never
-    // overwrite a newer snapshot or reset its failure counter.
+    // overwrite a newer snapshot or reset its failure counter. Sanitize image paths
+    // before publishing the snapshot under this same write lock (no TOCTOU window).
     let mut snapshot = write_recover(&sidecar.snapshot);
     if sidecar.generation.load(Ordering::Acquire) != generation {
         return None;
@@ -1835,7 +2474,19 @@ fn apply_reply(
         Ok(value) => {
             sidecar.failures.store(0, Ordering::Relaxed);
             snapshot.chip = chip_from_value(&value);
-            snapshot.flyout = flyout_from_value(&value);
+            let mut flyout = flyout_from_value(&value);
+            if let Some(flyout_mut) = flyout.as_mut() {
+                if let Some(root) = root {
+                    sanitize_flyout_images(flyout_mut, root);
+                } else {
+                    for block in &mut flyout_mut.blocks {
+                        if let FlyoutBlock::Image { path, .. } = block {
+                            *path = None;
+                        }
+                    }
+                }
+            }
+            snapshot.flyout = flyout;
             snapshot.details = details_from_value(&value);
             snapshot.error = None;
             snapshot.at = Some(Instant::now());
@@ -1848,6 +2499,16 @@ fn apply_reply(
             None
         }
     }
+}
+
+#[cfg(test)]
+fn apply_reply(
+    id: &str,
+    reply: Result<Value, String>,
+    sidecar: &Sidecar,
+    generation: u64,
+) -> Option<Value> {
+    apply_reply_in_root(id, reply, sidecar, generation, None)
 }
 
 fn backoff(failures: u32) -> Duration {
@@ -1880,8 +2541,29 @@ pub fn poll_widget(id: &str, settings: &DockSettings) {
     {
         return;
     }
-    // Timeouts are handled by the request watchdog; the worker alone clears `in_flight`.
+    // Timeouts are handled by the request watchdog; the request worker reports the reply.
     dispatch(&sidecar, id.to_owned(), spec, RequestKind::Poll);
+}
+
+/// Safe boolean `DockSettings` keys a custom widget `toggleSetting` action may flip.
+/// Security, update, startup, consent and taskbar-replacement keys are intentionally excluded.
+const ALLOWED_WIDGET_TOGGLE_KEYS: &[&str] = &[
+    "AnimationsEnabled",
+    "ClockShowSeconds",
+    "DynamicIslandAutoHide",
+    "DynamicIslandEnable",
+    "DynamicIslandHideInFullscreen",
+    "FocusMode",
+    "MagnificationEnabled",
+    "ShowClockWidget",
+    "ShowDesktopButton",
+    "ShowRecycleBin",
+    "ShowSystemStatsWidget",
+    "ShowTrayButton",
+];
+
+fn is_safe_widget_toggle_key(key: &str) -> bool {
+    ALLOWED_WIDGET_TOGGLE_KEYS.contains(&key)
 }
 
 /// Applies a sidecar action. Unknown actions are ignored.
@@ -1890,7 +2572,19 @@ fn apply_action(id: &str, value: &Value) {
         return;
     };
     match action {
-        "openUrl" | "launch" => {
+        "openUrl" => {
+            if let Some(target) = value.get("target").and_then(Value::as_str) {
+                let lower = target.trim().to_ascii_lowercase();
+                if lower.starts_with("https://") || lower.starts_with("http://") {
+                    pins::launch(target.trim().to_owned());
+                } else {
+                    opentaskbar_core::log::warn(format!(
+                        "openUrl ignored for widget {id}: only http/https URLs are allowed"
+                    ));
+                }
+            }
+        }
+        "launch" => {
             if let Some(target) = value.get("target").and_then(Value::as_str) {
                 pins::launch(target.to_owned());
             }
@@ -1916,6 +2610,14 @@ fn apply_action(id: &str, value: &Value) {
             let Some(key) = value.get("key").and_then(Value::as_str) else {
                 return;
             };
+            // Never let a sidecar alter update, startup, taskbar replacement,
+            // consent, or non-boolean settings.
+            if !is_safe_widget_toggle_key(key) {
+                opentaskbar_core::log::warn(format!(
+                    "toggleSetting ignored for widget {id}: key is not allowlisted"
+                ));
+                return;
+            }
             // Read the current file explicitly: a rejected file would otherwise be
             // rebuilt from defaults and the toggle would erase the user's settings.
             let Ok(mut settings) = try_load_from(&settings_path()) else {
@@ -1923,11 +2625,13 @@ fn apply_action(id: &str, value: &Value) {
                 return;
             };
             if let Ok(mut root) = serde_json::to_value(&settings) {
-                root[key] = Value::Bool(
-                    root.get(key)
-                        .and_then(Value::as_bool)
-                        .is_none_or(|current| !current),
-                );
+                let Some(current) = root.get(key).and_then(Value::as_bool) else {
+                    opentaskbar_core::log::warn(format!(
+                        "toggleSetting ignored for widget {id}: target setting is not a boolean"
+                    ));
+                    return;
+                };
+                root[key] = Value::Bool(!current);
                 if let Ok(next) = serde_json::from_value::<DockSettings>(root) {
                     settings = next;
                     let _ = save_to(&settings_path(), &settings);
@@ -1980,10 +2684,12 @@ pub fn flyout(id: &str) -> Option<FlyoutSpec> {
     if unavailable {
         Some(FlyoutSpec {
             atmosphere: None,
-            title: super::widget_name(id),
+            title: Cow::Owned(super::widget_name(id)),
             subtitle: None,
             width_dips: 280.0,
-            blocks: vec![FlyoutBlock::Note(loc::t("SystemDataUnavailable"))],
+            blocks: vec![FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                loc::Key::SystemDataUnavailable,
+            )))],
         })
     } else {
         current
@@ -1999,8 +2705,8 @@ pub fn details(id: &str) -> Vec<(String, String)> {
         |s| {
             if s.error.is_some() {
                 vec![(
-                    loc::t("WidgetDetailStatus"),
-                    loc::t("SystemDataUnavailable"),
+                    loc::t(loc::Key::WidgetDetailStatus).to_owned(),
+                    loc::t(loc::Key::SystemDataUnavailable).to_owned(),
                 )]
             } else if !s.details.is_empty() {
                 s.details.clone()
@@ -2018,7 +2724,7 @@ pub fn error(id: &str) -> Option<String> {
         .ok()?
         .error
         .as_ref()
-        .map(|_| loc::t("SystemDataUnavailable"))
+        .map(|_| loc::t(loc::Key::SystemDataUnavailable).to_owned())
 }
 
 pub fn icon_for(chip: &CustomChip, id: &str, settings: &DockSettings) -> WidgetIcon {

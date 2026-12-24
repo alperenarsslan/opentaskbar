@@ -46,6 +46,8 @@ pub struct WirelessRow {
     pub name: String,
     pub percent: u32,
     pub charging: bool,
+    pub state: opentaskbar_ui::chip_spec::WirelessChipState,
+    pub appearance: opentaskbar_core::settings::WirelessBatteryAppearance,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,7 +122,7 @@ pub struct AudioCard {
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuickTile {
     pub glyph: &'static str,
-    pub label: String,
+    pub label: &'static str,
     pub on: bool,
 }
 
@@ -130,10 +132,10 @@ pub struct QuickCard {
     pub bluetooth: QuickTile,
     pub night_light: QuickTile,
     pub do_not_disturb: QuickTile,
-    pub brightness_label: String,
+    pub brightness_label: &'static str,
     /// `None` when no monitor accepts brightness changes.
     pub brightness: Option<u8>,
-    pub opacity_label: String,
+    pub opacity_label: &'static str,
     pub opacity: u8,
 }
 
@@ -359,53 +361,47 @@ fn net_histories(down: &VecDeque<u64>, up: &VecDeque<u64>) -> (Vec<f32>, Vec<f32
 
 impl WidgetRuntime {
     fn wireless_rows(&self, settings: &DockSettings) -> Vec<WirelessRow> {
-        let ignored = setting_string_list(settings, "IgnoredWirelessDevices");
-        self.bt_battery
-            .lock()
-            .ok()
-            .map(|guard| {
-                guard
-                    .devices
-                    .iter()
-                    .filter(|d| !bt_is_ignored(&ignored, d))
-                    .take(4)
-                    .map(|d| WirelessRow {
-                        glyph: d.kind.fluent_glyph(),
-                        name: d.name.clone(),
-                        percent: d.percent.min(100),
-                        charging: d.charging && d.is_live(),
-                    })
-                    .collect()
+        let appearance = settings.wireless_battery_appearance.resolved();
+        self.bluetooth_chip_devices(settings)
+            .into_iter()
+            .take(4)
+            .map(|d| WirelessRow {
+                glyph: d.kind.fluent_glyph(),
+                name: d.name,
+                percent: d.percent.min(100),
+                charging: d.state == opentaskbar_ui::chip_spec::WirelessChipState::Charging,
+                state: d.state,
+                appearance,
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     fn stats_metrics(&self, settings: &DockSettings) -> Vec<StatsMetric> {
         let mut metrics = vec![StatsMetric {
-            label: loc::t("StatsCpuShort"),
+            label: loc::t(loc::Key::StatsCpuShort).to_owned(),
             value: format_percent(self.cpu_pct),
             temperature: None,
-            history: history(&self.stats.cpu_history.as_vec()),
+            history: self.stats.cpu_history.with_samples(history),
         }];
         if settings.stats_meters & 2 != 0 {
             metrics.push(StatsMetric {
-                label: loc::t("StatsRamShort"),
+                label: loc::t(loc::Key::StatsRamShort).to_owned(),
                 value: format_percent(self.ram_pct),
                 temperature: None,
-                history: history(&self.stats.ram_history.as_vec()),
+                history: self.stats.ram_history.with_samples(history),
             });
         }
         if settings.stats_meters & (16 | 32) != 0
             && gpu_metrics_visible(self.gpu_samples, self.gpu_misses)
         {
             metrics.push(StatsMetric {
-                label: loc::t("StatsGpuShort"),
+                label: loc::t(loc::Key::StatsGpuShort).to_owned(),
                 value: format_percent(self.gpu_pct),
                 temperature: self
                     .gpu_temp_c
                     .filter(|_| settings.stats_meters & 32 != 0)
                     .map(|c| telemetry::format_temperature(f64::from(c), weather_unit(settings))),
-                history: history(&self.stats.gpu_history.as_vec()),
+                history: self.stats.gpu_history.with_samples(history),
             });
         }
         metrics
@@ -424,30 +420,52 @@ impl WidgetRuntime {
         });
         match rows {
             Ok(rows) if !rows.is_empty() => ProcessList::Ready(rows),
-            Ok(_) => ProcessList::Status(loc::t("StatsSamplingProcesses")),
-            Err(_) => ProcessList::Status(loc::t("SystemDataUnavailable")),
+            Ok(_) => ProcessList::Status(loc::t(loc::Key::StatsSamplingProcesses).to_owned()),
+            Err(_) => ProcessList::Status(loc::t(loc::Key::SystemDataUnavailable).to_owned()),
         }
     }
 
     fn quick_card(&self, settings: &DockSettings) -> QuickCard {
-        let tile = |glyph, key: &str, on| QuickTile {
-            glyph,
-            label: loc::t(key),
-            on,
-        };
+        let [
+            wifi_label,
+            bt_label,
+            night_label,
+            dnd_label,
+            brightness_label,
+            opacity_label,
+        ] = loc::t([
+            loc::Key::WiFi,
+            loc::Key::Bluetooth,
+            loc::Key::NightLight,
+            loc::Key::IslandDoNotDisturb,
+            loc::Key::QuickBrightness,
+            loc::Key::SurfaceOpacityLabel,
+        ]);
         let snap = self.brightness.snapshot();
         QuickCard {
-            wifi: tile(glyph::WIFI, "WiFi", self.wifi_on && !self.radio_loading),
-            bluetooth: tile(
-                glyph::BLUETOOTH,
-                "Bluetooth",
-                self.bluetooth_on && !self.radio_loading,
-            ),
-            night_light: tile(glyph::NIGHT_LIGHT, "NightLight", self.night_light_on),
-            do_not_disturb: tile(glyph::DO_NOT_DISTURB, "IslandDoNotDisturb", false),
-            brightness_label: loc::t("QuickBrightness"),
+            wifi: QuickTile {
+                glyph: glyph::WIFI,
+                label: wifi_label,
+                on: self.wifi_on && !self.radio_loading,
+            },
+            bluetooth: QuickTile {
+                glyph: glyph::BLUETOOTH,
+                label: bt_label,
+                on: self.bluetooth_on && !self.radio_loading,
+            },
+            night_light: QuickTile {
+                glyph: glyph::NIGHT_LIGHT,
+                label: night_label,
+                on: self.night_light_on,
+            },
+            do_not_disturb: QuickTile {
+                glyph: glyph::DO_NOT_DISTURB,
+                label: dnd_label,
+                on: false,
+            },
+            brightness_label,
             brightness: Self::brightness_primary_percent(&snap),
-            opacity_label: loc::t("SurfaceOpacityLabel"),
+            opacity_label,
             opacity: opacity_percent(settings.dynamic_island_opacity),
         }
     }
@@ -493,7 +511,8 @@ impl WidgetRuntime {
                 "WidgetDetailRunning"
             } else {
                 "WidgetDetailPaused"
-            }),
+            })
+            .to_owned(),
             total: format_mm_secs(total),
             ratio: (self.countdown_remaining_secs as f32 / total.max(1) as f32).clamp(0.0, 1.0),
             selected: COUNTDOWN_PRESETS
@@ -513,19 +532,25 @@ impl WidgetRuntime {
         if !is_system_widget(id) {
             return None;
         }
-        let act = Self::island_detail_action;
+        fn act(
+            id: &str,
+            label: impl Into<std::borrow::Cow<'static, str>>,
+            primary: bool,
+        ) -> IslandDetailAction {
+            WidgetRuntime::island_detail_action(id, label, primary)
+        }
         let (card, actions) = match id {
             "bluetoothbattery" => (
                 SystemCard::Wireless {
                     devices: self.wireless_rows(settings),
-                    empty: loc::t("WirelessBatteryNoDevices"),
+                    empty: loc::t(loc::Key::WirelessBatteryNoDevices).to_owned(),
                 },
                 Vec::new(),
             ),
             "storage" => (
                 SystemCard::Storage {
                     drives: self
-                        .poll_snapshot
+                        .poll_snapshot()
                         .fixed_drives()
                         .iter()
                         .take(4)
@@ -536,7 +561,7 @@ impl WidgetRuntime {
                                 .clamp(0.0, 1.0) as f32,
                         })
                         .collect(),
-                    empty: loc::t("StorageNoFixedDrives"),
+                    empty: loc::t(loc::Key::StorageNoFixedDrives).to_owned(),
                 },
                 Vec::new(),
             ),
@@ -545,8 +570,8 @@ impl WidgetRuntime {
                 (
                     SystemCard::Stats(StatsCard {
                         metrics: self.stats_metrics(settings),
-                        app_label: loc::t("Application"),
-                        cpu_label: loc::t("StatsCpuShort"),
+                        app_label: loc::t(loc::Key::Application).to_owned(),
+                        cpu_label: loc::t(loc::Key::StatsCpuShort).to_owned(),
                         processes: self.stats_processes(),
                     }),
                     Vec::new(),
@@ -564,8 +589,8 @@ impl WidgetRuntime {
                     net_histories(&self.net_down_history, &self.net_up_history);
                 (
                     SystemCard::Net(NetCard {
-                        down_label: loc::t("NetworkDownload"),
-                        up_label: loc::t("NetworkUpload"),
+                        down_label: loc::t(loc::Key::NetworkDownload).to_owned(),
+                        up_label: loc::t(loc::Key::NetworkUpload).to_owned(),
                         down,
                         up,
                         unit,
@@ -579,28 +604,28 @@ impl WidgetRuntime {
                 let (out_name, _) = self.cached_audio_detail();
                 (
                     SystemCard::Audio(AudioCard {
-                        device_label: loc::t("AudioOutputDevices"),
-                        device: out_name.unwrap_or_else(|| loc::t("Speakers")),
-                        volume_label: loc::t("Volume"),
+                        device_label: loc::t(loc::Key::AudioOutputDevices).to_owned(),
+                        device: out_name.unwrap_or_else(|| loc::t(loc::Key::Speakers).to_owned()),
+                        volume_label: loc::t(loc::Key::Volume).to_owned(),
                         volume: self.audio_vol.min(100),
                         muted: self.audio_muted,
                     }),
-                    vec![act("output_device", loc::t("AudioOutputDevices"), false)],
+                    vec![act(
+                        "output_device",
+                        loc::t(loc::Key::AudioOutputDevices),
+                        false,
+                    )],
                 )
             }
             "quicksettings" => {
                 let card = self.quick_card(settings);
                 let actions = vec![
-                    act("wifi", card.wifi.label.clone(), card.wifi.on),
-                    act("wifi_more", loc::t("WiFi"), false),
-                    act("bluetooth", card.bluetooth.label.clone(), card.bluetooth.on),
-                    act("bluetooth_more", loc::t("Bluetooth"), false),
-                    act(
-                        "nightlight",
-                        card.night_light.label.clone(),
-                        card.night_light.on,
-                    ),
-                    act("dnd", card.do_not_disturb.label.clone(), false),
+                    act("wifi", card.wifi.label, card.wifi.on),
+                    act("wifi_more", loc::t(loc::Key::WiFi), false),
+                    act("bluetooth", card.bluetooth.label, card.bluetooth.on),
+                    act("bluetooth_more", loc::t(loc::Key::Bluetooth), false),
+                    act("nightlight", card.night_light.label, card.night_light.on),
+                    act("dnd", card.do_not_disturb.label, false),
                 ];
                 (SystemCard::Quick(card), actions)
             }
@@ -628,7 +653,7 @@ impl WidgetRuntime {
                 actions.extend(COUNTDOWN_PRESETS.iter().enumerate().map(|(i, minutes)| {
                     Self::island_detail_action(
                         format!("preset:{minutes}"),
-                        loc::t_fmt("CountdownMinutesShort", &[&minutes.to_string()]),
+                        loc::t(loc::Key::CountdownMinutesShort.arg(&minutes.to_string())),
                         card.selected == Some(i),
                     )
                 }));
@@ -642,8 +667,9 @@ impl WidgetRuntime {
             }
             _ => {
                 let detail = telemetry::day_progress_detail();
-                let metric =
-                    |ratio: f32, key: &str| (day_progress_percent_text(ratio), loc::t(key));
+                let metric = |ratio: f32, key: &str| {
+                    (day_progress_percent_text(ratio), loc::t(key).to_owned())
+                };
                 let card = match id {
                     "weekprogress" => SystemCard::Day {
                         percent: day_progress_percent_text(detail.week_ratio),
@@ -651,9 +677,9 @@ impl WidgetRuntime {
                         segments: 7,
                         start_label: "1/7".to_owned(),
                         end_label: "7/7".to_owned(),
-                        remaining: loc::t_fmt(
-                            "PeriodProgressRemainingDays",
-                            &[&detail.week_remaining_days().to_string()],
+                        remaining: loc::t(
+                            loc::Key::PeriodProgressRemainingDays
+                                .arg(&detail.week_remaining_days().to_string()),
                         ),
                         metrics: [
                             metric(detail.day_ratio, "DayProgressDay"),
@@ -666,9 +692,9 @@ impl WidgetRuntime {
                         segments: detail.days_in_month,
                         start_label: "1".to_owned(),
                         end_label: detail.days_in_month.to_string(),
-                        remaining: loc::t_fmt(
-                            "PeriodProgressRemainingDays",
-                            &[&detail.month_remaining_days().to_string()],
+                        remaining: loc::t(
+                            loc::Key::PeriodProgressRemainingDays
+                                .arg(&detail.month_remaining_days().to_string()),
                         ),
                         metrics: [
                             metric(detail.week_ratio, "DayProgressWeek"),
@@ -681,9 +707,9 @@ impl WidgetRuntime {
                         segments: 12,
                         start_label: telemetry::month_name(1),
                         end_label: telemetry::month_name(12),
-                        remaining: loc::t_fmt(
-                            "PeriodProgressRemainingDays",
-                            &[&detail.year_remaining_days().to_string()],
+                        remaining: loc::t(
+                            loc::Key::PeriodProgressRemainingDays
+                                .arg(&detail.year_remaining_days().to_string()),
                         ),
                         metrics: [
                             metric(detail.day_ratio, "DayProgressDay"),
@@ -696,9 +722,8 @@ impl WidgetRuntime {
                         segments: 24,
                         start_label: "00:00".to_owned(),
                         end_label: "24:00".to_owned(),
-                        remaining: loc::t_fmt(
-                            "DayProgressRemaining",
-                            &[&detail.remaining_hours.to_string()],
+                        remaining: loc::t(
+                            loc::Key::DayProgressRemaining.arg(&detail.remaining_hours.to_string()),
                         ),
                         metrics: [
                             metric(detail.week_ratio, "DayProgressWeek"),
@@ -738,8 +763,7 @@ impl WidgetRuntime {
                 SystemPill::Wireless(self.wireless_rows(settings).into_iter().next())
             }
             "storage" => {
-                let drives = self.poll_snapshot.fixed_drives();
-                let drive = drives.first()?;
+                let drive = self.poll_snapshot().fixed_drives().first().cloned()?;
                 SystemPill::Storage {
                     label: format!("{}:", drive.letter),
                     capacity: drive.format_capacity_pair(),
@@ -805,7 +829,7 @@ impl WidgetRuntime {
             "dayprogress" => {
                 let (day, _, _, _) = day_progress_metrics();
                 SystemPill::Day {
-                    label: loc::t("DayProgressDay"),
+                    label: loc::t(loc::Key::DayProgressDay).to_owned(),
                     percent: day_progress_percent_text(day),
                     ratio: day.clamp(0.0, 1.0),
                     mode: settings.period_progress_chip_mode(id),
@@ -819,7 +843,7 @@ impl WidgetRuntime {
                     _ => ("DayProgressYear", detail.year_ratio),
                 };
                 SystemPill::Day {
-                    label: loc::t(label_key),
+                    label: loc::t(label_key).to_owned(),
                     percent: day_progress_percent_text(ratio),
                     ratio: ratio.clamp(0.0, 1.0),
                     mode: settings.period_progress_chip_mode(id),

@@ -14,7 +14,7 @@ const ATTENTION_FLASH_PHASE_MAX: Duration = Duration::from_millis(1500);
 
 /// Whether a dropped path is an executable/shortcut launcher that can be pinned.
 /// Launchers are pinned instead of being passed to the hovered app for execution.
-fn is_pinnable_launcher(path: &str) -> bool {
+pub(in crate::dock) fn is_pinnable_launcher(path: &str) -> bool {
     let is_launcher = Path::new(path)
         .extension()
         .and_then(|ext| ext.to_str())
@@ -83,8 +83,8 @@ fn attention_is_bound_to_tracked_windows() {
         hwnd: 456,
         pid: 100,
         title: "Tray".into(),
-        exe_path: pin.launch_path.clone(),
-        aumid: String::new(),
+        exe_path: pin.launch_path.clone().into(),
+        aumid: "".into(),
         is_foreground: false,
     };
     let slots = build_slots_for(&[pin], &[running], &[], &settings);
@@ -190,6 +190,11 @@ impl DockState {
             HSHELL_WINDOWDESTROYED_CODE => {
                 self.forget_genie_window(target_hwnd);
                 crate::platform::taskbar_overlay::forget_window(target_hwnd);
+                // The worker snapshot that still lists this window is older than
+                // the destroy notice; drop it so the reconcile below verifies the
+                // handle instead of trusting the stale enumeration.
+                Arc::make_mut(&mut self.window_snapshot_previous)
+                    .retain(|window| window.hwnd != target_hwnd);
                 if self.is_suspended() || self.drag.is_some() {
                     return;
                 }
@@ -274,12 +279,21 @@ impl DockState {
                     self.hide_preview_now();
                     self.disarm_hover_intent();
                     self.hover_flyout_pending = None;
-                } else if should_reassert_dock_topmost(
-                    launcher_active,
-                    restore_topmost,
-                    !self.is_suspended() && !self.target_hidden && !self.fullscreen_on_own_monitor,
-                ) {
-                    self.raise_dock_topmost();
+                } else {
+                    // Every foreground change is the earliest fullscreen
+                    // notice: refresh without the 1 s throttle before deciding
+                    // whether to re-promote, avoiding a Z-order fight with a
+                    // launching fullscreen game.
+                    self.refresh_fullscreen_state_now(Instant::now());
+                    if should_reassert_dock_topmost(
+                        launcher_active,
+                        restore_topmost,
+                        !self.is_suspended()
+                            && !self.target_hidden
+                            && !self.fullscreen_on_own_monitor,
+                    ) {
+                        self.raise_dock_topmost();
+                    }
                 }
                 crate::dock::run::post_fullscreen_recheck();
                 // Activation must update both the old and new active slots, even
@@ -355,6 +369,13 @@ impl DockState {
             HSHELL_REDRAW_CODE => {
                 self.relay_attention_event(event, target_hwnd);
                 self.dim_attention_between_flashes(target_hwnd);
+                // The shell redraws a taskbar button when its caption changes,
+                // so this is the title-change notification. Mark the inventory
+                // dirty; the next poll consumes it. Without this, titles would
+                // only refresh on the 2 s reconciliation pass.
+                if !self.is_suspended() {
+                    self.window_snapshot_dirty = true;
+                }
             }
             _ => {}
         }
@@ -520,17 +541,17 @@ impl DockState {
 
     pub(crate) fn set_dock_pin(&mut self, slot_index: usize, path: &str, pinned: bool) {
         if pinned && pins::pin_from_path(path).is_none() {
-            tray::show_action_error(self.hwnd, &loc::t("ErrorPinAppUnavailable"));
+            tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorPinAppUnavailable));
             return;
         }
         let settings_path = settings::settings_path();
         // Pinning edits the on-disk file; a rejected file must not be rebuilt from
         // defaults, so the pin is refused instead of saving over it.
         let mut next = match settings::try_load_from(&settings_path) {
-            Ok(next) => scoped_dock_settings(next, self.monitor.settings_id()),
+            Ok(next) => scoped_dock_settings(next, &self.monitor, self.is_secondary),
             Err(err) => {
                 opentaskbar_core::log::error(format!("Could not read settings for pin: {err}"));
-                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveDockPin"));
+                tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorSaveDockPin));
                 return;
             }
         };
@@ -595,16 +616,16 @@ impl DockState {
     pub(crate) fn set_background_pin(&mut self, path: &str, pinned: bool) {
         // Pin keys can be `guid:` / `path:` / AppsFolder specs, not just existing files.
         if path.trim().is_empty() {
-            tray::show_action_error(self.hwnd, &loc::t("ErrorPinBackgroundTargetEmpty"));
+            tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorPinBackgroundTargetEmpty));
             return;
         }
         let mut next = match settings::try_load_from(&settings::settings_path()) {
-            Ok(next) => scoped_dock_settings(next, self.monitor.settings_id()),
+            Ok(next) => scoped_dock_settings(next, &self.monitor, self.is_secondary),
             Err(err) => {
                 opentaskbar_core::log::error(format!(
                     "Could not read settings for background pin: {err}"
                 ));
-                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveDockPin"));
+                tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorSaveDockPin));
                 return;
             }
         };
@@ -617,12 +638,12 @@ impl DockState {
             return;
         }
         let mut next = match settings::try_load_from(&settings::settings_path()) {
-            Ok(next) => scoped_dock_settings(next, self.monitor.settings_id()),
+            Ok(next) => scoped_dock_settings(next, &self.monitor, self.is_secondary),
             Err(error) => {
                 opentaskbar_core::log::error(format!(
                     "Could not read settings for tray reorder: {error}"
                 ));
-                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveDockPin"));
+                tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorSaveDockPin));
                 return;
             }
         };
@@ -644,7 +665,7 @@ impl DockState {
         self.settings.clone_from(next);
         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
             opentaskbar_core::log::error(format!("Could not save dock pin change: {error}"));
-            tray::show_action_error(self.hwnd, &loc::t("ErrorSaveDockPin"));
+            tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorSaveDockPin));
             return;
         }
 
@@ -673,8 +694,11 @@ impl DockState {
         let my = pt.y as f32 / self.dpi;
         let sm = self.live_scroll_metrics();
         let (_, _, widget_rects) = self.right_widget_rects_dips();
-        if let Some((_, rect)) = widget_rects.iter().find(|(id, _)| *id == "filedrop")
-            && self.hit_rect_in_dock_viewport(&sm, Some(*rect), mx, my)
+        if let Some((_, rect)) = widget_rects.iter().find(|(index, _)| {
+            self.widget_visuals
+                .get(*index)
+                .is_some_and(|widget| widget.id == "filedrop")
+        }) && self.hit_rect_in_dock_viewport(&sm, Some(*rect), mx, my)
         {
             let files = &files[..files
                 .len()
@@ -693,14 +717,14 @@ impl DockState {
                 });
             match result {
                 Ok(summary) if summary.limit_reached => {
-                    tray::show_action_error(self.hwnd, &loc::t("FileDropLimitReached"));
+                    tray::show_action_error(self.hwnd, loc::t(loc::Key::FileDropLimitReached));
                 }
                 Ok(_) => {}
                 Err(error) => {
                     let message = loc::t(crate::widgets::local_widgets::file_drop_data_error_key(
                         &error,
                     ));
-                    tray::show_action_error(self.hwnd, &message);
+                    tray::show_action_error(self.hwnd, message);
                 }
             }
             self.widget_runtime.tooltip_text = None;
@@ -722,7 +746,8 @@ impl DockState {
             return;
         }
 
-        self.hover_mouse_x = Some(mx);
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        self.hover_mouse_x = Some(self.logical_main_coordinate(axis, mx, my));
         self.update_hovered_index_from_mouse();
 
         // Dropping files onto the Recycle Bin deletes them (move to bin, not permanent).
@@ -798,6 +823,7 @@ impl DockState {
         let launched_documents = if let Some(idx) = self.hovered_idx
             && !document_files.is_empty()
             && let Some(slot) = self.slots.get(idx)
+            && slot.windows.is_empty()
         {
             let target = drop_launch_target(slot, &self.pins, &self.running_windows);
             let args = layout::build_quoted_arguments(&document_files);

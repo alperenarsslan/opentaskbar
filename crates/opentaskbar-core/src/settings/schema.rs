@@ -548,8 +548,15 @@ fn typed_authority_value(key: &str, value: &Value) -> Option<Value> {
 /// Applies `DockSettingsStore` legacy rewrites to raw JSON before deserialization.
 /// Unknown future keys are left untouched.
 pub fn normalize_legacy_json(raw: &str) -> String {
+    normalize_legacy_value(raw).map_or_else(|| raw.to_owned(), |value| value.to_string())
+}
+
+/// The `Value` form of [`normalize_legacy_json`]: `None` when the input is not a
+/// JSON object, in which case callers keep the original text so the
+/// deserializer reports the real error.
+fn normalize_legacy_value(raw: &str) -> Option<Value> {
     let Ok(Value::Object(mut root)) = serde_json::from_str::<Value>(raw) else {
-        return raw.to_owned();
+        return None;
     };
 
     // Files saved by this port carry both the Rust key and the reference alias for the same value.
@@ -705,7 +712,7 @@ pub fn normalize_legacy_json(raw: &str) -> String {
 
     migrate_pinned_tray_icons(&mut root);
 
-    serde_json::Value::Object(root).to_string()
+    Some(serde_json::Value::Object(root))
 }
 
 pub fn replace_ai_usage_in(list: &mut Vec<String>, replacement: &[String]) {
@@ -1239,7 +1246,31 @@ fn prune_invalid_backups(path: &Path) {
 /// the file's length, modification time and content hash short-circuits repeat loads,
 /// and a content hash dedups a rewrite with identical bytes. At most [`MAX_INVALID_BACKUPS`] backups
 /// are kept, so a permanently corrupt file cannot accumulate copies on every load.
+/// Process-wide settings write lock.
+///
+/// Safe Mode runs with in-memory overrides (taskbar replacement off, widgets
+/// off, built-in theme) that must never be written back to the user's file.
+/// Every settings writer checks this flag, including backups of rejected
+/// files, so a stray save from any dock code path fails with
+/// `PermissionDenied` instead of silently persisting the overrides.
+static SETTINGS_WRITES_BLOCKED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Blocks (`true`) or allows (`false`) settings writes for this process.
+pub fn set_settings_writes_blocked(blocked: bool) {
+    SETTINGS_WRITES_BLOCKED.store(blocked, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether settings writes are currently blocked in this process.
+#[must_use]
+pub fn settings_writes_blocked() -> bool {
+    SETTINGS_WRITES_BLOCKED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub fn backup_invalid_settings(path: &Path) {
+    if settings_writes_blocked() {
+        return;
+    }
     let metadata = fs::metadata(path).ok();
     let len = metadata.as_ref().map_or(0, fs::Metadata::len);
     let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
@@ -1323,9 +1354,41 @@ pub fn backup_manifest_version_supported(manifest: Option<&[u8]>) -> bool {
 }
 
 pub fn read_to_string_with_retry(path: &Path) -> io::Result<String> {
-    if let Ok(metadata) = fs::metadata(path)
-        && metadata.len() > MAX_SETTINGS_FILE_BYTES
+    #[cfg(windows)]
     {
+        const BACKOFF_MS: [u64; 5] = [10, 20, 40, 80, 160];
+        for delay_ms in BACKOFF_MS {
+            match read_capped_to_string(path) {
+                Ok(raw) => return Ok(raw),
+                Err(err) if settings_read_is_transient(&err) => {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    read_capped_to_string(path)
+}
+
+/// Sharing-violation errors a scanner, indexer or concurrent writer can cause
+/// for a moment; a retry is worthwhile. Anything else is reported immediately.
+#[cfg(windows)]
+fn settings_read_is_transient(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::PermissionDenied || matches!(err.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Reads a settings-sized file without a separate size check: at most
+/// `MAX_SETTINGS_FILE_BYTES + 1` bytes are pulled in, so a pathological file is
+/// rejected without being fully materialized (the previous pre-stat cost one
+/// extra syscall per read and could still race a growing file).
+fn read_capped_to_string(path: &Path) -> io::Result<String> {
+    use std::io::Read;
+
+    let file = fs::File::open(path)?;
+    let mut raw = Vec::new();
+    file.take(MAX_SETTINGS_FILE_BYTES + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_SETTINGS_FILE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -1334,27 +1397,8 @@ pub fn read_to_string_with_retry(path: &Path) -> io::Result<String> {
             ),
         ));
     }
-    #[cfg(windows)]
-    {
-        const BACKOFF_MS: [u64; 5] = [10, 20, 40, 80, 160];
-        for delay_ms in BACKOFF_MS {
-            match fs::read_to_string(path) {
-                Ok(raw) => return Ok(raw),
-                Err(err)
-                    if err.kind() == io::ErrorKind::PermissionDenied
-                        || matches!(err.raw_os_error(), Some(5 | 32 | 33)) =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                }
-                Err(err) => return Err(err),
-            }
-        }
-        fs::read_to_string(path)
-    }
-    #[cfg(not(windows))]
-    {
-        fs::read_to_string(path)
-    }
+    String::from_utf8(raw)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.utf8_error()))
 }
 
 /// Loads and validates settings from `path`, retrying transient Windows sharing violations.
@@ -1385,8 +1429,15 @@ pub fn parse_settings_json(raw: &[u8]) -> io::Result<DockSettings> {
         )
     })?;
     let clean = raw.trim_start_matches('\u{feff}');
-    let normalized = normalize_legacy_json(clean);
-    let mut settings = serde_json::from_str::<DockSettings>(&normalized).map_err(|error| {
+    // Deserialize straight from the normalized tree: the previous round trip
+    // through a String re-serialized the whole document and parsed it again.
+    let mut settings = match normalize_legacy_value(clean) {
+        Some(value) => serde_json::from_value::<DockSettings>(value),
+        // Not a JSON object: parse the original text so the error names the
+        // real syntax problem at its original position.
+        None => serde_json::from_str::<DockSettings>(clean),
+    }
+    .map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("unreadable settings ({error})"),
@@ -1398,6 +1449,10 @@ pub fn parse_settings_json(raw: &[u8]) -> io::Result<DockSettings> {
     settings.normalize_markets_fields();
     settings.normalize_crypto_fields();
     settings.normalize_period_progress_fields();
+    // Icon animation numbers are clamped at the single loading boundary: even
+    // a consumer that forgets `.sanitized()` cannot reopen the magnification
+    // panic window (#653 MAG-002).
+    settings.icon_animations = settings.icon_animations.sanitized();
     settings.dock_opacity = settings.dock_opacity.clamp(0.0, 1.0);
     settings.menu_opacity = settings.menu_opacity.clamp(0.0, 1.0);
     settings.widget_opacity = settings.widget_opacity.clamp(0.0, 1.0);
@@ -1677,7 +1732,7 @@ pub fn replace_file_with_retry(tmp: &Path, target: &Path) -> io::Result<()> {
 
 // Keep the lock file separate from the settings file, whose inode is replaced
 // on every save. All cooperating processes must lock the same persistent file.
-pub(crate) fn lock_settings_write(path: &Path) -> io::Result<fs::File> {
+pub fn lock_settings_write(path: &Path) -> io::Result<fs::File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -1712,11 +1767,25 @@ pub fn update_settings(
     edit: impl FnOnce(io::Result<DockSettings>) -> io::Result<Option<DockSettings>>,
 ) -> io::Result<Option<DockSettings>> {
     let _lock = lock_settings_write(path)?;
-    let next = edit(try_load_from(path))?;
-    if let Some(settings) = &next {
-        write_settings_to_locked(path, settings)?;
+    let latest = try_load_from(path);
+    // No-op edits (a removal that matched nothing, an action that already was
+    // in that state) return the snapshot they just read. Remember it so such a
+    // save does not rewrite, fsync and replace the whole file for nothing. Any
+    // difference - including non-canonical spellings the writer would repair -
+    // still takes the full write path.
+    let unchanged = latest.as_ref().ok().cloned();
+    let Some(mut next) = edit(latest)? else {
+        return Ok(None);
+    };
+    if unchanged.as_ref() == Some(&next) {
+        return Ok(Some(next));
     }
-    Ok(next)
+    // Canonicalize the owned snapshot in place instead of cloning it again in
+    // the writer; the caller gets back exactly what was persisted.
+    next.canonicalize_widget_keys();
+    next.normalize_app_groups();
+    write_canonical_settings_to_locked(path, &next)?;
+    Ok(Some(next))
 }
 
 fn write_settings_to_locked(path: &Path, settings: &DockSettings) -> io::Result<()> {
@@ -1726,6 +1795,16 @@ fn write_settings_to_locked(path: &Path, settings: &DockSettings) -> io::Result<
     let mut canonical = settings.clone();
     canonical.canonicalize_widget_keys();
     canonical.normalize_app_groups();
+    write_canonical_settings_to_locked(path, &canonical)
+}
+
+fn write_canonical_settings_to_locked(path: &Path, canonical: &DockSettings) -> io::Result<()> {
+    if settings_writes_blocked() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "settings writes are blocked for this session",
+        ));
+    }
     let errors = canonical.validate();
     if !errors.is_empty() {
         return Err(io::Error::new(
@@ -1736,10 +1815,10 @@ fn write_settings_to_locked(path: &Path, settings: &DockSettings) -> io::Result<
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut value = serde_json::to_value(&canonical)
+    let mut value = serde_json::to_value(canonical)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     if let Value::Object(root) = &mut value {
-        write_settings_aliases(root, &canonical);
+        write_settings_aliases(root, canonical);
     }
     let json = serde_json::to_string_pretty(&value)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -1782,6 +1861,12 @@ pub fn save_to(path: &Path, settings: &DockSettings) -> std::io::Result<()> {
 /// Use [`overwrite_rejected_settings`] for the explicit user decision to replace a
 /// rejected file; that path keeps a backup first.
 pub fn save_preserving_unreadable(path: &Path, settings: &DockSettings) -> std::io::Result<()> {
+    if settings_writes_blocked() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "settings writes are blocked for this session",
+        ));
+    }
     // Check and write under the same lock: an unlocked check-then-write let a
     // concurrent writer swap in an unreadable file between the guard and the
     // write, which the guard then clobbered with the in-memory snapshot.
@@ -1802,6 +1887,12 @@ pub fn save_preserving_unreadable(path: &Path, settings: &DockSettings) -> std::
 /// Replaces a rejected settings file after copying it to a timestamped `*.replaced-*`
 /// backup, for the explicit "discard the broken file and start clean" decision.
 pub fn overwrite_rejected_settings(path: &Path, settings: &DockSettings) -> std::io::Result<()> {
+    if settings_writes_blocked() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "settings writes are blocked for this session",
+        ));
+    }
     // Backup and replace under the write lock so the copied bytes are exactly
     // the file being superseded, never a concurrent writer's later state.
     let _lock = lock_settings_write(path)?;

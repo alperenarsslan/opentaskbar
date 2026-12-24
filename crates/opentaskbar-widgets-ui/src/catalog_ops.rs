@@ -8,7 +8,7 @@
 use opentaskbar_core::settings::DockSettings;
 
 /// Built-in catalog cards and dynamically registered custom widgets, in category order.
-pub fn catalog() -> Vec<&'static super::registry::WidgetDescriptor> {
+pub fn catalog() -> Vec<super::registry::WidgetDescriptorHandle> {
     super::registry::catalog_widgets().collect()
 }
 
@@ -130,6 +130,7 @@ pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::V
         match compact {
             // Known `extra`-only keys: already checked above, so avoid serializing `DockSettings`.
             "aiusageringoverrides"
+            | "wirelessbatterykindoverrides"
             | "weathercompactmode"
             | "prayercompactmode"
             | "prayercountdownhours"
@@ -190,7 +191,11 @@ pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::V
             | "brightnessunison"
             | "brightnessshowpercent"
             | "brightnesswheelenabled"
-            | "brightnesswheelstep" => return None,
+            | "brightnesswheelstep"
+            | "screentimetrackingenabled"
+            | "screentimechipstyle"
+            | "screentimedailygoalsecs"
+            | "screentimedurationformat" => return None,
             // Remaining hot typed fields accessed by widget chip/flyout/layout
             // renderers; checked after `extra` as before (not typed-authority keys).
             "weathercity" => return Some(Value::String(settings.weather_city.clone())),
@@ -199,6 +204,11 @@ pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::V
             }
             "wirelessbatterypollseconds" => {
                 return Some(Value::from(settings.wireless_battery_poll_seconds));
+            }
+            "wirelessbatteryappearance" => {
+                return Some(Value::String(
+                    settings.wireless_battery_appearance.as_str().to_owned(),
+                ));
             }
             "wirelessdevicealiases" => {
                 return serde_json::to_value(&settings.wireless_device_aliases).ok();
@@ -220,6 +230,25 @@ pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::V
         }
     }
     setting_value_from(&serde_json::to_value(settings).ok()?, key)
+}
+
+/// Borrowed counterpart of [`setting_value`] for keys stored in `extra`.
+///
+/// Uses the same exact-key-then-alias lookup as `setting_value` but returns a
+/// reference instead of cloning the JSON value, so hot render paths can compare
+/// a cached resolution against the live setting without allocating.
+pub fn setting_extra_value<'a>(
+    settings: &'a DockSettings,
+    key: &str,
+) -> Option<&'a serde_json::Value> {
+    if let Some(value) = settings.extra.get(key) {
+        return Some(value);
+    }
+    settings
+        .extra
+        .iter()
+        .find(|(k, _)| keys_match(k, key))
+        .map(|(_, value)| value)
 }
 
 pub fn setting_str(settings: &DockSettings, key: &str) -> Option<String> {
