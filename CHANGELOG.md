@@ -6,6 +6,10 @@ gated against it by `cargo xtask gate version`.
 
 ## Unreleased
 
+### Startup
+
+- Start OpenTaskbar only from the Run key and remove the logon task. Starting before Explorer finished signing in could stop Windows from launching the other startup apps.
+
 ### Multi-monitor behavior
 
 - Hand off keyboard control from the custom Alt+Tab switcher before hiding it and check the foreground window before starting Genie.

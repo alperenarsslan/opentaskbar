@@ -277,12 +277,6 @@ fn responds(taskbar: native_tray::TaskbarLease) -> bool {
     probe != 0
 }
 
-/// True when Explorer's real taskbar exists and answers the same probe that
-/// gates every AppBar message, i.e. an AppBar takeover can be attempted now.
-pub fn is_explorer_taskbar_ready() -> bool {
-    native_tray::try_acquire().is_some_and(responds)
-}
-
 /// Sends an AppBar message with a hung-Explorer probe, bounded telemetry and
 /// reentrancy suppression. Returns 0 when no real Explorer taskbar exists or
 /// when it failed to answer the 250 ms probe.

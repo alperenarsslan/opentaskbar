@@ -378,25 +378,6 @@ fn apply_startup_context(settings: &opentaskbar_core::settings::DockSettings) {
     crate::design::theme::sync_from_settings(settings);
 }
 
-#[cfg(windows)]
-#[derive(Debug, PartialEq, Eq)]
-enum StartupAcquireError {
-    LogonReadinessUnavailable,
-    AlreadyRunning,
-}
-
-#[cfg(windows)]
-fn acquire_after_logon_readiness<T>(
-    is_logon_launch: bool,
-    ensure_ready: impl FnOnce() -> bool,
-    acquire: impl FnOnce() -> Option<T>,
-) -> Result<T, StartupAcquireError> {
-    if is_logon_launch && !ensure_ready() {
-        return Err(StartupAcquireError::LogonReadinessUnavailable);
-    }
-    acquire().ok_or(StartupAcquireError::AlreadyRunning)
-}
-
 /// Runs the elevated network monitor helper or its setup when `args` ask for
 /// either; returns the process exit code, or `None` for every other mode.
 #[cfg(windows)]
@@ -591,22 +572,19 @@ pub fn run() {
 
     #[cfg(windows)]
     {
-        // A logon-task launch can precede Explorer's taskbar. Wait before taking
-        // the process mutex so a user-started instance is not silently rejected
-        // while this background launch waits for Explorer.
-        let is_logon_launch = args.iter().any(|a| a == platform::logon_task::LOGON_ARG)
-            || args.as_slice() == [platform::startup_registration::PROMPT_ARG];
-        let _lock = match acquire_after_logon_readiness(
-            is_logon_launch,
-            platform::logon_task::should_continue_logon_launch,
-            || platform::startup_registration::acquire_dock(is_logon_launch, &args),
-        ) {
-            Ok(lock) => lock,
-            Err(StartupAcquireError::LogonReadinessUnavailable) => return,
-            Err(StartupAcquireError::AlreadyRunning) => {
-                opentaskbar_core::log::info("Another OpenTaskBar instance is already running.");
-                return;
-            }
+        // A leftover logon task from an older version would start the dock
+        // before Explorer finishes starting the user's startup apps.
+        if args.iter().any(|a| a == platform::logon_task::LOGON_ARG) {
+            opentaskbar_core::log::info(
+                "Logon task launch: removing the task; the Run key starts the dock.",
+            );
+            platform::logon_task::delete();
+            return;
+        }
+        let is_startup = args.as_slice() == [platform::startup_registration::PROMPT_ARG];
+        let Some(_lock) = platform::startup_registration::acquire_dock(is_startup, &args) else {
+            opentaskbar_core::log::info("Another OpenTaskBar instance is already running.");
+            return;
         };
 
         let recovery_pending = opentaskbar_shell::journal::has_pending();
@@ -758,75 +736,5 @@ mod native_flyout_default_tests {
             settings.extra.insert(key.to_owned(), false.into());
             assert!(!native_flyout_reposition_enabled_for(&settings, false));
         }
-    }
-}
-
-#[cfg(all(test, windows))]
-mod startup_order_tests {
-    use super::{StartupAcquireError, acquire_after_logon_readiness};
-
-    #[test]
-    fn logon_readiness_runs_before_single_instance_acquisition() {
-        let calls = std::cell::RefCell::new(Vec::new());
-
-        let acquired = acquire_after_logon_readiness(
-            true,
-            || {
-                calls.borrow_mut().push("readiness");
-                true
-            },
-            || {
-                calls.borrow_mut().push("mutex");
-                Some(())
-            },
-        );
-
-        assert!(acquired.is_ok());
-        assert_eq!(*calls.borrow(), ["readiness", "mutex"]);
-    }
-
-    #[test]
-    fn manual_launch_skips_logon_readiness_and_can_acquire_mutex() {
-        let mut mutex_attempted = false;
-
-        let acquired = acquire_after_logon_readiness(
-            false,
-            || panic!("manual launch must not wait for Explorer"),
-            || {
-                mutex_attempted = true;
-                Some(())
-            },
-        );
-
-        assert!(acquired.is_ok());
-        assert!(mutex_attempted);
-    }
-
-    #[test]
-    fn unavailable_explorer_stops_logon_before_mutex_acquisition() {
-        let mut mutex_attempted = false;
-
-        let acquired = acquire_after_logon_readiness(
-            true,
-            || false,
-            || {
-                mutex_attempted = true;
-                Some(())
-            },
-        );
-
-        assert_eq!(
-            acquired,
-            Err(StartupAcquireError::LogonReadinessUnavailable)
-        );
-        assert!(!mutex_attempted);
-    }
-
-    #[test]
-    fn mutex_contention_is_distinct_from_logon_readiness_failure() {
-        let result: Result<(), StartupAcquireError> =
-            acquire_after_logon_readiness(true, || true, || None);
-
-        assert_eq!(result, Err(StartupAcquireError::AlreadyRunning));
     }
 }

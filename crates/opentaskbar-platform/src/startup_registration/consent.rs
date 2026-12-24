@@ -81,12 +81,7 @@ pub fn set_elevated(enabled: bool) -> Option<&'static str> {
     let written = write_string(key, VALUE_NAME, &command);
     // SAFETY: the write has completed and we own the key.
     unsafe { RegCloseKey(key) };
-    if !written {
-        return Some("StartupWriteError");
-    }
-    // Settings can run independently of the dock, including after an update.
-    crate::logon_task::register(&path);
-    None
+    (!written).then_some("StartupWriteError")
 }
 
 /// Serialize the task and Explorer fallback while the consent dialog is up.

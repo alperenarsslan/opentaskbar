@@ -1,29 +1,22 @@
-//! Per-user Task Scheduler logon task for portable builds.
+//! Removal of the per-user logon task older versions registered, plus the
+//! Task Scheduler helpers the network monitor setup shares.
 //!
-//! Explorer starts `HKCU\...\Run` entries only after its own startup delay and
-//! then one at a time, so the dock can appear tens of seconds after sign-in.
-//! A logon-triggered task starts the process at sign-in instead. The Run key
-//! stays the authoritative, Task Manager-visible registration and the fallback:
-//! the task is created and removed with it, the task-launched process honours
-//! the Run key's enabled state, and whichever launch comes second exits through
-//! the single-instance mutex.
-
-use std::thread;
-use std::time::Duration;
+//! A logon-triggered launch started the dock before Explorer had finished its
+//! own startup. Taking over the taskbar at that point stopped Explorer from
+//! starting the user's `Run` and Startup folder apps, so the Run key is now the
+//! only startup registration and any leftover task is deleted.
 
 use opentaskbar_core::log;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::TaskScheduler::{
-    ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN,
-    TASK_RUNLEVEL_LUA, TaskScheduler,
+    ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TaskScheduler,
 };
 use windows::core::{BSTR, HRESULT, Interface};
 
 use super::com::ComApartment;
-use super::startup_registration;
 
-/// Command-line flag the logon task passes so the process knows it may be
-/// running before Explorer's taskbar exists.
+/// Command-line flag of the leftover logon task; such a launch only deletes
+/// the task and exits, because the Run key starts the dock.
 pub const LOGON_ARG: &str = "--logon";
 
 /// Stable task identifier in the Task Scheduler root folder (not display text).
@@ -58,11 +51,6 @@ pub(crate) fn user_task_name(base: &str) -> String {
 const ROOT_FOLDER: &str = "\\";
 const ERROR_FILE_NOT_FOUND: i32 = 0x8007_0002_u32 as i32;
 
-/// How often and how long a logon launch polls for Explorer's taskbar. If it
-/// never becomes ready the process exits and the Run key starts it later.
-const EXPLORER_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const EXPLORER_WAIT_ATTEMPTS: u32 = 1_200; // 120 s
-
 pub(crate) fn escape_xml(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -76,54 +64,6 @@ pub(crate) fn escape_xml(text: &str) -> String {
         }
     }
     out
-}
-
-/// Task definition: logon trigger for `user_id` only (no delay), the user's own
-/// non-elevated interactive token, no execution time limit, normal priority
-/// (the Task Scheduler default of 7 is below normal), and battery-independent.
-fn task_xml(executable: &str, working_directory: &str, user_id: &str) -> String {
-    let executable = escape_xml(executable);
-    let working_directory = escape_xml(working_directory);
-    let user_id = escape_xml(user_id);
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Triggers>
-    <LogonTrigger>
-      <Enabled>true</Enabled>
-      <UserId>{user_id}</UserId>
-    </LogonTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <UserId>{user_id}</UserId>
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <StartWhenAvailable>false</StartWhenAvailable>
-    <IdleSettings>
-      <StopOnIdleEnd>false</StopOnIdleEnd>
-      <RestartOnIdle>false</RestartOnIdle>
-    </IdleSettings>
-    <Enabled>true</Enabled>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>4</Priority>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>"{executable}"</Command>
-      <Arguments>{LOGON_ARG}</Arguments>
-      <WorkingDirectory>{working_directory}</WorkingDirectory>
-    </Exec>
-  </Actions>
-</Task>
-"#
-    )
 }
 
 pub(crate) fn current_user_id() -> Option<String> {
@@ -239,50 +179,6 @@ pub(crate) fn register_task_xml(
     }
 }
 
-/// Preserve a run level explicitly configured in Task Scheduler. In
-/// particular, never copy it onto a replacement executable from HKCU.
-fn can_refresh(folder: &ITaskFolder, name: &str) -> windows::core::Result<bool> {
-    // SAFETY: the calling thread holds a COM apartment. The returned
-    // interfaces own their references and the run level is a local out value.
-    unsafe {
-        let task = match folder.GetTask(&BSTR::from(name)) {
-            Err(error) if error.code().0 == ERROR_FILE_NOT_FOUND => return Ok(true),
-            result => result?,
-        };
-        let mut level = TASK_RUNLEVEL_LUA;
-        task.Definition()?.Principal()?.RunLevel(&raw mut level)?;
-        Ok(level == TASK_RUNLEVEL_LUA)
-    }
-}
-
-/// Creates or updates the logon task for `executable`. Failures are logged:
-/// the Run key remains a working (slower) startup path.
-pub fn register(executable: &str) {
-    let Some(user_id) = current_user_id() else {
-        log::warn("Logon task not registered: the current user name is unavailable.");
-        return;
-    };
-    let working_directory = std::path::Path::new(executable)
-        .parent()
-        .map(|dir| dir.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let xml = task_xml(executable, &working_directory, &user_id);
-    let Some(_com) = ComApartment::mta() else {
-        log::warn("Logon task not registered: COM initialization failed.");
-        return;
-    };
-    let name = task_name();
-    let result = root_folder().and_then(|folder| {
-        if can_refresh(&folder, &name)? {
-            register_task_xml(&folder, &name, &xml)?;
-        }
-        Ok(())
-    });
-    if let Err(error) = result {
-        log::warn(format!("Logon task registration failed: {error}"));
-    }
-}
-
 /// Removes the logon task; a task that does not exist is not an error.
 pub fn delete() {
     let Some(_com) = ComApartment::mta() else {
@@ -338,41 +234,3 @@ pub(crate) fn task_exists(name: &str) -> bool {
     // SAFETY: the folder is live; the returned task is released on drop.
     root_folder().is_ok_and(|folder| unsafe { folder.GetTask(&BSTR::from(name)).is_ok() })
 }
-
-/// Polls `is_ready` up to `attempts` times, calling `pause` between attempts.
-fn wait_until(mut is_ready: impl FnMut() -> bool, attempts: u32, mut pause: impl FnMut()) -> bool {
-    for attempt in 0..attempts {
-        if attempt > 0 {
-            pause();
-        }
-        if is_ready() {
-            return true;
-        }
-    }
-    false
-}
-
-/// Gate for a process started by the logon task. Returns false when it must
-/// exit: startup was disabled (Settings or Task Manager), or Explorer's
-/// taskbar never became ready, in which case the Run key launch takes over.
-/// AppBar takeover and taskbar hiding need a responsive Explorer taskbar, so a
-/// launch at sign-in waits for it before touching shell state.
-pub fn should_continue_logon_launch() -> bool {
-    if !startup_registration::read().0 {
-        log::info("Logon task launch skipped: startup is disabled.");
-        return false;
-    }
-    let ready = wait_until(
-        opentaskbar_shell::appbar::is_explorer_taskbar_ready,
-        EXPLORER_WAIT_ATTEMPTS,
-        || thread::sleep(EXPLORER_POLL_INTERVAL),
-    );
-    if !ready {
-        log::warn("Logon task launch skipped: Explorer's taskbar did not become ready.");
-    }
-    ready
-}
-
-#[cfg(test)]
-#[path = "../tests/unit/logon_task_tests.rs"]
-mod tests;

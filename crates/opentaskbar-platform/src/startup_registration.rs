@@ -596,11 +596,10 @@ pub fn set_enabled(enabled: bool) -> Option<&'static str> {
             }
             if enabled {
                 reenable_startup_approved_if_disabled();
-                logon_task::register(&normalized);
             } else {
                 delete_startup_approved_entry();
-                logon_task::delete();
             }
+            logon_task::delete();
             None
         }
     }
@@ -723,35 +722,9 @@ pub fn sync_all() -> Option<&'static str> {
             {
                 sync_startup_folder_shortcuts(&folder, &normalized);
             }
-            sync_logon_task();
+            logon_task::delete();
             result
         }
-    }
-}
-
-/// Mirrors the Run registration into the logon task: the task exists, pointing
-/// at the registered executable, exactly while the Run entry is active.
-fn sync_logon_task() {
-    let command = open_key(RUN_KEY, false).and_then(|key| {
-        let command = read_string(key, VALUE_NAME);
-        // SAFETY: key handle closed before returning.
-        unsafe { RegCloseKey(key) };
-        command
-    });
-    let approved = open_key(STARTUP_APPROVED_RUN_KEY, false).and_then(|key| {
-        let data = read_binary(key, VALUE_NAME);
-        // SAFETY: key handle closed before returning.
-        unsafe { RegCloseKey(key) };
-        data
-    });
-    let registered = is_registered_and_active(command.as_deref(), approved.as_deref())
-        .then(|| command.as_deref().map(parse_run_command))
-        .flatten()
-        .and_then(|(exe, _)| exe)
-        .and_then(|exe| try_normalize_path(&expand_environment_variables(&exe)));
-    match registered {
-        Some(executable) => logon_task::register(&executable),
-        None => logon_task::delete(),
     }
 }
 
