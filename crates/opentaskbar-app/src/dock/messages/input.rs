@@ -2428,6 +2428,7 @@ impl DockState {
                         .find(|rw| rw.hwnd == w.hwnd)
                         .is_some_and(|rw| {
                             !is_frame_host_exe(&rw.exe_path)
+                                && !is_explorer_hosted_app(rw)
                                 && rw.exe_path.eq_ignore_ascii_case(target)
                         })
                 })

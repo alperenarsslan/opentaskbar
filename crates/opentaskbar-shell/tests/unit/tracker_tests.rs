@@ -678,6 +678,12 @@ fn aumid_memo_survives_a_transient_property_store_failure() {
     };
     assert_eq!(pass(&mut cache, 7, Some("App.Id")), "App.Id");
     assert_eq!(pass(&mut cache, 7, None), "App.Id");
+    assert_eq!(
+        pass(&mut cache, 7, Some("")),
+        "process",
+        "a window that dropped its own AUMID"
+    );
+    assert_eq!(pass(&mut cache, 7, Some("App.Id")), "App.Id");
     assert_eq!(pass(&mut cache, 8, None), "process", "a recycled handle");
 
     // A pass that no longer sees the window forgets it.

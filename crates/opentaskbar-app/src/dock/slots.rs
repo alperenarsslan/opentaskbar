@@ -364,6 +364,41 @@ pub fn is_frame_host_exe(path: &str) -> bool {
     file.eq_ignore_ascii_case("ApplicationFrameHost.exe")
 }
 
+fn exe_name_is_any(path: &str, names: &[&str]) -> bool {
+    path.trim()
+        .rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|file| names.iter().any(|name| file.eq_ignore_ascii_case(name)))
+}
+
+/// Whether `win` is a shell app of its own that only runs inside `explorer.exe`,
+/// such as Control Panel. Windows gives those windows their own AUMID; folder
+/// windows carry File Explorer's or none.
+pub(crate) fn is_explorer_hosted_app(win: &RunningWindow) -> bool {
+    let aumid = win.aumid.trim();
+    !aumid.is_empty()
+        && !aumid.eq_ignore_ascii_case("Microsoft.Windows.Explorer")
+        && exe_name_is_any(&win.exe_path, &["explorer.exe"])
+}
+
+/// Whether `win` belongs to a system host that runs one unrelated tool per window
+/// (Device Manager and Services in `mmc.exe`, classic applets in `rundll32.exe`).
+fn is_tool_host_window(win: &RunningWindow) -> bool {
+    exe_name_is_any(&win.exe_path, &["mmc.exe", "rundll32.exe"])
+}
+
+/// Whether the executable of `win` only hosts the app, so its path says nothing
+/// about which app the window belongs to.
+fn is_shared_host_window(win: &RunningWindow) -> bool {
+    is_explorer_hosted_app(win)
+        || is_tool_host_window(win)
+        || (!win.aumid.trim().is_empty()
+            && exe_name_is_any(
+                &win.exe_path,
+                &["java.exe", "javaw.exe", "python.exe", "pythonw.exe"],
+            ))
+}
+
 pub fn normalized_exe_path(path: &str) -> Cow<'_, str> {
     let trimmed = path.trim();
     // Fast path: already lowercase, separator-normalized and unprefixed, so
@@ -592,7 +627,13 @@ pub fn running_slot_identity(
         .copied();
     let aumid = best_window_aumid(windows);
     let exe_for_icons = best_window_exe(windows).unwrap_or("");
-    let mut candidates = pins::icon_candidates_for_app(aumid.as_deref(), exe_for_icons, None);
+    let explorer_hosted = windows.iter().any(|w| is_explorer_hosted_app(w));
+    let mut candidates = if explorer_hosted {
+        // The executable's artwork is File Explorer's, never this app's.
+        Vec::new()
+    } else {
+        pins::icon_candidates_for_app(aumid.as_deref(), exe_for_icons, None)
+    };
     // A classic window with its own registered AUMID (e.g. an Edge `--app` window
     // tagged by its app) is shown as that app, not as its host executable.
     let registered = aumid
@@ -609,7 +650,9 @@ pub fn running_slot_identity(
         .or_else(|| {
             aumid
                 .as_deref()
-                .filter(|id| is_apps_folder_aumid(id) || is_frame_host_exe(exe_for_icons))
+                .filter(|id| {
+                    explorer_hosted || is_apps_folder_aumid(id) || is_frame_host_exe(exe_for_icons)
+                })
                 .map(|id| format!(r"shell:AppsFolder\{id}"))
         });
     let fallback_exe = rep.map_or("", |w| w.exe_path.as_ref());
@@ -640,6 +683,8 @@ pub fn running_slot_identity(
         }
     } else if let Some((_, name)) = registered {
         name
+    } else if !rep_title.is_empty() && windows.iter().any(|w| is_shared_host_window(w)) {
+        rep_title.to_owned()
     } else {
         exe_display_name(exe_for_icons, rep_title)
     };
@@ -723,7 +768,8 @@ fn browser_pin_matches_aumid(exe: &str, own_aumid: Option<&str>, group_aumid: &s
 /// `AggregateByExecutablePath` forces executable grouping for non-frame-host windows
 /// that have a known executable path, except Chromium browser profiles and web apps
 /// (Chrome, Vivaldi, Edge, Brave, Opera, etc.), which explicitly use different
-/// AUMIDs to represent distinct applications.
+/// AUMIDs to represent distinct applications, and shared hosts such as `explorer.exe`
+/// and `mmc.exe`, whose windows belong to unrelated apps.
 pub fn running_group_key(win: &RunningWindow, aggregate_by_exe: bool) -> String {
     let exe = normalized_exe_path(&win.exe_path);
     let frame_host = is_frame_host_exe(&win.exe_path);
@@ -733,17 +779,18 @@ pub fn running_group_key(win: &RunningWindow, aggregate_by_exe: bool) -> String 
             || frame_host
             || exe.is_empty()
             || is_chromium_browser_exe(&exe)
-            || is_chromium_pwa_aumid(aumid))
+            || is_chromium_pwa_aumid(aumid)
+            || is_shared_host_window(win))
     {
         // Build the key directly instead of lowercasing into a temporary.
         let mut key = String::with_capacity(6 + aumid.len());
         key.push_str("aumid:");
         key.extend(aumid.chars().map(|c| c.to_ascii_lowercase()));
         key
-    } else if frame_host || exe.is_empty() {
-        // Unattached ApplicationFrameHost window or elevated/restricted window
-        // without an AUMID or readable image path: isolate by HWND so distinct
-        // apps never merge into a bogus `exe:` bucket.
+    } else if frame_host || exe.is_empty() || is_tool_host_window(win) {
+        // Unattached ApplicationFrameHost window, system tool host or
+        // elevated/restricted window without an AUMID or readable image path:
+        // isolate by HWND so distinct apps never merge into a bogus `exe:` bucket.
         format!("hwnd:{}", win.hwnd)
     } else {
         format!("exe:{exe}")
@@ -804,9 +851,17 @@ pub fn compute_slot_icon_key(slot: &DockSlot) -> Option<Cow<'_, str>> {
     let source = slot.icon_source.trim();
     // Ordinary running Win32 windows can supply artwork that differs from
     // their executable (for example an Electron window's class HICON).
+    // An app known only through AppsFolder (Control Panel) keeps its registered
+    // artwork: its window icon follows the page being shown.
+    let apps_folder_only = !slot.icon_candidates.is_empty()
+        && slot
+            .icon_candidates
+            .iter()
+            .all(|spec| apps_folder_aumid_from_spec(spec).is_some());
     if !slot.pinned
         && slot.group_index.is_none()
         && !source.is_empty()
+        && !apps_folder_only
         && slot
             .aumid
             .as_deref()
@@ -1019,6 +1074,7 @@ pub fn slot_real_exe_path<'a>(
             .iter()
             .find(|w| w.hwnd == item.hwnd && w.pid == item.pid)
             .or_else(|| running_windows.iter().find(|w| w.hwnd == item.hwnd))
+            .filter(|w| !is_explorer_hosted_app(w))
             .map(|w| w.exe_path.trim())
             .filter(|exe| !exe.is_empty() && !is_frame_host_exe(exe))
         {
@@ -1079,6 +1135,11 @@ pub fn group_member_matches_window(member_path: &str, window: &RunningWindow) ->
     let member = member_path.trim();
     if member.is_empty() {
         return false;
+    }
+    if is_explorer_hosted_app(window) {
+        // The executable would match every File Explorer member.
+        let own_spec = format!(r"shell:AppsFolder\{}", window.aumid.trim());
+        return pin_specs_match(member, &own_spec);
     }
     let w_exe = window.exe_path.trim();
     if !w_exe.is_empty() && !is_frame_host_exe(w_exe) && w_exe.eq_ignore_ascii_case(member) {
@@ -1499,7 +1560,10 @@ pub(super) fn build_slot_list(
         };
         let own_aumid = pin_aumids[pin_idx].as_deref();
         for (idx, (_, list)) in groups.iter().enumerate() {
-            if claimed_group[idx] || !group_matches_real_exe(list, exe) {
+            if claimed_group[idx]
+                || !group_matches_real_exe(list, exe)
+                || list.iter().any(|w| is_explorer_hosted_app(w))
+            {
                 continue;
             }
             let aumid_claimed_elsewhere = group_aumids[idx]
@@ -1768,7 +1832,10 @@ pub(super) fn build_slot_list(
                     pinned: false,
                     label,
                     launch_path,
-                    aumid: new_aumid.or_else(|| old.aumid.clone()),
+                    // A window that became another app (Control Panel navigated to
+                    // a folder) must not keep the identity it left behind.
+                    aumid: new_aumid
+                        .or_else(|| old.aumid.clone().filter(|_| group_key == &old.key)),
                     icon_source,
                     icon_candidates,
                     rep_hwnd,

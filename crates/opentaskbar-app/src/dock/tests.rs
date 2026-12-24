@@ -1192,6 +1192,147 @@ fn explorer_windows_join_the_aumid_only_file_explorer_pin() {
 }
 
 #[test]
+fn control_panel_stays_apart_from_the_file_explorer_pin_that_shares_its_process() {
+    const EXPLORER_SPEC: &str = r"shell:AppsFolder\Microsoft.Windows.Explorer";
+    const PANEL_AUMID: &str = "Microsoft.Windows.ControlPanel";
+    let panel_spec = format!(r"shell:AppsFolder\{PANEL_AUMID}");
+    let Some(explorer) = crate::platform::pins::explorer_launch_target(EXPLORER_SPEC) else {
+        panic!("Explorer AppsFolder spec must resolve to explorer.exe");
+    };
+    let window = |hwnd, title: &str, aumid: &str| RunningWindow {
+        hwnd,
+        pid: 10,
+        title: title.into(),
+        exe_path: explorer.as_str().into(),
+        aumid: aumid.into(),
+        is_foreground: false,
+    };
+    let pin = |name: &str, spec: &str, aumid: &str| PinnedApp {
+        name: name.into(),
+        launch_path: spec.into(),
+        target_exe: None,
+        aumid: Some(aumid.into()),
+        icon_source: spec.into(),
+    };
+    let explorer_pin = pin("File Explorer", EXPLORER_SPEC, "Microsoft.Windows.Explorer");
+    let settings = DockSettings::default();
+    let panel = window(1, "Programs and Features", PANEL_AUMID);
+    let folders = [
+        window(2, "Documents", ""),
+        window(3, "Downloads", "Microsoft.Windows.Explorer"),
+    ];
+
+    // Alone, and beside folder windows, it never lands on the File Explorer pin.
+    let alone = build_slots_for(
+        std::slice::from_ref(&explorer_pin),
+        std::slice::from_ref(&panel),
+        &[],
+        &settings,
+    );
+    assert_eq!(alone.len(), 2);
+    assert!(alone[0].windows.is_empty());
+    let running = [panel.clone(), folders[0].clone(), folders[1].clone()];
+    let slots = build_slots_for(
+        std::slice::from_ref(&explorer_pin),
+        &running,
+        &[],
+        &settings,
+    );
+    assert_eq!(slots.len(), 2);
+    assert_eq!(slots[0].hwnds(), vec![2, 3]);
+    let panel_slot = &slots[1];
+    assert_eq!(panel_slot.hwnds(), vec![1]);
+    assert_eq!(panel_slot.launch_path, panel_spec);
+    assert_ne!(panel_slot.label, "Explorer");
+    assert!(
+        !panel_slot
+            .icon_candidates
+            .iter()
+            .any(|spec| spec.eq_ignore_ascii_case(&explorer))
+    );
+
+    // App groups holding File Explorer do not swallow it either.
+    let pins = [explorer_pin.clone()];
+    for member in [EXPLORER_SPEC, explorer.as_str()] {
+        assert!(!group_member_matches_window(member, &panel), "{member}");
+        assert!(
+            !group_member_matches_slot(member, panel_slot, &pins, &running),
+            "{member}"
+        );
+    }
+    assert!(group_member_matches_window(&panel_spec, &panel));
+
+    // Its own pin takes the window.
+    let panel_pin = pin("Control Panel", &panel_spec, PANEL_AUMID);
+    let pinned = build_slots_for(&[explorer_pin, panel_pin], &running, &[], &settings);
+    assert_eq!(pinned.len(), 2);
+    assert_eq!(pinned[1].hwnds(), vec![1]);
+
+    // The same window navigated to a folder is File Explorer again.
+    let before = build_slots_for(&[], std::slice::from_ref(&panel), &[], &settings);
+    let after = build_slots_for(&[], &[window(1, "Documents", "")], &before, &settings);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].aumid, None);
+    assert!(after[0].launch_path.eq_ignore_ascii_case(&explorer));
+}
+
+#[test]
+fn registered_explorer_apps_draw_their_own_icon_not_the_current_page() {
+    let window = RunningWindow {
+        hwnd: 1,
+        pid: 10,
+        title: "Programs and Features".into(),
+        exe_path: r"C:\Windows\explorer.exe".into(),
+        aumid: "Microsoft.Windows.ControlPanel".into(),
+        is_foreground: false,
+    };
+    let mut slot = build_slots_for(&[], &[window], &[], &DockSettings::default()).remove(0);
+    let spec = r"shell:AppsFolder\Microsoft.Windows.ControlPanel";
+    slot.icon_source = spec.into();
+    slot.icon_candidates = vec![spec.into()];
+    assert_eq!(compute_slot_icon_key(&slot).as_deref(), Some(spec));
+    // Unregistered: only the window can supply the artwork.
+    slot.icon_candidates.clear();
+    assert!(compute_slot_icon_key(&slot).is_some_and(|key| key.starts_with("hwnd:1:")));
+}
+
+#[test]
+fn unrelated_apps_sharing_a_host_executable_get_their_own_slots() {
+    let window = |hwnd, title: &str, exe: &str, aumid: &str| RunningWindow {
+        hwnd,
+        pid: hwnd as u32,
+        title: title.into(),
+        exe_path: exe.into(),
+        aumid: aumid.into(),
+        is_foreground: false,
+    };
+    let mmc = r"C:\Windows\System32\mmc.exe";
+    let javaw = r"C:\Java\bin\javaw.exe";
+    let running = [
+        window(1, "Device Manager", mmc, ""),
+        window(2, "Services", mmc, ""),
+        window(3, "First tool", javaw, "Contoso.First"),
+        window(4, "Second tool", javaw, "Contoso.Second"),
+        // Without an identity of their own, Java windows still share one icon.
+        window(5, "Plain A", javaw, ""),
+        window(6, "Plain B", javaw, ""),
+    ];
+    let slots = build_slots_for(&[], &running, &[], &DockSettings::default());
+    let labels: Vec<_> = slots.iter().map(|slot| slot.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Device Manager",
+            "Services",
+            "First tool",
+            "Second tool",
+            "Javaw"
+        ]
+    );
+    assert_eq!(slots[4].hwnds(), vec![5, 6]);
+}
+
+#[test]
 fn wm_close_path_restores_taskbar_and_quits() {
     // Source-level contract: the dock WM_CLOSE handler must restore Explorer's
     // taskbar and end the message loop, and the Exit menu must do the same.

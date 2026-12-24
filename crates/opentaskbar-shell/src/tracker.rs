@@ -445,7 +445,9 @@ impl SnapshotCache {
     }
 
     /// The AUMID of a window in this pass: its property store, else what an
-    /// earlier pass resolved, else the hosting process's AUMID.
+    /// earlier pass resolved, else the hosting process's AUMID. An empty
+    /// `property` means the window no longer sets one, so the memo is stale: a
+    /// Control Panel window that navigated to a folder is File Explorer again.
     ///
     /// `title_hash` and `property_resolved` (the property store actually
     /// answered) keep the memo's freshness record current.
@@ -465,7 +467,8 @@ impl SnapshotCache {
         } else {
             previous.map_or(0, |entry| entry.property_read)
         };
-        let aumid = merge_aumid(property, memo, pid).unwrap_or(process);
+        let memo = memo.filter(|_| property.is_none());
+        let aumid = merge_aumid(property.filter(|id| !id.is_empty()), memo, pid).unwrap_or(process);
         if !aumid.is_empty() {
             let (title_hash, read_pass) = match self.window_ids.get(&hwnd) {
                 Some(entry) if entry.pid == pid => (
@@ -668,6 +671,12 @@ impl Drop for EnumerationApartment {
 }
 
 fn window_aumid(hwnd: HWND) -> Option<String> {
+    read_window_aumid(hwnd).filter(|id| !id.is_empty())
+}
+
+/// The window's own AUMID: empty when the window sets none, `None` when its
+/// property store could not be read.
+fn read_window_aumid(hwnd: HWND) -> Option<String> {
     const KEY: PROPERTYKEY = PROPERTYKEY {
         fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
         pid: 5,
@@ -677,6 +686,9 @@ fn window_aumid(hwnd: HWND) -> Option<String> {
     unsafe {
         let store: IPropertyStore = SHGetPropertyStoreForWindow(WinHwnd(hwnd)).ok()?;
         let mut value = store.GetValue(&KEY).ok()?;
+        if value.is_empty() {
+            return Some(String::new());
+        }
         let text = PropVariantToStringAlloc(&value).ok().and_then(|text| {
             let string = text.to_string().ok();
             CoTaskMemFree(Some(text.0.cast()));
@@ -684,7 +696,6 @@ fn window_aumid(hwnd: HWND) -> Option<String> {
         });
         let _ = PropVariantClear(&mut value);
         text.map(|id| id.trim().to_owned())
-            .filter(|id| !id.is_empty())
     }
 }
 
@@ -1007,11 +1018,15 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
                     .cache
                     .window_aumid_is_fresh(hwnd as usize, pid, title_hash))
         {
-            window_aumid(hwnd)
+            if is_frame {
+                window_aumid(hwnd)
+            } else {
+                read_window_aumid(hwnd)
+            }
         } else {
             None
         };
-        let property_resolved = property_id.is_some();
+        let property_resolved = property_id.as_ref().is_some_and(|id| !id.is_empty());
         let info = if is_frame {
             hosted_process_info(
                 hwnd,

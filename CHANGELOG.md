@@ -14,6 +14,11 @@ gated against it by `cargo xtask gate version`.
 
 - Keep the dock usable while an app it launched waits for administrator approval, open the waiting prompt with a click on its dock icon, and apply the auto-hide delay when the pointer only touched the reveal edge.
 
+### Apps that share a process
+
+- Show Control Panel and other apps that run inside `explorer.exe` with their own icon and name instead of under File Explorer, also when File Explorer is pinned or in an app group.
+- Give each management console (Device Manager, Services), `rundll32` applet, and Java or Python app with its own identity a separate dock icon instead of one icon for the shared host.
+
 ### Fullscreen apps
 
 - Show the dock over a fullscreen app again when the Windows key is pressed, and open the window switcher with `Win + Tab` even while the dock is still deciding what the Windows key press means.
