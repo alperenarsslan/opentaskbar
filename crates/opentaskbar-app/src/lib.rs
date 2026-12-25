@@ -882,6 +882,8 @@ pub fn run() {
             "ProcessStarted",
             &[("startup", is_startup.to_string())],
         );
+        // Before taking the instance lock, so a launch that does not wait can go first.
+        platform::startup_registration::wait_for_startup_apps();
         let Some(_lock) = platform::startup_registration::acquire_dock(is_startup, &args) else {
             if launch.safe_mode {
                 opentaskbar_core::log::warn(

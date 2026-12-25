@@ -9,6 +9,7 @@ gated against it by `cargo xtask gate version`.
 ### Startup
 
 - Start OpenTaskbar only from the Run key and remove the logon task. Starting before Explorer finished signing in could stop Windows from launching the other startup apps.
+- At sign-in, wait until Explorer has finished launching the other startup apps (10 seconds without a new one, 60 seconds at most) before replacing the taskbar. This applies to launches by Explorer in its first five minutes.
 
 ### Administrator prompts
 
