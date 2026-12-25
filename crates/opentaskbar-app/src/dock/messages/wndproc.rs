@@ -2666,8 +2666,10 @@ impl DockState {
                 if let Err(error) = std::thread::Builder::new()
                     .name("opentaskbar-suspend".to_owned())
                     .spawn(|| {
-                        if !opentaskbar_platform::privacy_dots::sleep_system() {
-                            opentaskbar_core::log::error("Could not suspend the system");
+                        if let Err(error) = opentaskbar_platform::privacy_dots::sleep_system() {
+                            opentaskbar_core::log::error(format!(
+                                "Could not suspend the system: {error}"
+                            ));
                         }
                     })
                 {

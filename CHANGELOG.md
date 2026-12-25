@@ -14,6 +14,10 @@ gated against it by `cargo xtask gate version`.
 
 - Keep the dock usable while an app it launched waits for administrator approval, open the waiting prompt with a click on its dock icon, and apply the auto-hide delay when the pointer only touched the reveal edge.
 
+### Sleep
+
+- Make **Sleep** work on PCs that only support Modern Standby (S0), where Windows rejects the classic suspend request, and log the Windows error when sleep fails.
+
 ### Apps that share a process
 
 - Show Control Panel and other apps that run inside `explorer.exe` with their own icon and name instead of under File Explorer, also when File Explorer is pinned or in an app group.
