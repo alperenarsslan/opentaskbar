@@ -187,7 +187,7 @@ fn refresh_catalog(update: LiveUpdateHandle) {
 }
 
 fn load_apps(known: &[StartApp]) {
-    let mut apps: Vec<StartApp> = installed_apps::enumerate_installed_apps()
+    let mut apps: Vec<StartApp> = installed_apps::enumerate_searchable_apps()
         .into_iter()
         .map(|app| StartApp {
             icon: known

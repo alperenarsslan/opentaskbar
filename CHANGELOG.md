@@ -15,6 +15,10 @@ gated against it by `cargo xtask gate version`.
 
 - Keep the dock usable while an app it launched waits for administrator approval, open the waiting prompt with a click on its dock icon, and apply the auto-hide delay when the pointer only touched the reveal edge.
 
+### App search
+
+- Find installed Steam games, and games from other launchers that have a Start menu link, in the dock's Start menu search.
+
 ### Sleep
 
 - Make **Sleep** work on PCs that only support Modern Standby (S0), where Windows rejects the classic suspend request, and log the Windows error when sleep fails.
