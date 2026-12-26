@@ -189,7 +189,7 @@ pub use self::messages::*;
 pub use self::metrics::*;
 pub use self::monitors::*;
 use self::reflow::{
-    IndicatorSlide, PillReflow, ReflowSnapshot, axis_scale, close_reflow_progress,
+    IndicatorSlide, PillReflow, REFLOW_MIN_DIPS, ReflowSnapshot, axis_scale, close_reflow_progress,
     close_shrink_progress, press_squish,
 };
 pub use self::run::*;

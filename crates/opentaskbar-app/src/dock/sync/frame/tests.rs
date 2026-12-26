@@ -2,6 +2,7 @@
 //! DComp writes, icon I/O or telemetry. Keep the old call pattern here so a
 //! timing run compares the same settings, cells and machine in one process.
 use super::*;
+use crate::dock::reflow::reflowed_pill;
 use layout::{ContentItem, DockAxis, PlacedCell};
 use std::hint::black_box;
 
@@ -425,4 +426,37 @@ fn bench_widget_reflow_frame() {
             }
         }
     }
+}
+
+#[test]
+fn a_growing_pill_moves_its_content_without_a_false_overflow() {
+    let case = Case::new(4, false, 1.0);
+    let layout = case.layout(case.old_window());
+    let apps_w = 500.0;
+    let natural = layout.pill(layout.content(apps_w));
+    let rect = |(x, y, w, h): (f32, f32, f32, f32)| (x, y, x + w, y + h);
+    let full = layout.scroll(rect(natural), apps_w);
+    let growing = reflowed_pill(natural, natural.2 - 200.0, false);
+    let part = layout.scroll(rect(growing), apps_w);
+
+    assert!(!part.can_scroll_left && !part.can_scroll_right);
+    assert_eq!(part.max_scroll, full.max_scroll);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    // Everything keeps its distance to the visible leading edge.
+    assert!(near(
+        part.shell_start_x - growing.0,
+        full.shell_start_x - natural.0
+    ));
+    assert!(near(
+        part.apps_start_x - growing.0,
+        full.apps_start_x - natural.0
+    ));
+    assert!(near(
+        part.right_anchor_x - growing.0,
+        full.right_anchor_x - natural.0
+    ));
+    assert!(near(
+        part.vp_right - part.vp_left,
+        full.vp_right - full.vp_left - 200.0
+    ));
 }

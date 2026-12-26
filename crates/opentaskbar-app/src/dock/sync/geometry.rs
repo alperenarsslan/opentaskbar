@@ -743,7 +743,9 @@ impl DockState {
         // plus any growing widget width transition reserve) into the window
         // sizing so the HWND always holds the whole resting strip without
         // per-frame SetWindowPos churn mid-animation.
-        let live = self.rest_content_width_at(Instant::now()) + self.widget_width_anim_reserve();
+        let content = self.rest_content_width_at(Instant::now()) + self.widget_width_anim_reserve();
+        // A pill that still closes down keeps its room until it settles.
+        let live = self.pill_reflow.extent(content).max(content);
         self.effective.live_rest_content_dips = Some(live);
         if self.edit.active() {
             self.choose_done_layout();
@@ -1011,7 +1013,7 @@ impl DockState {
             .chain(self.stack_visuals.iter().map(|stack| stack.scale))
     }
 
-    /// Live (or resting) pill geometry. While a shrink reflows, the live pill
+    /// Live (or resting) pill geometry. While a change reflows, the live pill
     /// keeps its displayed extent about the same center; cells, clips, glass
     /// and hit tests all read this one geometry, so they move together.
     pub(crate) fn pill_geometry_impl(&self, now: Instant, resting: bool) -> (f32, f32, f32, f32) {

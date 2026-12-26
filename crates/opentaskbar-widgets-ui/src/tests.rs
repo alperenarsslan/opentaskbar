@@ -5985,3 +5985,28 @@ fn ai_styles_wrap_the_original_spec_and_leave_defaults_untouched() {
         }
     }
 }
+
+/// A hidden dock ticks every 10 s, longer than the idle grace: a paused track must not
+/// drop the widget on the first refresh after the dock returns.
+#[test]
+fn a_loaded_track_stays_present_without_a_recent_tick() {
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime {
+        media_session: Arc::default(),
+        ..WidgetRuntime::default()
+    };
+    assert!(!runtime.media_recently_present());
+    let empty = runtime.widget_width_dips_with_settings("media", &settings);
+
+    runtime.media_session.lock().unwrap().title = "Sicko Mode".to_owned();
+    assert!(runtime.media_recently_present());
+    let loaded = runtime.widget_width_dips_with_settings("media", &settings);
+    assert!(loaded >= empty);
+
+    // Between two tracks the title is briefly empty: same widget, same width.
+    runtime.media_session.lock().unwrap().title.clear();
+    runtime.media_last_present = Some(Instant::now());
+    assert!(runtime.media_recently_present());
+    let gap = runtime.widget_width_dips_with_settings("media", &settings);
+    assert!((gap - loaded).abs() < f32::EPSILON);
+}

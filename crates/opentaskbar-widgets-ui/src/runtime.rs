@@ -504,12 +504,17 @@ impl WidgetRuntime {
         telemetry::schedule_fast_media_refresh(&self.media_session);
     }
 
-    /// Whether a playing or paused item was present within the grace period, so a track change
-    /// (briefly empty metadata) does not collapse and re-open the chip.
+    /// Whether a playing or paused item is present or was within the grace period, so a track
+    /// change (briefly empty metadata) does not collapse and re-open the chip. The session is
+    /// read directly: `media_last_present` goes stale while a hidden dock ticks rarely.
     pub fn media_recently_present(&self) -> bool {
         const MEDIA_IDLE_GRACE: Duration = Duration::from_secs(5);
-        self.media_last_present
-            .is_some_and(|seen| seen.elapsed() < MEDIA_IDLE_GRACE)
+        self.media_session
+            .lock()
+            .is_ok_and(|session| !session.title.is_empty())
+            || self
+                .media_last_present
+                .is_some_and(|seen| seen.elapsed() < MEDIA_IDLE_GRACE)
     }
 
     /// Marks a new pointer position for the active drag (no seek is sent; the UI owns it).
@@ -2456,7 +2461,7 @@ impl WidgetRuntime {
             "media" => opentaskbar_ui::media_style::media_chip_width_dips(
                 settings.media_chip_style(),
                 settings.media_title_width(),
-                !self.media_snapshot().title.is_empty(),
+                self.media_recently_present(),
             ),
             "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress" => {
                 period_progress_width_dips(settings.period_progress_chip_mode(canonical))

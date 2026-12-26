@@ -2638,7 +2638,7 @@ fn settings_reload_syncs_widget_and_stack_visuals_before_sizing() {
         &refresh_body[..refresh_body.find("\n    fn ").unwrap_or(refresh_body.len())];
     assert!(refresh_body.contains("let ordering = self.content_order_drag.is_some()"));
     let sync = refresh_body
-        .find("let structure_changed = !ordering && self.sync_widget_visuals()")
+        .find("!ordering && self.sync_widget_visuals_after(")
         .expect("widget structure is reconciled outside an active drag");
     let resize = refresh_body
         .find("if width_changed || structure_changed")

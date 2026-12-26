@@ -187,9 +187,31 @@ impl FrameLayout<'_> {
         layout::fisheye_growth_budget(true, true, max_extent, rest_content)
     }
 
+    /// Content layout inside `pill`. A pill that still grows shows less than its
+    /// content for a moment: the content is laid out for the natural pill, moves
+    /// with the visible leading edge and is clipped, but never scrolls.
     pub(super) fn scroll(&self, pill: DipRect, apps_w: f32) -> ScrollMetrics {
         let axis = layout::axis_for_edge(effective_edge(self.settings));
-        let (main_start, main_end) = axis.main_span(pill);
+        let shown = axis.main_span(pill);
+        let (x, y, w, h) = self.pill(self.content(apps_w));
+        let natural = axis.main_span((x, y, x + w, y + h));
+        if (natural.1 - natural.0) - (shown.1 - shown.0) <= REFLOW_MIN_DIPS {
+            return self.scroll_in(shown, apps_w);
+        }
+        let shift = shown.0 - natural.0;
+        let fit = self.scroll_in(natural, apps_w);
+        let visible = self.scroll_in(shown, apps_w);
+        ScrollMetrics {
+            vp_left: visible.vp_left,
+            vp_right: visible.vp_right,
+            shell_start_x: fit.shell_start_x + shift,
+            apps_start_x: fit.apps_start_x + shift,
+            right_anchor_x: fit.right_anchor_x + shift,
+            ..fit
+        }
+    }
+
+    fn scroll_in(&self, (main_start, main_end): (f32, f32), apps_w: f32) -> ScrollMetrics {
         // Flush with the outer rounded edges of the dock pill (matching `MainWindow.xaml`).
 
         compute_scroll_metrics_with_edge_pad(

@@ -15,6 +15,11 @@ gated against it by `cargo xtask gate version`.
 
 - Keep the dock usable while an app it launched waits for administrator approval, open the waiting prompt with a click on its dock icon, and apply the auto-hide delay when the pointer only touched the reveal edge.
 
+### Automatic dock width
+
+- Keep the media widget when the dock returns from auto-hide or a fullscreen app instead of removing and adding it again.
+- Glide to the new width when a widget appears, leaves or changes size, instead of jumping.
+
 ### App search
 
 - Find installed Steam games, and games from other launchers that have a Start menu link, in the dock's Start menu search.

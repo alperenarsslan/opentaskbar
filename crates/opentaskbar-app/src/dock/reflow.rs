@@ -3,8 +3,8 @@
 //! A layout change (an app opening or closing, a pin or unpin, a widget
 //! resizing) is computed once; the displayed geometry then follows it on
 //! springs. Each cell keeps its displayed place through its slide spring
-//! (FLIP), and a shrinking pill keeps its displayed extent through
-//! [`PillReflow`]. Both use the shared `Fluid` tuning with the same epsilons, so
+//! (FLIP), and a pill that shrinks, or that a widget resizes, keeps its
+//! displayed extent through [`PillReflow`]. Both use the shared `Fluid` tuning with the same epsilons, so
 //! the pill edges and the outer cells move in lock-step. Only scalars change
 //! per frame: no glass surface is re-rasterized and the tick allocates
 //! nothing. A settled channel reports inactive, which lets the frame producer
@@ -93,8 +93,8 @@ pub(crate) fn axis_scale((main, cross): (f32, f32), vertical: bool) -> (f32, f32
     }
 }
 
-/// The natural live pill `(left, top, width, height)` widened about its
-/// center to the displayed main-axis `extent`. Never narrower than natural.
+/// The natural live pill `(left, top, width, height)` resized about its
+/// center to the displayed main-axis `extent`.
 pub(crate) fn reflowed_pill(
     natural: (f32, f32, f32, f32),
     extent: f32,
@@ -105,10 +105,8 @@ pub(crate) fn reflowed_pill(
         return natural;
     }
     if vertical {
-        let extent = extent.max(height);
         (left, top + (height - extent) * 0.5, width, extent)
     } else {
-        let extent = extent.max(width);
         (left + (width - extent) * 0.5, top, extent, height)
     }
 }
@@ -135,10 +133,14 @@ pub(crate) fn indicator_siblings(
         || (!from_path.trim().is_empty() && from_path.eq_ignore_ascii_case(to_path))
 }
 
-/// Displayed main-axis extent of the pill while a shrink reflows.
+/// Displayed main-axis extent of the pill while it reflows.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PillReflow {
     channel: MotionChannel,
+    /// The extent is held for a widget change that has not been laid out yet.
+    held: bool,
+    /// The pill opens up to its natural extent instead of closing down to it.
+    growing: bool,
 }
 
 impl PillReflow {
@@ -146,34 +148,56 @@ impl PillReflow {
     pub(crate) fn resting() -> Self {
         Self {
             channel: MotionChannel::new(0.0, SPRING_REFLOW),
+            held: false,
+            growing: false,
         }
     }
 
     pub(crate) fn active(&self) -> bool {
-        self.channel.active
+        self.held || self.channel.active
     }
 
-    /// Displayed extent for the `natural` one. Never below the content, so a
-    /// reflow can never fake an overflow or scroll chevrons.
+    /// Displayed extent for the `natural` one. Only a held widget change shows
+    /// less than the content; [`FrameLayout::scroll`] keeps that from faking
+    /// an overflow or scroll chevrons.
     pub(crate) fn extent(&self, natural: f32) -> f32 {
-        if self.channel.active && natural.is_finite() {
-            self.channel.value.max(natural)
-        } else {
+        if !self.active() || !natural.is_finite() {
             natural
+        } else if self.growing {
+            self.channel.value.min(natural)
+        } else {
+            self.channel.value.max(natural)
+        }
+    }
+
+    /// Holds the displayed `shown` extent before a widget appears, leaves or
+    /// resizes, so the window stays wide enough and [`Self::begin`] animates
+    /// both directions.
+    pub(crate) fn hold(&mut self, shown: f32) {
+        if shown.is_finite() {
+            if !self.channel.active {
+                self.channel.jump(shown);
+            }
+            self.held = true;
+            self.growing = false;
         }
     }
 
     /// Starts or retargets a reflow from the displayed `shown` extent to
-    /// `natural`. Only a shrink animates: a growing pill takes its extent at
-    /// once so the content always fits. Motion off snaps.
+    /// `natural`. Without a [`Self::hold`] only a shrink animates: a growing
+    /// pill takes its extent at once. Motion off snaps.
     pub(crate) fn begin(&mut self, shown: f32, natural: f32, enabled: bool) {
         if !enabled || !shown.is_finite() || !natural.is_finite() {
             self.snap();
             return;
         }
-        if self.channel.active {
+        if std::mem::take(&mut self.held) {
+            self.growing = natural > self.channel.value;
+            self.channel.aim(natural, true);
+        } else if self.channel.active {
             self.channel.aim(natural, true);
         } else if shown - natural > REFLOW_MIN_DIPS {
+            self.growing = false;
             self.channel.jump(shown);
             self.channel.aim(natural, true);
         }
@@ -192,6 +216,7 @@ impl PillReflow {
 
     /// Ends the reflow at the natural extent.
     pub(crate) fn snap(&mut self) {
+        self.held = false;
         self.channel.snap();
     }
 }
@@ -346,6 +371,14 @@ impl DockState {
         })
     }
 
+    /// [`Self::reflow_snapshot`] for a widget that appears, leaves or resizes:
+    /// the pill also keeps its extent when it is about to grow.
+    pub(crate) fn hold_reflow(&mut self) -> Option<ReflowSnapshot> {
+        let snapshot = self.reflow_snapshot()?;
+        self.pill_reflow.hold(snapshot.extent);
+        Some(snapshot)
+    }
+
     /// Plays the change since `snapshot` as one reflow: a shrinking pill keeps
     /// its displayed extent, every cell keeps its displayed place, and the
     /// active indicator slides to a sibling slot. All of them settle on the
@@ -428,6 +461,10 @@ impl DockState {
         if self.pill_reflow.active() {
             let natural = self.pill_main_extent(self.natural_pill_geometry(now, false));
             moving |= self.pill_reflow.step(natural, dt);
+            if !self.pill_reflow.active() {
+                // The window kept the wider extent until now.
+                self.sync_window_bounds();
+            }
         }
         moving |= self.indicator_slide.step(dt);
         moving
@@ -440,8 +477,11 @@ impl DockState {
 
     /// Motion off: every reflow channel ends at its target.
     pub(crate) fn snap_reflow(&mut self) {
-        self.pill_reflow.snap();
         self.indicator_slide.snap();
+        if self.pill_reflow.active() {
+            self.pill_reflow.snap();
+            self.sync_window_bounds();
+        }
     }
 }
 
@@ -512,13 +552,59 @@ mod tests {
     }
 
     #[test]
-    fn reflowed_pill_widens_about_its_center_on_either_axis() {
+    fn a_held_widget_change_glides_in_both_directions() {
+        for (shown, natural) in [(600.0, 852.0), (852.0, 600.0)] {
+            let mut pill = PillReflow::resting();
+            pill.hold(shown);
+            assert_eq!(
+                pill.extent(natural),
+                shown.max(natural),
+                "the window must hold the wider of both layouts"
+            );
+            pill.begin(shown, natural, true);
+            assert_eq!(
+                pill.extent(natural),
+                shown,
+                "the pill starts where it shows"
+            );
+            let mut previous = shown;
+            let mut frames = 0;
+            while pill.step(natural, DT) {
+                frames += 1;
+                assert!(frames < 90, "reflow never settled");
+                let now = pill.extent(natural);
+                assert!((now - natural).abs() <= (previous - natural).abs() + 1.0e-3);
+                assert!((now - previous).abs() < 120.0, "no jump in one frame");
+                previous = now;
+            }
+            assert!(frames > 5);
+            assert_eq!(pill.extent(natural), natural);
+        }
+    }
+
+    #[test]
+    fn a_hold_without_motion_or_change_ends_at_the_natural_extent() {
+        let mut pill = PillReflow::resting();
+        pill.hold(300.0);
+        pill.begin(300.0, 500.0, false);
+        assert!(!pill.active());
+        assert_eq!(pill.extent(500.0), 500.0);
+        pill.hold(300.0);
+        pill.begin(300.0, 300.0, true);
+        assert!(!pill.step(300.0, DT) && !pill.active());
+    }
+
+    #[test]
+    fn reflowed_pill_resizes_about_its_center_on_either_axis() {
         let natural = (100.0, 10.0, 200.0, 48.0);
         assert_eq!(
             reflowed_pill(natural, 256.0, false),
             (72.0, 10.0, 256.0, 48.0)
         );
-        assert_eq!(reflowed_pill(natural, 120.0, false), natural);
+        assert_eq!(
+            reflowed_pill(natural, 120.0, false),
+            (140.0, 10.0, 120.0, 48.0)
+        );
         let side = (4.0, 100.0, 56.0, 300.0);
         assert_eq!(reflowed_pill(side, 340.0, true), (4.0, 80.0, 56.0, 340.0));
         assert_eq!(reflowed_pill(side, f32::NAN, true), side);
