@@ -366,6 +366,32 @@ fn registration_version_is_preserved_on_modify_and_reset_on_add() {
 }
 
 #[test]
+fn a_repeated_add_lists_the_icon_and_keeps_its_protocol() {
+    let mut store = LiveTrayStore::default();
+    let mut send = |message, version| {
+        let event = parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            hwnd: 0x1000,
+            uid: 1,
+            flags: NIF_MESSAGE | NIF_TIP,
+            callback_message: 0x8001,
+            tooltip: Some("Running before the dock"),
+            version,
+            ..Default::default()
+        }))
+        .unwrap();
+        // What the observer makes of an add that Explorer refused.
+        store.apply(event, 1234, "example.exe".into());
+        store.visible_icons()[0].clone()
+    };
+    let icon = send(NIM_MODIFY, None);
+    assert_eq!(icon.tooltip, "Running before the dock");
+    assert_eq!((icon.callback_message, icon.version), (0x8001, None));
+    assert_eq!(send(NIM_SETVERSION, Some(4)).version, Some(4));
+    assert_eq!(send(NIM_MODIFY, None).version, Some(4));
+}
+
+#[test]
 fn an_icon_older_than_the_observer_reveals_its_protocol_in_an_update() {
     let first_update = |flags, version| {
         let mut store = LiveTrayStore::default();
@@ -478,6 +504,24 @@ fn context_menu_messages_follow_legacy_and_v4_protocols() {
             (expected_wp, pack_v4_lparam(WM_CONTEXTMENU, 42)),
         ]
     );
+}
+
+#[test]
+fn an_icon_with_an_unknown_protocol_gets_the_messages_of_both_kinds() {
+    let pt = POINT { x: -120, y: 840 };
+    let menu =
+        |version| messages_for_version(version, |version| context_menu_messages(42, version, pt));
+    assert_eq!(
+        menu(None),
+        vec![
+            (42, WM_RBUTTONDOWN as isize),
+            (42, WM_RBUTTONUP as isize),
+            (pack_point_wparam(pt), pack_v4_lparam(WM_CONTEXTMENU, 42)),
+        ]
+    );
+    for version in [0, NOTIFYICON_VERSION_3, NOTIFYICON_VERSION_4] {
+        assert_eq!(menu(Some(version)), context_menu_messages(42, version, pt));
+    }
 }
 
 #[cfg(not(feature = "store"))]

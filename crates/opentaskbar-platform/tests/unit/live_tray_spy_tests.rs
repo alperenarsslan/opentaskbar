@@ -1,9 +1,31 @@
 use std::os::windows::io::AsRawHandle;
 
 use super::{
-    LAST_PROCESS_IMAGE, SHELL_TRAY_MAX_BYTES, SHELL_TRAY_MIN_BYTES, process_image_path,
-    shell_tray_payload_size_supported, taskbar_was_replaced, tray_process_image_path,
+    LAST_PROCESS_IMAGE, NIM_ADD, NIM_DELETE, NIM_MODIFY, ParsedTrayEvent, SHELL_TRAY_MAX_BYTES,
+    SHELL_TRAY_MIN_BYTES, is_repeated_add, process_image_path, shell_tray_payload_size_supported,
+    taskbar_was_replaced, tray_process_image_path,
 };
+
+#[test]
+fn a_refused_add_of_an_icon_explorer_already_shows_is_kept() {
+    let event = |message, guid: Option<&str>| ParsedTrayEvent {
+        message,
+        guid: guid.map(str::to_owned),
+        ..Default::default()
+    };
+    let guid = Some("01234567-89ab-cdef-0123-456789abcdef");
+    // A window and icon ID are refused only as a duplicate.
+    assert!(is_repeated_add(&event(NIM_ADD, None), || panic!(
+        "nothing to ask Explorer"
+    )));
+    // A GUID may belong to another executable, so Explorer has the last word.
+    assert!(is_repeated_add(&event(NIM_ADD, guid), || true));
+    assert!(!is_repeated_add(&event(NIM_ADD, guid), || false));
+    // Any other refused message concerns an icon Explorer does not know.
+    for message in [NIM_MODIFY, NIM_DELETE] {
+        assert!(!is_repeated_add(&event(message, None), || true));
+    }
+}
 
 #[test]
 fn a_dpi_change_of_the_same_taskbar_keeps_the_known_tray_icons() {

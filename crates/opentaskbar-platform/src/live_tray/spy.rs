@@ -46,9 +46,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    LiveTrayIcon, LiveTrayStore, NIM_DELETE, SHELL_TRAY_MIN_BYTES, TrayValidationCandidate,
-    parse_shell_tray_data, process_image_path, process_image_path_from_handle,
-    validated_visible_icons,
+    LiveTrayIcon, LiveTrayStore, NIM_ADD, NIM_DELETE, NIM_MODIFY, ParsedTrayEvent,
+    SHELL_TRAY_MIN_BYTES, TrayValidationCandidate, parse_shell_tray_data, process_image_path,
+    process_image_path_from_handle, validated_visible_icons,
 };
 use crate::win32_helpers::wide;
 
@@ -212,6 +212,14 @@ thread_local! {
     static REASSERT_BUDGET: RefCell<ReassertBudget> = RefCell::new(ReassertBudget::default());
     static STARTUP: Cell<Option<Instant>> = const { Cell::new(None) };
     static RETRY_PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether Explorer refused `event` because it already shows the icon. An app that was
+/// running before the observer answers `TaskbarCreated` this way, and nothing else may ever
+/// announce its icon. A GUID can also be refused for belonging to another executable.
+#[must_use]
+pub(super) fn is_repeated_add(event: &ParsedTrayEvent, registered: impl FnOnce() -> bool) -> bool {
+    event.message == NIM_ADD && (event.guid.is_none() || registered())
 }
 
 /// Whether `TaskbarCreated` announced another taskbar than the one observed so far.
@@ -711,12 +719,21 @@ unsafe extern "system" fn spy_wnd_proc(
                 )
             };
             if ok != 0 {
-                // A duplicate or otherwise rejected NIM_ADD must not reset
-                // the observed protocol for an existing Explorer registration.
                 if let Some((mut event, pid, exe_path)) = observed_event {
                     cache::observe(&event, pid, &exe_path, explorer.pid, result != 0);
                     if result == 0 {
-                        return 0;
+                        let registered = || {
+                            crate::tray_host::notification_icon_exists(
+                                event.hwnd,
+                                Some(event.uid),
+                                event.guid.as_deref(),
+                            )
+                        };
+                        if !is_repeated_add(&event, registered) {
+                            return 0;
+                        }
+                        // An update keeps the protocol observed for the registration.
+                        event.message = NIM_MODIFY;
                     }
                     // A declared protocol outranks the one this update suggests.
                     event.implied_version =

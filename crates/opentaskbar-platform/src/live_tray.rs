@@ -233,7 +233,7 @@ impl LiveTrayIcon {
 }
 
 /// Parsed `SHELLTRAYDATA` packet from `WM_COPYDATA`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedTrayEvent {
     pub message: u32,
     pub hwnd: usize,
@@ -863,13 +863,28 @@ pub(crate) fn validated_visible_icons(
     guard.visible_icons()
 }
 
+/// Messages for an icon whose protocol may be unknown. The legacy packets then come first,
+/// followed by the one version 4 apps act on. The two carry the icon ID in different places,
+/// so an app recognizes only the kind it registered for.
+pub(super) fn messages_for_version(
+    version: Option<u32>,
+    build: impl Fn(u32) -> Vec<(usize, isize)>,
+) -> Vec<(usize, isize)> {
+    let Some(version) = version else {
+        let mut messages = build(0);
+        messages.extend(build(NOTIFYICON_VERSION_4).pop());
+        return messages;
+    };
+    build(version)
+}
+
 /// Delivers a native Windows notification-icon right-click to `icon`'s owner
 /// `HWND` using its exact `uID`, `uCallbackMessage`, and protocol `version`.
 pub fn post_tray_context_menu(icon: &LiveTrayIcon, click_point: POINT) -> TrayContextMenuResult {
-    let Some(version) = icon.version else {
-        return TrayContextMenuResult::Unavailable;
-    };
-    post_tray_messages(icon, context_menu_messages(icon.uid, version, click_point))
+    let messages = messages_for_version(icon.version, |version| {
+        context_menu_messages(icon.uid, version, click_point)
+    });
+    post_tray_messages(icon, messages)
 }
 
 /// Delivers a primary activation to a verified notification icon owner.
@@ -878,48 +893,43 @@ pub fn post_tray_primary_activation(
     point: POINT,
     double_click: bool,
 ) -> TrayContextMenuResult {
-    let Some(version) = icon.version else {
-        return TrayContextMenuResult::Unavailable;
-    };
-    post_tray_messages(
-        icon,
-        primary_activation_messages(icon.uid, version, point, double_click),
-    )
+    let messages = messages_for_version(icon.version, |version| {
+        primary_activation_messages(icon.uid, version, point, double_click)
+    });
+    post_tray_messages(icon, messages)
 }
 
 /// Keyboard selection uses NIN_KEYSELECT with the registered protocol.
 pub fn post_tray_keyboard_activation(icon: &LiveTrayIcon, point: POINT) -> TrayContextMenuResult {
-    let Some(version) = icon.version else {
-        return TrayContextMenuResult::Unavailable;
-    };
-    let messages = if version >= NOTIFYICON_VERSION_4 {
-        vec![(
-            pack_point_wparam(point),
-            pack_v4_lparam(WM_USER + 1, icon.uid),
-        )]
-    } else if version >= NOTIFYICON_VERSION_3 {
-        vec![(icon.uid as usize, (WM_USER + 1) as isize)]
-    } else {
-        primary_activation_messages(icon.uid, version, point, false)
-    };
+    let messages = messages_for_version(icon.version, |version| {
+        if version >= NOTIFYICON_VERSION_4 {
+            vec![(
+                pack_point_wparam(point),
+                pack_v4_lparam(WM_USER + 1, icon.uid),
+            )]
+        } else if version >= NOTIFYICON_VERSION_3 {
+            vec![(icon.uid as usize, (WM_USER + 1) as isize)]
+        } else {
+            primary_activation_messages(icon.uid, version, point, false)
+        }
+    });
     post_tray_messages(icon, messages)
 }
 
 /// Deliver a middle-click without invoking any window-management action.
 pub fn post_tray_middle_click(icon: &LiveTrayIcon, point: POINT) -> TrayContextMenuResult {
-    let Some(version) = icon.version else {
-        return TrayContextMenuResult::Unavailable;
-    };
-    let messages = [WM_MBUTTONDOWN, WM_MBUTTONUP]
-        .into_iter()
-        .map(|event| {
-            if version >= NOTIFYICON_VERSION_4 {
-                (pack_point_wparam(point), pack_v4_lparam(event, icon.uid))
-            } else {
-                (icon.uid as usize, event as isize)
-            }
-        })
-        .collect();
+    let messages = messages_for_version(icon.version, |version| {
+        [WM_MBUTTONDOWN, WM_MBUTTONUP]
+            .into_iter()
+            .map(|event| {
+                if version >= NOTIFYICON_VERSION_4 {
+                    (pack_point_wparam(point), pack_v4_lparam(event, icon.uid))
+                } else {
+                    (icon.uid as usize, event as isize)
+                }
+            })
+            .collect()
+    });
     post_tray_messages(icon, messages)
 }
 
