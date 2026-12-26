@@ -12,13 +12,13 @@ fn tray_flyout_options_arm_external_native_menu_retention() {
 
 #[test]
 fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
-    let loading = build_tray_flyout_spec(None, &TrayDiscoveryState::Loading);
+    let loading = build_tray_flyout_spec(None, &TrayDiscoveryState::Loading, true);
     assert!(loading.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text) if text == loc::t(loc::Key::QuickLoading)
     )));
 
-    let unavailable = build_tray_flyout_spec(None, &TrayDiscoveryState::Failed);
+    let unavailable = build_tray_flyout_spec(None, &TrayDiscoveryState::Failed, true);
     assert!(unavailable.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text) if text == loc::t(loc::Key::SystemDataUnavailable)
@@ -29,7 +29,7 @@ fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
         rows: Vec::new(),
         icons: HashMap::new(),
     };
-    let ready = build_tray_flyout_spec(Some(&empty), &TrayDiscoveryState::Loading);
+    let ready = build_tray_flyout_spec(Some(&empty), &TrayDiscoveryState::Loading, true);
     assert!(ready.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text) if text == loc::t(loc::Key::TrayEmpty)
@@ -74,7 +74,7 @@ fn tray_double_click_survives_refresh_of_the_same_icon() {
             rows: build_tray_flyout_rows(apps, &[], false),
             icons: HashMap::new(),
         };
-        build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading)
+        build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading, true)
     };
     let initial = spec_for(&[first.clone(), second.clone()]);
     let refreshed = spec_for(&[second.clone(), first.clone()]);
@@ -988,7 +988,7 @@ fn the_flyout_is_one_icon_grid_without_heading_or_buttons() {
         named_app("Alpha", 1, None),
         named_app("Beta", 1, None),
     ]);
-    let spec = build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading);
+    let spec = build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading, true);
     assert_eq!(spec.title, "");
     assert_eq!(spec.subtitle, None);
     assert!(matches!(
@@ -1005,7 +1005,7 @@ fn a_single_note_stands_in_for_the_grid_while_there_is_nothing_to_show() {
         (None, TrayDiscoveryState::Failed, "SystemDataUnavailable"),
         (Some(&empty), TrayDiscoveryState::Loading, "TrayEmpty"),
     ] {
-        let spec = build_tray_flyout_spec(snapshot, &state);
+        let spec = build_tray_flyout_spec(snapshot, &state, true);
         assert_eq!(spec.blocks, [FlyoutBlock::Note(Cow::Borrowed(loc::t(key)))]);
     }
 }
@@ -1019,7 +1019,7 @@ fn stop_feedback_appears_below_the_grid() {
         running: None,
         last: Some(("Alpha".to_owned(), StopOutcome::Stopped)),
     });
-    let spec = build_live_tray_spec(&state, &status);
+    let spec = build_live_tray_spec(&state, &status, true);
     assert!(matches!(
         spec.blocks.as_slice(),
         [FlyoutBlock::TrayIconGrid(_), FlyoutBlock::Note(_)]
@@ -1039,7 +1039,7 @@ fn grid_icons_follow_the_row_order_with_pins_first() {
         apps,
         icons: HashMap::new(),
     };
-    let cells = tray_grid_cells(&snapshot, &[]);
+    let cells = tray_grid_cells(&snapshot, &[], true);
     let names: Vec<_> = cells.iter().map(|cell| cell.name.as_str()).collect();
     assert_eq!(names, ["Gamma", "Alpha", "Beta"]);
     for (index, (cell, row)) in cells.iter().zip(&snapshot.rows).enumerate() {
@@ -1055,11 +1055,43 @@ fn icons_sharing_an_app_name_are_named_by_their_own_tooltip() {
         named_app("Sync", 2, Some("Sync - personal")),
         named_app("Chat", 1, Some("Chat - 3 unread")),
     ]);
-    let names: Vec<_> = tray_grid_cells(&snapshot, &[])
+    let names: Vec<_> = tray_grid_cells(&snapshot, &[], true)
         .into_iter()
         .map(|cell| cell.name)
         .collect();
     assert_eq!(names, ["Sync - work", "Sync - personal", "Chat"]);
+}
+
+#[test]
+fn a_glyph_the_panel_would_swallow_takes_the_text_colour_and_keeps_its_shape() {
+    let icon = |visible: [u8; 4]| FlyoutIcon {
+        width: 2,
+        height: 2,
+        bgra: [
+            visible,
+            [0; 4],
+            [visible[0], visible[1], visible[2], 90],
+            [0; 4],
+        ]
+        .concat()
+        .into(),
+    };
+    let (black, white, red) = (
+        icon([0, 0, 0, 255]),
+        icon([255, 255, 255, 255]),
+        icon([40, 40, 230, 255]),
+    );
+    for (is_dark, hidden, visible) in [(true, &black, &white), (false, &white, &black)] {
+        let shown = readable_icon(hidden.clone(), is_dark);
+        let (r, g, b) = crate::design::active_palette(is_dark).text_primary;
+        assert_eq!(shown.bgra[..4], [b, g, r, 255]);
+        let alpha = |icon: &FlyoutIcon| icon.bgra.iter().skip(3).step_by(4).copied().collect();
+        let (before, after): (Vec<u8>, Vec<u8>) = (alpha(hidden), alpha(&shown));
+        assert_eq!(before, after);
+        // What already stands out, and artwork with a colour of its own, is left alone.
+        assert_eq!(&readable_icon(visible.clone(), is_dark), visible);
+        assert_eq!(readable_icon(red.clone(), is_dark), red);
+    }
 }
 
 #[test]
