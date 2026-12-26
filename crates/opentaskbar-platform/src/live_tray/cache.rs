@@ -166,6 +166,21 @@ impl Cache {
         (matches.next().is_none() && !first.hidden && first.usable()).then(|| first.clone())
     }
 
+    fn declared_version(&self, event: &ParsedTrayEvent, pid: u32, path: &str) -> Option<u32> {
+        self.entries
+            .iter()
+            .find(|r| {
+                r.matches(
+                    pid,
+                    path,
+                    event.hwnd,
+                    Some(event.uid),
+                    event.guid.as_deref(),
+                )
+            })?
+            .version
+    }
+
     fn changed(&self) {
         if let Some(tx) = &self.dirty {
             // One pending wakeup covers all changes until the writer snapshots.
@@ -288,6 +303,11 @@ pub(super) fn observe(
     let owner = instance(pid);
     let shell = instance(explorer);
     lock().update(event, path, owner, shell, accepted);
+}
+
+/// Protocol the app itself declared for this icon, now or before the Dock restarted.
+pub(super) fn declared_version(event: &ParsedTrayEvent, pid: u32, path: &str) -> Option<u32> {
+    lock().declared_version(event, pid, path)
 }
 
 pub(super) fn clear() {

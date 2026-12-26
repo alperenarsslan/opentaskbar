@@ -713,11 +713,14 @@ unsafe extern "system" fn spy_wnd_proc(
             if ok != 0 {
                 // A duplicate or otherwise rejected NIM_ADD must not reset
                 // the observed protocol for an existing Explorer registration.
-                if let Some((event, pid, exe_path)) = observed_event {
+                if let Some((mut event, pid, exe_path)) = observed_event {
                     cache::observe(&event, pid, &exe_path, explorer.pid, result != 0);
                     if result == 0 {
                         return 0;
                     }
+                    // A declared protocol outranks the one this update suggests.
+                    event.implied_version =
+                        cache::declared_version(&event, pid, &exe_path).or(event.implied_version);
                     let changed = store()
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)

@@ -102,11 +102,15 @@ pub const NIF_MESSAGE: u32 = 0x0000_0001;
 pub const NIF_ICON: u32 = 0x0000_0002;
 pub const NIF_TIP: u32 = 0x0000_0004;
 pub const NIF_STATE: u32 = 0x0000_0008;
+pub const NIF_INFO: u32 = 0x0000_0010;
 pub const NIF_GUID: u32 = 0x0000_0020;
+pub const NIF_SHOWTIP: u32 = 0x0000_0080;
 
 /// `NOTIFYICONDATA.dwState` bit indicating a hidden notification icon.
 pub const NIS_HIDDEN: u32 = 0x0000_0001;
 
+/// Windows 2000+ notification icon callback version (`NOTIFYICON_VERSION`).
+pub const NOTIFYICON_VERSION_3: u32 = 3;
 /// Vista+ notification icon callback version (`NOTIFYICON_VERSION_4`).
 pub const NOTIFYICON_VERSION_4: u32 = 4;
 
@@ -241,6 +245,8 @@ pub struct ParsedTrayEvent {
     pub tooltip: Option<String>,
     pub hidden: Option<bool>,
     pub version: Option<u32>,
+    /// Protocol the packet gives away without being a `NIM_SETVERSION`.
+    pub implied_version: Option<u32>,
     pub guid: Option<String>,
 }
 
@@ -312,6 +318,18 @@ fn read_utf16_z(bytes: &[u8], offset: usize, max_units: usize) -> Option<String>
     Some(String::from_utf16_lossy(&units))
 }
 
+/// Protocol version an update reveals. An app that chose its version before the observer
+/// started never sends `NIM_SETVERSION` again, but most reuse one structure whose version
+/// field is still filled in, and `NIF_SHOWTIP` only has a meaning in version 4.
+fn implied_version(flags: u32, version_field: Option<u32>) -> Option<u32> {
+    // The same field holds the balloon timeout while `NIF_INFO` is set.
+    version_field
+        .filter(|version| {
+            flags & NIF_INFO == 0 && matches!(*version, NOTIFYICON_VERSION_3 | NOTIFYICON_VERSION_4)
+        })
+        .or((flags & NIF_SHOWTIP != 0).then_some(NOTIFYICON_VERSION_4))
+}
+
 fn format_guid_bytes(bytes: &[u8]) -> Option<String> {
     if bytes.len() < 16 {
         return None;
@@ -372,11 +390,9 @@ pub fn parse_shell_tray_data(bytes: &[u8]) -> Option<ParsedTrayEvent> {
         None
     };
 
-    let version = if message == NIM_SETVERSION && bounded.len() >= layout.version + 4 {
-        read_u32_le(bounded, layout.version)
-    } else {
-        None
-    };
+    let version_field = read_u32_le(bounded, layout.version);
+    let version = version_field.filter(|_| message == NIM_SETVERSION);
+    let implied_version = implied_version(flags, version_field);
 
     let guid = if flags & NIF_GUID != 0 && bounded.len() >= layout.guid + 16 {
         format_guid_bytes(&bounded[layout.guid..layout.guid + 16])
@@ -401,6 +417,7 @@ pub fn parse_shell_tray_data(bytes: &[u8]) -> Option<ParsedTrayEvent> {
         tooltip,
         hidden,
         version,
+        implied_version,
         guid,
     })
 }
@@ -550,6 +567,9 @@ impl LiveTrayStore {
                     entry.image = None;
                     entry.tooltip.clear();
                     entry.hidden = false;
+                } else if entry.version.is_none() && event.implied_version.is_some() {
+                    changed = true;
+                    entry.version = event.implied_version;
                 }
 
                 if event.hwnd != 0 {
@@ -690,10 +710,14 @@ pub fn primary_activation_messages(
             (wp, pack_v4_lparam(WM_USER, uid)), // NIN_SELECT
         ]
     } else {
-        vec![
+        let mut messages = vec![
             (uid as usize, down as isize),
             (uid as usize, WM_LBUTTONUP as isize),
-        ]
+        ];
+        if version >= NOTIFYICON_VERSION_3 {
+            messages.push((uid as usize, WM_USER as isize)); // NIN_SELECT
+        }
+        messages
     }
 }
 
@@ -701,7 +725,7 @@ pub fn primary_activation_messages(
 /// right-click on a notification icon according to its protocol version.
 ///
 /// - Legacy (`version < 4`): `wParam = uID`, `lParam = WM_RBUTTONDOWN` then
-///   `WM_RBUTTONUP`.
+///   `WM_RBUTTONUP`, followed by `WM_CONTEXTMENU` in version 3.
 /// - Modern (`NOTIFYICON_VERSION_4`, `version >= 4`): `wParam = MAKEWPARAM(x, y)`,
 ///   `lParam = MAKELPARAM(event, uID)` for `WM_RBUTTONDOWN`, `WM_RBUTTONUP`,
 ///   and `WM_CONTEXTMENU`, in that order, the sequence Explorer delivers.
@@ -719,10 +743,14 @@ pub fn context_menu_messages(uid: u32, version: u32, click_point: POINT) -> Vec<
             (wp, pack_v4_lparam(WM_CONTEXTMENU, uid)),
         ]
     } else {
-        vec![
+        let mut messages = vec![
             (uid as usize, WM_RBUTTONDOWN as isize),
             (uid as usize, WM_RBUTTONUP as isize),
-        ]
+        ];
+        if version >= NOTIFYICON_VERSION_3 {
+            messages.push((uid as usize, WM_CONTEXTMENU as isize));
+        }
+        messages
     }
 }
 
@@ -869,7 +897,7 @@ pub fn post_tray_keyboard_activation(icon: &LiveTrayIcon, point: POINT) -> TrayC
             pack_point_wparam(point),
             pack_v4_lparam(WM_USER + 1, icon.uid),
         )]
-    } else if version >= 3 {
+    } else if version >= NOTIFYICON_VERSION_3 {
         vec![(icon.uid as usize, (WM_USER + 1) as isize)]
     } else {
         primary_activation_messages(icon.uid, version, point, false)

@@ -366,6 +366,53 @@ fn registration_version_is_preserved_on_modify_and_reset_on_add() {
 }
 
 #[test]
+fn an_icon_older_than_the_observer_reveals_its_protocol_in_an_update() {
+    let first_update = |flags, version| {
+        let mut store = LiveTrayStore::default();
+        let event = parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message: NIM_MODIFY,
+            hwnd: 0x1000,
+            uid: 1,
+            flags: NIF_MESSAGE | flags,
+            callback_message: 0x8001,
+            version,
+            ..Default::default()
+        }))
+        .unwrap();
+        store.apply(event, 1234, "example.exe".into());
+        store
+    };
+    let version = |flags, version| first_update(flags, version).visible_icons()[0].version;
+    assert_eq!(version(0, Some(4)), Some(4));
+    assert_eq!(version(0, Some(3)), Some(3));
+    assert_eq!(version(NIF_SHOWTIP, None), Some(4));
+    // Zero is what an app leaves behind that never fills the field in.
+    assert_eq!(version(0, Some(0)), None);
+    // With a balloon the field is its timeout.
+    assert_eq!(version(NIF_INFO, Some(4)), None);
+
+    // What the app declares itself wins over the hint.
+    let mut store = first_update(0, Some(4));
+    for (message, declared, expected) in [
+        (NIM_SETVERSION, Some(3), 3),
+        (NIM_MODIFY, Some(4), 3),
+        (NIM_ADD, Some(4), 0),
+        (NIM_MODIFY, Some(4), 0),
+    ] {
+        let event = parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            hwnd: 0x1000,
+            uid: 1,
+            version: declared,
+            ..Default::default()
+        }))
+        .unwrap();
+        store.apply(event, 1234, "example.exe".into());
+        assert_eq!(store.visible_icons()[0].version, Some(expected));
+    }
+}
+
+#[test]
 fn primary_activation_uses_registered_icon_id_and_protocol() {
     let point = POINT { x: -120, y: 840 };
     assert_eq!(
@@ -375,6 +422,14 @@ fn primary_activation_uses_registered_icon_id_and_protocol() {
     assert_eq!(
         primary_activation_messages(42, 0, point, true),
         vec![(42, WM_LBUTTONDBLCLK as isize), (42, WM_LBUTTONUP as isize)],
+    );
+    assert_eq!(
+        primary_activation_messages(42, NOTIFYICON_VERSION_3, point, false),
+        vec![
+            (42, WM_LBUTTONDOWN as isize),
+            (42, WM_LBUTTONUP as isize),
+            (42, WM_USER as isize),
+        ],
     );
     let packed = pack_point_wparam(point);
     assert_eq!(
@@ -403,6 +458,14 @@ fn context_menu_messages_follow_legacy_and_v4_protocols() {
     assert_eq!(
         legacy,
         vec![(42, WM_RBUTTONDOWN as isize), (42, WM_RBUTTONUP as isize),]
+    );
+    assert_eq!(
+        context_menu_messages(42, NOTIFYICON_VERSION_3, pt),
+        vec![
+            (42, WM_RBUTTONDOWN as isize),
+            (42, WM_RBUTTONUP as isize),
+            (42, WM_CONTEXTMENU as isize),
+        ]
     );
 
     let v4 = context_menu_messages(42, NOTIFYICON_VERSION_4, pt);
