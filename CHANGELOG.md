@@ -20,6 +20,11 @@ gated against it by `cargo xtask gate version`.
 - Keep the media widget when the dock returns from auto-hide or a fullscreen app instead of removing and adding it again.
 - Glide to the new width when a widget appears, leaves or changes size, instead of jumping.
 
+### Start menu
+
+- Add **Find files in the Start menu** (off by default): the dock's Start menu also finds files and folders on fixed drives by name. The index lives in memory only and is refreshed when the menu opens.
+- Make a click on the dock work while the Start menu or another dock popup is open, instead of only closing it, and let the Windows key close the open menu.
+
 ### App search
 
 - Find installed Steam games, and games from other launchers that have a Start menu link, in the dock's Start menu search.
@@ -36,6 +41,7 @@ gated against it by `cargo xtask gate version`.
 ### Fullscreen apps
 
 - Show the dock over a fullscreen app again when the Windows key is pressed, and open the window switcher with `Win + Tab` even while the dock is still deciding what the Windows key press means.
+- Close Task View when the Windows key is pressed in it, then show the dock and its Start menu. Windows draws Task View above every other window, so both used to open unseen behind it.
 
 ### Show Desktop
 

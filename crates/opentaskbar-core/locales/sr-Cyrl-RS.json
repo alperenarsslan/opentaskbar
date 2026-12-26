@@ -244,6 +244,7 @@
         "SettingDescPowerModeColorEmphasis": "Истакни активни режим напајања његовом бојом нивоа.",
         "SettingsWinTabSwitcher": "Отвори преклопник прозора помоћу Win+Tab",
         "SettingDescWinTabSwitcher": "Win+Tab приказује овај преклопник уместо приказа задатака, па док остаје видљив. Држите Win и притискајте Tab за кретање, пустите Win за пребацивање. Виртуелне радне површине остају доступне преко дугмета за приказ задатака.",
+        "SettingDescStartMenuSearchesFiles": "Мени OpenTaskbar проналази и датотеке и фасцикле по имену. Списак имена остаје у меморији и никада се не чува.",
         "SettingDescWindowsExtendUnderDock": "Задржи док испред без резервисања простора на екрану, тако да увећани прозори испуњавају цео екран иза њега.",
         "SettingDescAutoHideDelayMs": "Колико док чека након што га показивач напусти пре него што се сакрије."
     },
@@ -2409,6 +2410,8 @@
         "StartActionDock": "Мени OpenTaskbar",
         "StartActionSearch": "Windows претрага",
         "StartMenuPinned": "Закачено",
+        "StartMenuFiles": "Датотеке",
+        "StartMenuSearchesFiles": "Тражи датотеке у менију „Старт“",
         "StartMenuAllApps": "Све апликације",
         "StartMenuPower": "Напајање"
     },

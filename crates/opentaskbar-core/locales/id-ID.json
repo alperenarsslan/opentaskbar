@@ -244,6 +244,7 @@
         "SettingDescPowerModeColorEmphasis": "Sorot mode daya aktif dengan warna aksen tingkatannya.",
         "SettingsWinTabSwitcher": "Buka pengalih jendela dengan Win+Tab",
         "SettingDescWinTabSwitcher": "Win+Tab menampilkan pengalih ini, bukan Tampilan Tugas, sehingga dock tetap terlihat. Tahan Win dan tekan Tab untuk berpindah, lepaskan Win untuk beralih. Desktop virtual tetap tersedia dari tombol Tampilan Tugas.",
+        "SettingDescStartMenuSearchesFiles": "Menu OpenTaskbar juga menemukan file dan folder berdasarkan nama. Daftar nama tetap di memori dan tidak pernah disimpan.",
         "SettingDescWindowsExtendUnderDock": "Pertahankan dock di depan tanpa memesan ruang layar, sehingga jendela yang dimaksimalkan mengisi seluruh layar di belakangnya.",
         "SettingDescAutoHideDelayMs": "Berapa lama dock menunggu setelah penunjuk meninggalkannya sebelum disembunyikan."
     },
@@ -2409,6 +2410,8 @@
         "StartActionDock": "Menu OpenTaskbar",
         "StartActionSearch": "Pencarian Windows",
         "StartMenuPinned": "Disematkan",
+        "StartMenuFiles": "File",
+        "StartMenuSearchesFiles": "Cari file di menu Mulai",
         "StartMenuAllApps": "Semua aplikasi",
         "StartMenuPower": "Daya"
     },

@@ -36,6 +36,28 @@ unsafe fn display_power_change(event: u32, lparam: LPARAM) -> Option<bool> {
     Some(status == 0)
 }
 
+/// `lparam` of a `WM_APP_WINKEY_START_TOGGLE` repeated after Task View closed.
+const WINKEY_TASK_VIEW_CLOSED: LPARAM = 1;
+
+/// Windows draws Task View above every topmost window, so a dock or Start menu
+/// opened in it stays unseen. Closes it first and repeats the Win tap for this
+/// dock. `false` when Task View is not open or could not be asked to close.
+fn close_task_view_then_toggle(hwnd: usize, monitor: usize) -> bool {
+    use crate::platform::win32_ex::task_view_is_foreground;
+    task_view_is_foreground()
+        && opentaskbar_shell::taskbar::close_task_view(task_view_is_foreground, move || {
+            for (message, lparam) in [
+                (WM_APP_WINKEY_REVEAL, 0),
+                (WM_APP_WINKEY_START_TOGGLE, WINKEY_TASK_VIEW_CLOSED),
+            ] {
+                // SAFETY: posts a private message; a destroyed dock only fails the call.
+                unsafe {
+                    PostMessageW(hwnd as HWND, message, monitor, lparam);
+                }
+            }
+        })
+}
+
 /// Returns `true` when clicking the dock should activate it on `WM_MOUSEACTIVATE`
 /// so Windows natively light-dismisses an open Start/Search/Quick Settings shell
 /// flyout and grants foreground permission for switching to the clicked app.
@@ -451,6 +473,17 @@ unsafe extern "system" fn dock_wnd_proc(
         {
             wake_power_mode_flyout_reentrant();
             return if msg == WM_POWERBROADCAST { 1 } else { 0 };
+        }
+        if hold_click_for_flyout(hwnd as usize, msg, lparam) {
+            return 0;
+        }
+        if msg == WM_APP_WINKEY_START_TOGGLE {
+            // Closes an open Start menu, whose reopening is then suppressed, or
+            // replaces another popup with it.
+            crate::ui::flyout::dismiss_active_flyout();
+            crate::ui::menu::dismiss_active_menu();
+            defer_dock_message(hwnd as usize, msg, wparam);
+            return 0;
         }
         if msg == WM_APP_DISMISS_POPUPS {
             crate::ui::flyout::dismiss_active_flyout();
@@ -1132,7 +1165,10 @@ unsafe extern "system" fn dock_wnd_proc(
             } else {
                 foreground_monitor_or_cursor_fallback()
             };
-            if state.monitor.handle == target_monitor {
+            if state.monitor.handle == target_monitor
+                && (lparam == WINKEY_TASK_VIEW_CLOSED
+                    || !close_task_view_then_toggle(state.hwnd, target_monitor))
+            {
                 state.toggle_start_menu(true);
             }
             0

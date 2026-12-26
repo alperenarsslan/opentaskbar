@@ -31,6 +31,7 @@ pub mod cursor_auth;
 pub mod diagnostics;
 pub mod explorer_tray;
 pub mod file_dialog;
+pub mod file_index;
 pub mod google_auth;
 pub mod http;
 pub mod hud_monitor;

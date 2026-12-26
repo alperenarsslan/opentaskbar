@@ -244,6 +244,7 @@
         "SettingDescPowerModeColorEmphasis": "Markera det aktiva energiläget med dess nivåfärg.",
         "SettingsWinTabSwitcher": "Öppna fönsterväxlaren med Win+Tab",
         "SettingDescWinTabSwitcher": "Win+Tab visar den här växlaren i stället för Aktivitetsvyn, så att dockan förblir synlig. Håll ned Win och tryck på Tab för att flytta, släpp Win för att växla. Virtuella skrivbord är fortfarande tillgängliga via knappen Aktivitetsvy.",
+        "SettingDescStartMenuSearchesFiles": "OpenTaskbar-menyn hittar även filer och mappar efter namn. Listan med namn stannar i minnet och sparas aldrig.",
         "SettingDescWindowsExtendUnderDock": "Håll dockan framför utan att reservera skärmutrymme, så att maximerade fönster fyller hela skärmen bakom den.",
         "SettingDescAutoHideDelayMs": "Hur länge dockan väntar efter att pekaren lämnat den innan den döljs."
     },
@@ -2409,6 +2410,8 @@
         "StartActionDock": "OpenTaskbar-menyn",
         "StartActionSearch": "Windows Sök",
         "StartMenuPinned": "Fästa",
+        "StartMenuFiles": "Filer",
+        "StartMenuSearchesFiles": "Sök efter filer på Startmenyn",
         "StartMenuAllApps": "Alla appar",
         "StartMenuPower": "Ström"
     },

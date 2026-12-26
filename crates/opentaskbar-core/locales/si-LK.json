@@ -244,6 +244,7 @@
         "SettingDescPowerModeColorEmphasis": "සක්‍රීය බල ප්‍රකාරය එහි මට්ටමේ වර්ණයෙන් ඉස්මතු කරන්න.",
         "SettingsWinTabSwitcher": "Win+Tab මගින් කවුළු මාරුකරණය විවෘත කරන්න",
         "SettingDescWinTabSwitcher": "Win+Tab කාර්ය දසුන වෙනුවට මෙම මාරුකරණය පෙන්වයි, එබැවින් ඩොක් එක පෙනෙන ලෙස පවතී. ගමන් කිරීමට Win අල්ලාගෙන Tab ඔබන්න, මාරු වීමට Win මුදාහරින්න. අතථ්‍ය ඩෙස්ක්ටොප් කාර්ය දසුන බොත්තමෙන් තවමත් ලබා ගත හැක.",
+        "SettingDescStartMenuSearchesFiles": "OpenTaskbar මෙනුව ගොනු සහ ෆෝල්ඩරද නමින් සොයා ගනී. නම් ලැයිස්තුව මතකයේ පමණක් පවතින අතර කිසි විටෙකත් සුරැකෙන්නේ නැත.",
         "SettingDescWindowsExtendUnderDock": "තිර ඉඩ වෙන් නොකර ඩොක් එක ඉදිරියෙන් තබන්න, එවිට විශාල කළ කවුළු ඒ පිටුපස මුළු තිරයම පුරවයි.",
         "SettingDescAutoHideDelayMs": "දර්ශකය ඉවත් වූ පසු සැඟවීමට පෙර ඩොක් එක කොපමණ වේලාවක් රැඳී සිටින්නේද යන්න."
     },
@@ -2409,6 +2410,8 @@
         "StartActionDock": "OpenTaskbar මෙනුව",
         "StartActionSearch": "Windows සෙවුම",
         "StartMenuPinned": "අමුණා ඇති",
+        "StartMenuFiles": "ගොනු",
+        "StartMenuSearchesFiles": "ආරම්භක මෙනුවේ ගොනු සොයන්න",
         "StartMenuAllApps": "සියලු යෙදුම්",
         "StartMenuPower": "බලය"
     },

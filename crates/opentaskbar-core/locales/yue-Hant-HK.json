@@ -244,6 +244,7 @@
         "SettingDescPowerModeColorEmphasis": "以對應級別嘅強調色標示使用中電源模式。",
         "SettingsWinTabSwitcher": "用 Win+Tab 開啟視窗切換器",
         "SettingDescWinTabSwitcher": "Win+Tab 會顯示呢個切換器，而唔係工作檢視，所以 Dock 會一直保持可見。㩒住 Win 再㩒 Tab 移動，放開 Win 就會切換。虛擬桌面仍然可以喺工作檢視按鈕使用。",
+        "SettingDescStartMenuSearchesFiles": "OpenTaskbar 選單亦可以用名搵檔案同資料夾。名單只會留喺記憶體，永遠唔會儲存。",
         "SettingDescWindowsExtendUnderDock": "將 Dock 保持喺最前面而唔預留螢幕空間，咁最大化嘅視窗就會喺佢後面填滿成個螢幕。",
         "SettingDescAutoHideDelayMs": "指標離開 Dock 之後，Dock 等幾耐先至隱藏。"
     },
@@ -2409,6 +2410,8 @@
         "StartActionDock": "OpenTaskbar 選單",
         "StartActionSearch": "Windows 搜尋",
         "StartMenuPinned": "已釘選",
+        "StartMenuFiles": "檔案",
+        "StartMenuSearchesFiles": "喺開始選單搵檔案",
         "StartMenuAllApps": "所有應用程式",
         "StartMenuPower": "電源"
     },

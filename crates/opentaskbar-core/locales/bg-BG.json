@@ -244,6 +244,7 @@
         "SettingDescPowerModeColorEmphasis": "Откроява активния режим на захранване с акцентния му цвят.",
         "SettingsWinTabSwitcher": "Отваряне на превключвателя на прозорци с Win+Tab",
         "SettingDescWinTabSwitcher": "Win+Tab показва този превключвател вместо „Изглед на задачите“, така че докът остава видим. Задръжте Win и натискайте Tab за придвижване, пуснете Win за превключване. Виртуалните работни плотове остават достъпни от бутона „Изглед на задачите“.",
+        "SettingDescStartMenuSearchesFiles": "Менюто на OpenTaskbar намира и файлове и папки по име. Списъкът с имена остава в паметта и никога не се записва.",
         "SettingDescWindowsExtendUnderDock": "Докът остава отпред, без да запазва място на екрана, така че максимизираните прозорци запълват целия екран зад него.",
         "SettingDescAutoHideDelayMs": "Колко дълго докът изчаква, след като показалецът го напусне, преди да се скрие."
     },
@@ -2409,6 +2410,8 @@
         "StartActionDock": "Меню на OpenTaskbar",
         "StartActionSearch": "Търсене в Windows",
         "StartMenuPinned": "Закачени",
+        "StartMenuFiles": "Файлове",
+        "StartMenuSearchesFiles": "Търсене на файлове в менюто „Старт“",
         "StartMenuAllApps": "Всички приложения",
         "StartMenuPower": "Захранване"
     },

@@ -2,6 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 use crate::dock::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RBUTTON;
 
 // Never retain WM_DPICHANGED's borrowed RECT across a nested message loop.
 pub(crate) const WM_REFRESH_DISPLAY: u32 = WM_APP + 0x39;
@@ -17,6 +18,80 @@ pub(crate) fn defer_dock_message(hwnd: usize, message: u32, value: usize) {
             pending.push((hwnd, message, value));
         }
     });
+}
+
+/// A mouse press on a dock whose open flyout keeps `DockState` borrowed.
+#[derive(Clone, Copy)]
+struct HeldClick {
+    hwnd: usize,
+    down: u32,
+    up: u32,
+    pressed_at: LPARAM,
+    released_at: Option<LPARAM>,
+}
+
+thread_local! {
+    static HELD_CLICK: std::cell::Cell<Option<HeldClick>> = const { std::cell::Cell::new(None) };
+}
+
+/// Takes a click that hits the dock behind its open flyout: closes the flyout and replays the
+/// click once the dock can handle it. `false` for any other message.
+pub(crate) fn hold_click_for_flyout(hwnd: usize, msg: u32, point: LPARAM) -> bool {
+    let (down, up) = match msg {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => (WM_LBUTTONDOWN, WM_LBUTTONUP),
+        WM_RBUTTONDOWN => (WM_RBUTTONDOWN, WM_RBUTTONUP),
+        _ => {
+            let Some(mut held) = HELD_CLICK
+                .get()
+                .filter(|held| held.hwnd == hwnd && held.up == msg)
+            else {
+                return false;
+            };
+            held.released_at = Some(point);
+            HELD_CLICK.set(Some(held));
+            return true;
+        }
+    };
+    if !crate::ui::flyout::is_active_flyout_open() {
+        return false;
+    }
+    crate::ui::flyout::dismiss_active_flyout();
+    HELD_CLICK.set(Some(HeldClick {
+        hwnd,
+        down,
+        up,
+        pressed_at: point,
+        released_at: None,
+    }));
+    true
+}
+
+/// The messages that replay `held`. A press still held gets its release from Windows; one
+/// released somewhere else is no click on the dock.
+fn held_click_messages(held: HeldClick, button_down: bool) -> Vec<(u32, LPARAM)> {
+    let press = (held.down, held.pressed_at);
+    match held.released_at {
+        Some(point) => vec![press, (held.up, point)],
+        None if button_down => vec![press],
+        None => Vec::new(),
+    }
+}
+
+fn replay_held_click(hwnd: usize) {
+    let Some(held) = HELD_CLICK.get().filter(|held| held.hwnd == hwnd) else {
+        return;
+    };
+    HELD_CLICK.set(None);
+    let button_down = [VK_LBUTTON, VK_RBUTTON]
+        .into_iter()
+        // SAFETY: reads the state of a valid virtual key.
+        .any(|button| unsafe { GetAsyncKeyState(i32::from(button)) } < 0);
+    for (message, point) in held_click_messages(held, button_down) {
+        // SAFETY: a mouse message carries only scalar values.
+        if unsafe { PostMessageW(hwnd as HWND, message, 0, point) } == 0 {
+            opentaskbar_core::log::warn("Could not replay a click on the dock.");
+        }
+    }
 }
 
 pub struct DockWndProcGuard(usize);
@@ -56,6 +131,7 @@ impl Drop for DockWndProcGuard {
                 let _ = PostMessageW(hwnd as HWND, WM_APP_GENIE_WINDOW_ACTION, 0, 0);
             }
         }
+        replay_held_click(hwnd);
         DEFERRED_MESSAGES.with_borrow_mut(|pending| {
             pending.retain(|&(owner, message, value)| {
                 if owner != hwnd {
@@ -82,3 +158,48 @@ pub use self::hooks::*;
 pub use self::input::*;
 pub use self::session::*;
 pub use self::wndproc::*;
+
+#[cfg(test)]
+mod held_click_tests {
+    use super::*;
+
+    const PRESSED_AT: LPARAM = 11;
+    const RELEASED_AT: LPARAM = 12;
+
+    fn held(released_at: Option<LPARAM>) -> HeldClick {
+        HeldClick {
+            hwnd: 1,
+            down: WM_LBUTTONDOWN,
+            up: WM_LBUTTONUP,
+            pressed_at: PRESSED_AT,
+            released_at,
+        }
+    }
+
+    #[test]
+    fn a_click_behind_a_flyout_is_replayed_exactly_once() {
+        let press = (WM_LBUTTONDOWN, PRESSED_AT);
+        assert_eq!(
+            held_click_messages(held(Some(RELEASED_AT)), false),
+            [press, (WM_LBUTTONUP, RELEASED_AT)]
+        );
+        // Windows still delivers the release of a held button.
+        assert_eq!(held_click_messages(held(None), true), [press]);
+        // Released outside the dock.
+        assert_eq!(held_click_messages(held(None), false), []);
+    }
+
+    #[test]
+    fn only_a_press_with_an_open_flyout_is_held() {
+        assert!(!hold_click_for_flyout(1, WM_LBUTTONDOWN, PRESSED_AT));
+        assert!(!hold_click_for_flyout(1, WM_LBUTTONUP, RELEASED_AT));
+        HELD_CLICK.set(Some(held(None)));
+        assert!(!hold_click_for_flyout(2, WM_LBUTTONUP, RELEASED_AT));
+        assert!(!hold_click_for_flyout(1, WM_RBUTTONUP, RELEASED_AT));
+        assert!(hold_click_for_flyout(1, WM_LBUTTONUP, RELEASED_AT));
+        assert_eq!(
+            HELD_CLICK.take().and_then(|held| held.released_at),
+            Some(RELEASED_AT)
+        );
+    }
+}

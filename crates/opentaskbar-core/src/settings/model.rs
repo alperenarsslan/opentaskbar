@@ -2370,6 +2370,9 @@ pub struct DockSettings {
     /// `0` means indefinite; any other value must be one of [`AWAKE_DURATION_PRESETS`].
     pub awake_default_minutes: u32,
     pub start_action: StartButtonAction,
+    /// The dock's Start menu also finds files and folders by name. Keeps an index in memory.
+    #[serde(default)]
+    pub start_menu_searches_files: bool,
     pub start_placement: StartButtonPlacement,
     pub start_widget_index: i32,
     pub target_display: Option<String>,
@@ -2695,6 +2698,7 @@ impl Default for DockSettings {
             awake_keep_display: true,
             awake_default_minutes: AWAKE_DEFAULT_MINUTES,
             start_action: StartButtonAction::WindowsStart,
+            start_menu_searches_files: false,
             start_placement: StartButtonPlacement::Start,
             start_widget_index: 0,
             target_display: None,

@@ -244,6 +244,7 @@
         "SettingDescPowerModeColorEmphasis": "تمييز وضع الطاقة النشط بلون مستواه.",
         "SettingsWinTabSwitcher": "فتح مبدّل النوافذ باستخدام Win+Tab",
         "SettingDescWinTabSwitcher": "يعرض Win+Tab هذا المبدّل بدلاً من «عرض المهام»، فيبقى الشريط ظاهرًا. اضغط مع الاستمرار على Win واضغط Tab للتنقل، ثم حرّر Win للتبديل. تبقى أسطح المكتب الافتراضية متاحة من زر «عرض المهام».",
+        "SettingDescStartMenuSearchesFiles": "تعثر قائمة OpenTaskbar أيضًا على الملفات والمجلدات بالاسم. تبقى قائمة الأسماء في الذاكرة ولا تُحفظ أبدًا.",
         "SettingDescWindowsExtendUnderDock": "إبقاء الشريط في المقدمة دون حجز مساحة من الشاشة، لتملأ النوافذ المكبّرة الشاشة كلها خلفه.",
         "SettingDescAutoHideDelayMs": "المدة التي ينتظرها الشريط بعد مغادرة المؤشر قبل أن يختفي."
     },
@@ -2409,6 +2410,8 @@
         "StartActionDock": "قائمة OpenTaskbar",
         "StartActionSearch": "بحث Windows",
         "StartMenuPinned": "المثبّتة",
+        "StartMenuFiles": "الملفات",
+        "StartMenuSearchesFiles": "البحث عن الملفات في قائمة ابدأ",
         "StartMenuAllApps": "كل التطبيقات",
         "StartMenuPower": "الطاقة"
     },

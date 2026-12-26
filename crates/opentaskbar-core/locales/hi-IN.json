@@ -244,6 +244,7 @@
         "SettingDescPowerModeColorEmphasis": "सक्रिय पावर मोड को उसके स्तर के रंग से हाइलाइट करें।",
         "SettingsWinTabSwitcher": "Win+Tab से विंडो स्विचर खोलें",
         "SettingDescWinTabSwitcher": "Win+Tab टास्क व्यू के बजाय यह स्विचर दिखाता है, ताकि डॉक दिखाई देता रहे। आगे बढ़ने के लिए Win दबाए रखें और Tab दबाएँ, स्विच करने के लिए Win छोड़ें। वर्चुअल डेस्कटॉप टास्क व्यू बटन से उपलब्ध रहते हैं।",
+        "SettingDescStartMenuSearchesFiles": "OpenTaskbar मेनू फ़ाइलों और फ़ोल्डरों को भी नाम से खोजता है। नामों की सूची मेमोरी में रहती है और कभी सहेजी नहीं जाती।",
         "SettingDescWindowsExtendUnderDock": "स्क्रीन पर जगह आरक्षित किए बिना डॉक को आगे रखें, ताकि बड़ी की गई विंडो उसके पीछे पूरी स्क्रीन भरें।",
         "SettingDescAutoHideDelayMs": "पॉइंटर के डॉक से हटने के बाद छिपने से पहले डॉक कितनी देर प्रतीक्षा करता है।"
     },
@@ -2409,6 +2410,8 @@
         "StartActionDock": "OpenTaskbar मेनू",
         "StartActionSearch": "Windows खोज",
         "StartMenuPinned": "पिन किए गए",
+        "StartMenuFiles": "फ़ाइलें",
+        "StartMenuSearchesFiles": "स्टार्ट मेनू में फ़ाइलें खोजें",
         "StartMenuAllApps": "सभी ऐप्स",
         "StartMenuPower": "पावर"
     },
