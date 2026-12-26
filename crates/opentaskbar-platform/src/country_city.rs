@@ -1,10 +1,10 @@
 //! Country/city catalogue and weather helpers (`CountryCityService.cs`, `CountryFlag.cs`,
 //! `WeatherService.cs` parity).
 //!
-//! - `countries()` / `cities(country)` — full ISO 3166-1 offline catalogue (all countries) plus
+//! - `countries()` / `cities(country)`, full ISO 3166-1 offline catalogue (all countries) plus
 //!   the countriesnow.space API, cached on disk, and all 81 Turkish provinces.
-//! - `find_cached_country_for_city()` — reverse lookup over the offline catalogue.
-//! - `fetch_cities()` / `fetch_countries()` — live countriesnow.space queries with on-disk
+//! - `find_cached_country_for_city()`, reverse lookup over the offline catalogue.
+//! - `fetch_cities()` / `fetch_countries()`, live countriesnow.space queries with on-disk
 //!   caches under `%LOCALAPPDATA%\OpenTaskbar`. Flag images are bundled as embedded assets.
 //! - Weather helpers: language normalisation, `dayCount` clamping (reference keeps 1..7),
 //!   `describe()` icon keys for the forecast rows.

@@ -5,6 +5,7 @@
 // The widget makes zero network requests until it is enabled *and* the user has
 // configured at least one channel login; polling is a single-operation `users(logins:)`
 // query every three minutes with `Retry-After` aware backoff.
+use crate::telemetry::loc;
 use crate::telemetry::*;
 
 /// Public web GraphQL client id used by twitch.tv itself (no user token required).
@@ -222,15 +223,11 @@ pub fn parse_twitch_gql(body: &str, requested: &[String]) -> Vec<TwitchChannelSt
     out
 }
 
-/// Compact viewer / follower count (`12.4K`, `4.8M`, `987`).
+/// Compact viewer / follower count in the active locale (`12.4K`, `4.8M`, `987`).
+/// Delegates to the shared locale-aware formatter so Twitch no longer hardcodes
+/// the `.` separator while the other social chips localise it.
 pub fn format_twitch_count(count: u64) -> String {
-    if count >= 999_950 {
-        format!("{:.1}M", count as f64 / 1_000_000.0)
-    } else if count >= 1_000 {
-        format!("{:.1}K", count as f64 / 1_000.0)
-    } else {
-        count.to_string()
-    }
+    format_social_compact_count_for_locale(count, loc::language())
 }
 
 /// Compact viewer count (`12.4K`, `1.2M`, `987`).
@@ -780,7 +777,7 @@ mod tests {
     fn formats_viewer_and_follower_counts_compactly() {
         assert_eq!(format_twitch_viewers(987), "987");
         assert_eq!(format_twitch_viewers(12_400), "12.4K");
-        assert_eq!(format_twitch_viewers(999_999), "1.0M");
+        assert_eq!(format_twitch_viewers(999_999), "1M");
         assert_eq!(format_twitch_viewers(1_200_000), "1.2M");
         assert_eq!(format_twitch_count(4_800_000), "4.8M");
     }

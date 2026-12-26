@@ -473,7 +473,7 @@ fn bragi_query_slot_with_io(
     let confirmed_raw = confirmed_raw?;
     let level = bragi_level_percent(confirmed_raw)?;
 
-    // Wire addendum §3.4: Katar Pro Wireless (1B94) uses AA cells — never query 0x10.
+    // Wire addendum §3.4: Katar Pro Wireless (1B94) uses AA cells, never query 0x10.
     // Otherwise require 2 identical 0x10 reads and reject if equal to any seen raw 0x0F value.
     let raw_status: Option<u16> = if device.pid == CORSAIR_KATAR_PRO_RX_PID {
         None

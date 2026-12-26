@@ -66,11 +66,7 @@ pub fn run_app_group_editor(args: AppGroupEditorArgs, snapshot: DockSettings) {
         }
     };
     let palette = Palette::for_dark(is_dark);
-    let family = SharedString::from(if snapshot.ui_font_family.trim().is_empty() {
-        fonts::native_ui_face().to_owned()
-    } else {
-        snapshot.ui_font_family.clone()
-    });
+    let family = fonts::gpui_ui_family(&snapshot.ui_font_family);
     let work_area = args
         .monitor_work_area
         .or_else(win32::cursor_work_area)
@@ -90,6 +86,7 @@ pub fn run_app_group_editor(args: AppGroupEditorArgs, snapshot: DockSettings) {
         .with_assets(fonts::EmbeddedAssets)
         .run(move |cx: &mut App| {
             let _ = fonts::load_bundled_fonts(cx);
+            let _ = fonts::load_downloaded_font(cx);
             plainui::components::text_input::bind_keys(cx);
             cx.bind_keys([
                 KeyBinding::new("tab", FocusNextControl, None),

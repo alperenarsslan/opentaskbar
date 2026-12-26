@@ -62,7 +62,7 @@ pub fn default_audio_device_name(capture: bool) -> Option<String> {
 /// How long a cached render endpoint may be reused for *reads*. The 1 Hz
 /// poll previously paid enumerator + endpoint activation on every call;
 /// the endpoint object itself reports live volume/mute, so only a default
-/// device *switch* can go stale — bounded by this TTL, and every write
+/// device *switch* can go stale, bounded by this TTL, and every write
 /// path below invalidates immediately.
 const ENDPOINT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -103,7 +103,7 @@ pub fn get_audio_state() -> (u32, bool) {
     CACHED_AUDIO_STATE.with(|state| state.get_or_sample(read_audio_state))
 }
 
-fn read_audio_state() -> (u32, bool) {
+pub(crate) fn read_audio_state() -> (u32, bool) {
     let _com = AudioComGuard::new();
     let Some(ep) = cached_render_endpoint() else {
         return (0, false);
@@ -121,6 +121,10 @@ fn read_audio_state() -> (u32, bool) {
 }
 
 pub fn get_mic_state() -> Option<(u32, bool)> {
+    read_mic_state()
+}
+
+pub(crate) fn read_mic_state() -> Option<(u32, bool)> {
     let _com = AudioComGuard::new();
     let ep = endpoint_volume_for(eCapture)?;
     unsafe {
@@ -135,35 +139,43 @@ pub fn get_mic_state() -> Option<(u32, bool)> {
 
 pub fn adjust_audio_volume(delta_pct: i32) {
     let _com = AudioComGuard::new();
-    let Some(ep) = endpoint_volume_for(eRender) else {
+    let Some(ep) = cached_render_endpoint() else {
         return;
     };
-    unsafe {
+    let (next_pct, next_muted) = unsafe {
         let next = (ep.GetMasterVolumeLevelScalar().unwrap_or(0.5) + delta_pct as f32 / 100.0)
             .clamp(0.0, 1.0);
         let _ = ep.SetMasterVolumeLevelScalar(next, std::ptr::null());
-        if delta_pct > 0 {
+        let muted = if delta_pct > 0 {
             let _ = ep.SetMute(false, std::ptr::null());
-        }
-    }
-    invalidate_cached_render_endpoint();
+            false
+        } else {
+            ep.GetMute().map(|b| b.as_bool()).unwrap_or(false)
+        };
+        ((next * 100.0).round() as u32, muted)
+    };
+    remember_audio_state((next_pct, next_muted));
 }
 
 /// Sets output volume (`0..=100`). When `unmute_if_increasing` is `false` (e.g. scrolling down
 /// while muted), lowers the level without unmuting the endpoint.
 pub fn set_audio_volume_preserving_mute(pct: u32, unmute_if_increasing: bool) {
     let _com = AudioComGuard::new();
-    let Some(ep) = endpoint_volume_for(eRender) else {
+    let Some(ep) = cached_render_endpoint() else {
         return;
     };
-    let scalar = (pct.min(100) as f32) / 100.0;
-    unsafe {
+    let clamped = pct.min(100);
+    let scalar = (clamped as f32) / 100.0;
+    let next_muted = unsafe {
         let _ = ep.SetMasterVolumeLevelScalar(scalar, std::ptr::null());
-        if unmute_if_increasing && pct > 0 {
+        if unmute_if_increasing && clamped > 0 {
             let _ = ep.SetMute(false, std::ptr::null());
+            false
+        } else {
+            ep.GetMute().map(|b| b.as_bool()).unwrap_or(false)
         }
-    }
-    invalidate_cached_render_endpoint();
+    };
+    remember_audio_state((clamped, next_muted));
 }
 
 pub fn set_audio_volume(pct: u32) {
@@ -172,14 +184,27 @@ pub fn set_audio_volume(pct: u32) {
 
 pub fn toggle_audio_mute() {
     let _com = AudioComGuard::new();
-    let Some(ep) = endpoint_volume_for(eRender) else {
+    let Some(ep) = cached_render_endpoint() else {
         return;
     };
-    unsafe {
+    let next_muted = unsafe {
         let muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
         let _ = ep.SetMute(!muted, std::ptr::null());
-    }
-    invalidate_cached_render_endpoint();
+        !muted
+    };
+    let vol = unsafe {
+        (ep.GetMasterVolumeLevelScalar()
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0)
+            * 100.0)
+            .round() as u32
+    };
+    remember_audio_state((vol, next_muted));
+}
+
+fn remember_audio_state(state: (u32, bool)) {
+    CACHED_AUDIO_STATE.with(|memo| memo.store(state));
+    super::audio_cache::note_audio_state(state);
 }
 
 pub fn set_mic_volume(pct: u32) {
@@ -187,13 +212,18 @@ pub fn set_mic_volume(pct: u32) {
     let Some(ep) = endpoint_volume_for(eCapture) else {
         return;
     };
-    let scalar = (pct.min(100) as f32) / 100.0;
-    unsafe {
+    let clamped = pct.min(100);
+    let scalar = (clamped as f32) / 100.0;
+    let muted = unsafe {
         let _ = ep.SetMasterVolumeLevelScalar(scalar, std::ptr::null());
-        if pct > 0 {
+        if clamped > 0 {
             let _ = ep.SetMute(false, std::ptr::null());
+            false
+        } else {
+            ep.GetMute().map(|b| b.as_bool()).unwrap_or(false)
         }
-    }
+    };
+    super::audio_cache::note_mic_state(Some((clamped, muted)));
 }
 
 pub fn toggle_mic_mute() {
@@ -201,10 +231,18 @@ pub fn toggle_mic_mute() {
     let Some(ep) = endpoint_volume_for(eCapture) else {
         return;
     };
-    unsafe {
+    let (vol, next_muted) = unsafe {
         let muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
         let _ = ep.SetMute(!muted, std::ptr::null());
-    }
+        let vol = (ep
+            .GetMasterVolumeLevelScalar()
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0)
+            * 100.0)
+            .round() as u32;
+        (vol, !muted)
+    };
+    super::audio_cache::note_mic_state(Some((vol, next_muted)));
 }
 
 struct MtaGuard(bool);
@@ -327,7 +365,7 @@ const SMTC_RETRY_DELAY: Duration = Duration::from_secs(5);
 /// `Canceled`: `Cancel` is only a request, and a provider may ignore it and
 /// keep the call running in the background.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WaitOutcome {
+pub(crate) enum WaitOutcome {
     Completed,
     Canceled,
     Error,
@@ -347,17 +385,18 @@ fn wait_for_completion(completion: &Receiver<AsyncStatus>, timeout: Duration) ->
     }
 }
 
-/// Waits for `operation` at most [`MEDIA_OPERATION_TIMEOUT`] without polling.
+/// Waits for `operation` at most `timeout` without polling.
 ///
 /// A completion handler signals a channel, so a hung provider costs no
 /// periodic wakeups. On timeout the operation is cancelled on a best-effort
-/// basis and `Err(TimedOut)` is returned - the call may still be running in
+/// basis and `Err(TimedOut)` is returned: the call may still be running in
 /// the background, and it is never reported as cancelled. The handler captures
 /// only the sender (no reference cycle); a late completion sends into a
 /// dropped channel and is ignored. `GetResults` is only called once the
 /// operation reported completion.
-fn wait_media_operation<T: windows::core::RuntimeType + 'static>(
+pub(crate) fn wait_async_operation<T: windows::core::RuntimeType + 'static>(
     operation: &IAsyncOperation<T>,
+    timeout: Duration,
 ) -> Result<T, WaitOutcome> {
     if operation.Status().map_err(|_| WaitOutcome::Error)? != AsyncStatus::Started {
         return operation.GetResults().map_err(|_| WaitOutcome::Error);
@@ -370,7 +409,7 @@ fn wait_media_operation<T: windows::core::RuntimeType + 'static>(
     operation
         .SetCompleted(&handler)
         .map_err(|_| WaitOutcome::Error)?;
-    match wait_for_completion(&rx, MEDIA_OPERATION_TIMEOUT) {
+    match wait_for_completion(&rx, timeout) {
         WaitOutcome::Completed => operation.GetResults().map_err(|_| WaitOutcome::Error),
         WaitOutcome::TimedOut => {
             // Best effort only: Cancel does not guarantee the provider stops.
@@ -379,6 +418,12 @@ fn wait_media_operation<T: windows::core::RuntimeType + 'static>(
         }
         outcome => Err(outcome),
     }
+}
+
+fn wait_media_operation<T: windows::core::RuntimeType + 'static>(
+    operation: &IAsyncOperation<T>,
+) -> Result<T, WaitOutcome> {
+    wait_async_operation(operation, MEDIA_OPERATION_TIMEOUT)
 }
 
 /// Runs one media key through SMTC. `Err(TimedOut)` means the bounded wait

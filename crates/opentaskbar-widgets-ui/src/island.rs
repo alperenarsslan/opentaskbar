@@ -183,15 +183,13 @@ pub fn radio_label(on: bool, loading: bool) -> String {
 }
 
 pub fn parse_ai_usage_ring(value: &serde_json::Value) -> Option<AiUsageRing> {
-    if let Ok(ring) = serde_json::from_value::<AiUsageRing>(value.clone()) {
-        return Some(ring);
-    }
-    let text = value.as_str()?.trim().to_ascii_lowercase();
-    match text.as_str() {
-        "highest" => Some(AiUsageRing::Highest),
-        "session" | "5h" | "1h" => Some(AiUsageRing::Session),
-        "weekly" | "7d" | "30d" | "monthly" => Some(AiUsageRing::Weekly),
-        _ => None,
+    // Serde's catch-all variant would accept legacy periods as Unknown.
+    let text = value.as_str().map(|s| s.trim().to_ascii_lowercase());
+    match text.as_deref() {
+        Some("highest") => Some(AiUsageRing::Highest),
+        Some("session" | "5h" | "1h") => Some(AiUsageRing::Session),
+        Some("weekly" | "7d" | "30d" | "monthly") => Some(AiUsageRing::Weekly),
+        _ => serde_json::from_value(value.clone()).ok(),
     }
 }
 
@@ -458,19 +456,15 @@ impl WidgetRuntime {
     }
 
     pub fn cached_audio_detail(&mut self) -> (Option<String>, Option<(u32, bool)>) {
-        if let Some(ref cache) = self.audio_detail_cache
-            && cache.checked.elapsed() < POLL_TTL
-        {
-            return (cache.out_name.clone(), cache.mic);
-        }
-        let out_name = telemetry::default_audio_device_name(false);
-        let mic = telemetry::get_mic_state();
+        // Claim a background Detail fetch without activating COM on the UI thread;
+        // serve the last published snapshot immediately.
+        let snap = telemetry::audio_snapshot(telemetry::AudioFetch::Detail, None);
         self.audio_detail_cache = Some(AudioDetailCache {
             checked: Instant::now(),
-            out_name: out_name.clone(),
-            mic,
+            out_name: snap.out_name.clone(),
+            mic: snap.mic,
         });
-        (out_name, mic)
+        (snap.out_name.clone(), snap.mic)
     }
 
     pub fn cached_keyboard_layouts(&mut self) -> Vec<(isize, String, String)> {
@@ -524,7 +518,7 @@ impl WidgetRuntime {
         } else if let Some(w) = ordered.first() {
             format!(
                 "{} · {}",
-                w.label,
+                ai_period_label(&w.label),
                 format_percent(
                     (opentaskbar_design::remaining_quota_ratio(w.used) * 100.0).round() as u32
                 )
@@ -541,6 +535,7 @@ impl WidgetRuntime {
             .or_else(|| snap.plan.clone())
             .unwrap_or_else(|| ai.name.to_owned());
 
+        let now_secs = telemetry::unix_now_secs();
         let mut rows: Vec<IslandDetailRow> = ordered
             .iter()
             .take(4)
@@ -548,13 +543,14 @@ impl WidgetRuntime {
                 let pct = format_percent(
                     (opentaskbar_design::remaining_quota_ratio(w.used) * 100.0).round() as u32,
                 );
-                let val = if w.reset_text.trim().is_empty() || w.reset_text == "—" {
+                let reset = w.live_reset_text(now_secs);
+                let val = if reset.trim().is_empty() || reset == "–" {
                     pct
                 } else {
-                    format!("{pct} · {}", w.reset_text)
+                    format!("{pct} · {reset}")
                 };
                 Self::island_detail_row(
-                    w.label.clone(),
+                    ai_period_label(&w.label),
                     val,
                     Some(opentaskbar_design::remaining_quota_ratio(w.used)),
                 )
@@ -588,6 +584,10 @@ impl WidgetRuntime {
                 None,
             ));
         }
+        // The card shows four rows; enabled extras replace the last ones.
+        let extra = crate::insights::ai::detail_rows(self, ai.id, settings);
+        rows.truncate(4_usize.saturating_sub(extra.len()).max(1));
+        rows.extend(extra);
         rows.truncate(4);
 
         IslandDetailSpec {
@@ -635,11 +635,11 @@ impl WidgetRuntime {
                 None => compact,
             }
         } else if !configured {
-            "—".to_owned()
+            "–".to_owned()
         } else if snap.loading {
             "…".to_owned()
         } else {
-            "—".to_owned()
+            "–".to_owned()
         };
 
         let subtitle = if analytics.requires_site_id {
@@ -789,7 +789,7 @@ impl WidgetRuntime {
             vec![IslandDevStatCell {
                 value: rows
                     .first()
-                    .map_or_else(|| "—".to_owned(), |r| r.value.clone().into_owned()),
+                    .map_or_else(|| "–".to_owned(), |r| r.value.clone().into_owned()),
                 label: loc::t(loc::Key::WidgetDetailStatus).to_owned(),
                 accent_positive: false,
             }]
@@ -1111,7 +1111,7 @@ impl WidgetRuntime {
         }
         let dash_or = |s: &str| {
             if s.is_empty() {
-                "—".to_owned()
+                "–".to_owned()
             } else {
                 s.to_owned()
             }
@@ -1163,7 +1163,7 @@ impl WidgetRuntime {
             let headline = chip.as_ref().map_or_else(
                 || {
                     if custom_widgets::error(id).is_some() {
-                        "—".to_owned()
+                        "–".to_owned()
                     } else {
                         "…".to_owned()
                     }
@@ -1237,7 +1237,7 @@ impl WidgetRuntime {
                 );
             }
             return make_spec(
-                "—".to_owned(),
+                "–".to_owned(),
                 loc::t(if !configured {
                     "PrayerChooseCity"
                 } else if self.prayer_fetching_for(widget_id, settings) {
@@ -1317,7 +1317,7 @@ impl WidgetRuntime {
                     .find(|t| t.city.id == active.id)
                     .or_else(|| times.first());
                 let headline = active_time.map_or_else(
-                    || "—".to_owned(),
+                    || "–".to_owned(),
                     |t| {
                         format!(
                             "{} · {}",
@@ -1368,7 +1368,7 @@ impl WidgetRuntime {
                 let wind = snap.formatted_wind(weather_unit(settings));
                 make_spec(
                     if snap.temp_c.is_empty() {
-                        "—".to_owned()
+                        "–".to_owned()
                     } else {
                         temp
                     },
@@ -1381,7 +1381,7 @@ impl WidgetRuntime {
                         row(
                             loc::t(loc::Key::FeelsLikeLabel),
                             if snap.feels_like.is_empty() {
-                                "—".to_owned()
+                                "–".to_owned()
                             } else {
                                 feels
                             },
@@ -1972,7 +1972,7 @@ impl WidgetRuntime {
                 let summary = self.local_widget_store.lock().map_or_else(
                     |_| {
                         (
-                            "—".to_owned(),
+                            "–".to_owned(),
                             loc::t(loc::Key::LocalWidgetDataError).to_owned(),
                             true,
                         )
@@ -2085,7 +2085,7 @@ impl WidgetRuntime {
                 let summary = self.local_widget_store.lock().map_or_else(
                     |_| {
                         (
-                            "—".to_owned(),
+                            "–".to_owned(),
                             loc::t(loc::Key::LocalWidgetDataError).to_owned(),
                             true,
                         )
@@ -2151,7 +2151,10 @@ impl WidgetRuntime {
                 if let Some(c) = self.gpu_temp_c {
                     rows.push(row(
                         loc::t(loc::Key::GpuTemperature),
-                        telemetry::format_temperature(f64::from(c), weather_unit(settings)),
+                        telemetry::format_temperature(
+                            f64::from(c),
+                            settings.effective_stats_temperature_unit(),
+                        ),
                         Some(c as f32 / 100.0),
                     ));
                 }
@@ -2169,8 +2172,15 @@ impl WidgetRuntime {
                 )
             }
             "netspeed" => {
-                let down = network_speed_text(self.net.rx_bps);
-                let up = network_speed_text(self.net.tx_bps);
+                let speed = |value| {
+                    network_speed_text_with(
+                        value,
+                        settings.net_speed_unit,
+                        settings.net_speed_show_decimals,
+                    )
+                };
+                let down = speed(self.net.rx_bps);
+                let up = speed(self.net.tx_bps);
                 make_spec(
                     format!("↓ {down} · ↑ {up}"),
                     self.net.adapter_name.clone(),
@@ -2431,7 +2441,7 @@ impl WidgetRuntime {
                 let primary_pct = Self::brightness_primary_percent(&snap);
                 let supported_count = snap.monitors.iter().filter(|m| m.is_supported()).count();
                 let headline =
-                    primary_pct.map_or_else(|| "—".to_owned(), |p| format_percent(u32::from(p)));
+                    primary_pct.map_or_else(|| "–".to_owned(), |p| format_percent(u32::from(p)));
                 let subtitle = if !snap.initialized && snap.loading {
                     loc::t(loc::Key::BrightnessDetecting).to_owned()
                 } else if snap.monitors.is_empty() {
@@ -2669,8 +2679,13 @@ impl WidgetRuntime {
                     .unwrap_or_default();
                 let live_count = cache.live_count();
                 let headline = twitch_primary_label(&channels, &cache);
-                let subtitle = if !configured {
-                    loc::t(loc::Key::TwitchUnconfigured).to_owned()
+                let subtitle = if let Some(key) = stream_empty_status(
+                    &channels,
+                    &cache.channels,
+                    cache.error,
+                    loc::Key::TwitchUnconfigured,
+                ) {
+                    loc::t(key).to_owned()
                 } else if live_count > 0 {
                     loc::t(loc::Key::TwitchLiveNow.arg(&live_count.to_string()))
                 } else {
@@ -2696,8 +2711,10 @@ impl WidgetRuntime {
                 } else {
                     for channel in cache.channels.iter().take(4) {
                         let value = if channel.is_live {
-                            let viewers =
-                                format!("● {}", telemetry::format_twitch_count(channel.viewers));
+                            let viewers = format!(
+                                "● {}",
+                                stream_viewers(channel.viewers, channel.viewers_unknown)
+                            );
                             if let Some(followers) = channel.followers {
                                 format!("{viewers} · {}", format_twitch_followers(followers))
                             } else {
@@ -2730,27 +2747,23 @@ impl WidgetRuntime {
                     .map(|guard| guard.clone())
                     .unwrap_or_default();
                 let live_count = cache.live_count();
-                let headline = if !configured {
-                    "—".to_owned()
-                } else if channels.len() == 1 {
-                    if let Some(primary) = cache.primary_channel() {
-                        if primary.is_live {
-                            format!("● {}", telemetry::format_kick_count(primary.viewers))
-                        } else if let Some(followers) = primary.followers {
-                            telemetry::format_kick_count(followers)
-                        } else {
-                            "0".to_owned()
-                        }
-                    } else {
-                        live_count.to_string()
-                    }
-                } else if live_count > 0 {
-                    format!("● {live_count}")
-                } else {
-                    "0".to_owned()
-                };
-                let subtitle = if !configured {
-                    loc::t(loc::Key::KickUnconfigured).to_owned()
+                let primary = cache.primary_channel();
+                let headline = kick_chip_label(
+                    configured && !cache.channels.is_empty(),
+                    live_count,
+                    u16::try_from(channels.len()).unwrap_or(u16::MAX),
+                    primary
+                        .filter(|ch| !ch.viewers_unknown)
+                        .map(|ch| ch.viewers),
+                    primary.and_then(|ch| ch.followers),
+                );
+                let subtitle = if let Some(key) = stream_empty_status(
+                    &channels,
+                    &cache.channels,
+                    cache.error,
+                    loc::Key::KickUnconfigured,
+                ) {
+                    loc::t(key).to_owned()
                 } else if live_count > 0 {
                     loc::t(loc::Key::KickLiveNow.arg(&live_count.to_string()))
                 } else {
@@ -2779,7 +2792,7 @@ impl WidgetRuntime {
                         .take(4)
                         .map(|ch| {
                             let value = if ch.is_live {
-                                format!("● {}", telemetry::format_kick_count(ch.viewers))
+                                format!("● {}", stream_viewers(ch.viewers, ch.viewers_unknown))
                             } else if let Some(followers) = ch.followers {
                                 loc::t(
                                     loc::Key::KickFollowers
@@ -2815,12 +2828,12 @@ impl WidgetRuntime {
                     .unwrap_or_default();
                 if let Some(stats) = snap.data {
                     let subs = if stats.hidden_subscriber_count {
-                        "—".to_owned()
+                        "–".to_owned()
                     } else {
                         telemetry::format_social_compact_count(stats.subscriber_count)
                     };
                     let subs_full = if stats.hidden_subscriber_count {
-                        "—".to_owned()
+                        "–".to_owned()
                     } else {
                         telemetry::format_grouped_count(stats.subscriber_count)
                     };
@@ -2928,7 +2941,7 @@ impl WidgetRuntime {
                     )];
                     if platform.has_following() {
                         let following_full = stats.following.map_or_else(
-                            || "—".to_owned(),
+                            || "–".to_owned(),
                             |c| telemetry::format_grouped_count_for_locale(c, lang),
                         );
                         rows.push(row(
@@ -3117,7 +3130,8 @@ impl WidgetRuntime {
                 let city = settings
                     .weather_city_for_widget(widget_id)
                     .unwrap_or_default();
-                let place = if city.eq_ignore_ascii_case(settings.weather_city.trim()) {
+                let primary = city.eq_ignore_ascii_case(settings.weather_city.trim());
+                let place = if primary {
                     settings.weather_place.as_ref()
                 } else {
                     None
@@ -3128,7 +3142,16 @@ impl WidgetRuntime {
                     place,
                     true,
                 );
-                self.weather_retry_at = Some(Instant::now() + Duration::from_secs(30 * 60));
+                let retry_at = Instant::now() + Duration::from_secs(30 * 60);
+                // A click on an extra city must not push the primary city's
+                // background retry window out by 30 minutes; each city keeps
+                // its own retry slot.
+                if primary {
+                    self.weather_retry_at = Some(retry_at);
+                } else {
+                    self.weather_extra_retry
+                        .insert(city.to_lowercase(), retry_at);
+                }
                 true
             }
             ("githubactivity", "refresh") => {
@@ -3278,8 +3301,11 @@ impl WidgetRuntime {
             }
             ("stopwatch", "lap") => {
                 self.tick_timers(settings);
-                self.stopwatch_laps
-                    .push((self.stopwatch_secs, self.stopwatch_cs));
+                crate::model::push_stopwatch_lap(
+                    &mut self.stopwatch_laps,
+                    self.stopwatch_secs,
+                    self.stopwatch_cs,
+                );
                 true
             }
             ("stopwatch", "reset") => {
@@ -3426,19 +3452,19 @@ impl WidgetRuntime {
             }
             ("audio", "mute") => {
                 toggle_audio_mute();
-                (self.audio_vol, self.audio_muted) = get_audio_state();
+                (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
                 self.tooltip_text = None;
                 true
             }
             ("audio", "vol_down") => {
                 adjust_audio_volume(-5);
-                (self.audio_vol, self.audio_muted) = get_audio_state();
+                (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
                 self.tooltip_text = None;
                 true
             }
             ("audio", "vol_up") => {
                 adjust_audio_volume(5);
-                (self.audio_vol, self.audio_muted) = get_audio_state();
+                (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
                 self.tooltip_text = None;
                 true
             }

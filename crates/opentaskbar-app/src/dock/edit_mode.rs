@@ -2,6 +2,7 @@
 //! Only the pending long press owns a timer. Settled edit chrome is static and
 //! the window never changes size while a pointer gesture is down.
 use super::*;
+use crate::widgets::telemetry::EmailAccountSnapshot;
 use layout::{ContentCell, ContentItem, DockAxis, ScalarSpringParams};
 mod chrome;
 use chrome::Visuals;
@@ -466,10 +467,14 @@ pub(super) fn app_slot_removable(slot: &DockSlot, slot_index: usize) -> Option<R
     })
 }
 
-pub(super) fn apply_item_removal(settings: &mut DockSettings, item: &RemovableItem) -> bool {
+pub(super) fn apply_item_removal(
+    settings: &mut DockSettings,
+    email_accounts: &[EmailAccountSnapshot],
+    item: &RemovableItem,
+) -> bool {
     match item {
         RemovableItem::Widget(id) => {
-            remove_widget(settings, id);
+            remove_widget(settings, email_accounts, id);
             true
         }
         RemovableItem::PinnedApp { pin_target, .. } => {
@@ -535,16 +540,19 @@ pub(super) fn save_widget_order(settings: &mut DockSettings, order: &[String]) {
     settings.widget_order = ids;
 }
 
-fn remove_widget(settings: &mut DockSettings, id: &str) {
+/// Removes one chip from the settings. An instance chip drops only its own
+/// entry; any other chip turns its widget off.
+pub(super) fn remove_widget(
+    settings: &mut DockSettings,
+    email_accounts: &[EmailAccountSnapshot],
+    id: &str,
+) {
     if settings.remove_currency_instance(id)
+        || settings.remove_crypto_instance(id)
+        || settings.remove_stock_market_instance(id)
         || settings.remove_weather_instance(id)
         || settings.remove_prayer_instance(id)
     {
-        return;
-    }
-    // Removing an extra Git Status / GitHub Activity chip drops only that
-    // repository/username; the plain chip still toggles the whole widget.
-    if settings.remove_git_status_instance(id) || settings.remove_github_activity_instance(id) {
         return;
     }
     // Removing an extra Git Status / GitHub Activity chip drops only that
@@ -561,21 +569,18 @@ fn remove_widget(settings: &mut DockSettings, id: &str) {
         settings.worldclock_cities.retain(|c| c != city);
         return;
     }
-    // Removing a per-account Email chip (`email:<n>`) disconnects that account
-    // instead of disabling the whole Email widget (the plain chip still
-    // toggles it). The index matches the combined display order (Outlook
-    // accounts first, then Gmail).
-    if let Some(index) = crate::widgets::email_page_account_index(id)
-        && crate::widgets::telemetry::disconnect_email_account_at_index(
-            index,
-            &settings.email_client_id(),
-            &settings.google_email_client_id(),
-        )
-    {
-        settings.mark_email_credentials_changed();
+    // A per-account Email chip (`email:<n>`) only leaves the dock. Disconnecting the
+    // account is left to Settings, so its credentials are never touched here.
+    if crate::widgets::hide_email_chip(settings, email_accounts, id) {
         return;
     }
-    settings.set_widget_enabled(id, false);
+    // Settings know the numbered email chips only as the one Email widget.
+    let widget = if crate::widgets::is_email_widget_id(id) {
+        "email"
+    } else {
+        id
+    };
+    settings.set_widget_enabled(widget, false);
 }
 
 /// The foreground window when it belongs to another process, otherwise 0.
@@ -594,6 +599,12 @@ fn external_foreground() -> usize {
 }
 
 impl DockState {
+    /// Connected accounts in the order of the `email:<n>` chips.
+    pub(super) fn email_accounts(&self) -> std::sync::Arc<[EmailAccountSnapshot]> {
+        crate::widgets::email_activity_display_from_shared(&self.widget_runtime.email_activity)
+            .accounts
+    }
+
     pub(super) fn needs_escape_hook(&self) -> bool {
         self.edit.active() || self.any_drag_active()
     }
@@ -665,6 +676,10 @@ impl DockState {
             self.hovered_bin = false;
             self.hovered_widget_sub = None;
             self.set_target_hidden(false);
+        }
+        if self.has_hidden_chips() {
+            // Edit mode lists the chips a visibility rule hides; leaving it hides them again.
+            let _ = self.refresh_widgets_interaction();
         }
         self.sync_edit_reserve();
         if !self.edit.active() && self.edit.chrome.settled_at(0.0) {
@@ -1010,7 +1025,8 @@ impl DockState {
                 RemovalCommit::AlreadySaved
             }
             other => {
-                if apply_item_removal(&mut self.settings, &other) {
+                let accounts = self.email_accounts();
+                if apply_item_removal(&mut self.settings, &accounts, &other) {
                     RemovalCommit::SettingsMutated
                 } else {
                     RemovalCommit::None

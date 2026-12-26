@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — 適用於 Windows、外觀類似 macOS Dock 的應用程式 Dock。" width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: 適用於 Windows、外觀類似 macOS Dock 的應用程式 Dock。" width="100%" />
 </picture>
 
 [![平台](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -101,7 +101,7 @@ OpenTaskbar 不會蒐集任何個人資訊。免安裝版預設會檢查更新�
 <details>
 <summary><strong>技術資訊（開發者）</strong></summary>
 
-版本為 **v0.3.6-stable**（穩定通道；開發版使用 <code>vX.Y.Z-&lt;8 字元 Git HEAD SHA&gt;</code> 標籤）。儲存庫根目錄是 Cargo 工作區，以下指令都請在根目錄執行。
+版本為 **v0.3.8-stable**（穩定通道；開發版使用 <code>vX.Y.Z-&lt;8 字元 Git HEAD SHA&gt;</code> 標籤）。儲存庫根目錄是 Cargo 工作區，以下指令都請在根目錄執行。
 
 ### 建置與檢查
 

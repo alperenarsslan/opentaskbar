@@ -160,13 +160,13 @@ const KEY_TITLE: PropertyKey = PropertyKey::new(
     GUID::from_u128(0xf29f_85e0_4ff9_1068_ab91_0800_2b27_b3d9),
     2,
 );
-// PKEY_Link_Arguments — Firefox/LibreWolf tasks carry `-private-window` here
+// PKEY_Link_Arguments, Firefox/LibreWolf tasks carry `-private-window` here
 // instead of in IShellLinkW::GetArguments.
 const KEY_LINK_ARGUMENTS: PropertyKey = PropertyKey::new(
     GUID::from_u128(0x436f_2667_14e2_4feb_b30a_146c_53b5_b674),
     100,
 );
-// PKEY_Link_TargetParsingPath — fallback target path published by shell links.
+// PKEY_Link_TargetParsingPath, fallback target path published by shell links.
 const KEY_LINK_TARGET_PARSING_PATH: PropertyKey = PropertyKey::new(
     GUID::from_u128(0xb9b4_b3fc_2b51_4a42_b5d8_3241_46af_cf25),
     2,

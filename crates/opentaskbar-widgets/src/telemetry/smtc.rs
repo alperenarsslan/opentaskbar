@@ -937,7 +937,7 @@ impl Drop for WorkerInFlightGuard {
 
 /// Minimum seconds between background SMTC polls when idle (no active session). Grown
 /// exponentially while consecutive polls find no session so an idle desktop stops paying the
-/// WinRT session-manager cost. Any live session — or a forced refresh — resets the streak.
+/// WinRT session-manager cost. Any live session, or a forced refresh, resets the streak.
 pub(crate) fn smtc_poll_interval_secs(empty_poll_streak: u32) -> u64 {
     match empty_poll_streak {
         0 => 3,
@@ -1424,6 +1424,33 @@ struct CollectedSmtcSession {
         Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties>,
 }
 
+/// Bound for any single WinRT SMTC async call so a stalled provider can never
+/// wedge the persistent media worker.
+const SMTC_ASYNC_TIMEOUT: Duration = Duration::from_secs(2);
+/// After a WinRT SMTC call times out, skip new attempts briefly so queued
+/// ticks return immediately instead of each paying the full timeout.
+const SMTC_TIMEOUT_BACKOFF: Duration = Duration::from_secs(5);
+
+fn wait_smtc_op<T: windows::core::RuntimeType + 'static>(
+    operation: &windows_future::IAsyncOperation<T>,
+) -> Result<T, super::audio::WaitOutcome> {
+    super::audio::wait_async_operation(operation, SMTC_ASYNC_TIMEOUT)
+}
+
+/// Builds a session identifier that stays equal to the plain AUMID when an app
+/// exposes one live session, and adds a 1-based ordinal when the same app
+/// exposes multiple sessions (for example two browser tabs).
+fn format_session_id(source_app_id: &str, aumid_count: usize, aumid_ordinal: usize) -> String {
+    if source_app_id.is_empty() {
+        return "smtc".to_owned();
+    }
+    if aumid_count > 1 {
+        format!("{source_app_id}#{aumid_ordinal}")
+    } else {
+        source_app_id.to_owned()
+    }
+}
+
 fn collect_current_session_fallback(
     current: SmtcSession,
     want_props: bool,
@@ -1441,7 +1468,7 @@ fn collect_current_session_fallback(
         current
             .TryGetMediaPropertiesAsync()
             .ok()
-            .and_then(|op| op.join().ok())
+            .and_then(|op| wait_smtc_op(&op).ok())
     } else {
         None
     };
@@ -1505,7 +1532,7 @@ fn collect_smtc_sessions_checked(
             session
                 .TryGetMediaPropertiesAsync()
                 .ok()
-                .and_then(|op| op.join().ok())
+                .and_then(|op| wait_smtc_op(&op).ok())
         } else {
             None
         };
@@ -2087,12 +2114,14 @@ impl SmtcWorkerHandle {
 struct WinRtSmtcExecutor {
     cached_manager:
         Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager>,
+    timed_out_until: Option<Instant>,
 }
 
 impl WinRtSmtcExecutor {
     fn new() -> Self {
         Self {
             cached_manager: None,
+            timed_out_until: None,
         }
     }
 
@@ -2104,13 +2133,28 @@ impl WinRtSmtcExecutor {
     )> {
         use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
 
+        let now = Instant::now();
+        if self.timed_out_until.is_some_and(|until| now < until) {
+            return None;
+        }
+        self.timed_out_until = None;
+
         let used_cached = self.cached_manager.is_some();
         let manager = if let Some(existing) = self.cached_manager.clone() {
             existing
         } else {
-            let fresh = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                .and_then(|op| op.join())
-                .ok()?;
+            let op = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().ok()?;
+            let fresh = match wait_smtc_op(&op) {
+                Ok(mgr) => mgr,
+                Err(super::audio::WaitOutcome::TimedOut) => {
+                    self.timed_out_until = Some(now + SMTC_TIMEOUT_BACKOFF);
+                    opentaskbar_core::log::warn(
+                        "SMTC session manager request timed out; backing off before retrying.",
+                    );
+                    return None;
+                }
+                Err(_) => return None,
+            };
             self.cached_manager = Some(fresh.clone());
             fresh
         };
@@ -2122,9 +2166,18 @@ impl WinRtSmtcExecutor {
                 // clear cached manager and subscriptions and recover once via RequestAsync.
                 self.cached_manager = None;
                 clear_smtc_event_subscriptions_only();
-                let fresh = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                    .and_then(|op| op.join())
-                    .ok()?;
+                let op = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().ok()?;
+                let fresh = match wait_smtc_op(&op) {
+                    Ok(mgr) => mgr,
+                    Err(super::audio::WaitOutcome::TimedOut) => {
+                        self.timed_out_until = Some(now + SMTC_TIMEOUT_BACKOFF);
+                        opentaskbar_core::log::warn(
+                            "SMTC session manager recovery timed out; backing off before retrying.",
+                        );
+                        return None;
+                    }
+                    Err(_) => return None,
+                };
                 let collected = collect_smtc_sessions_checked(&fresh, true).ok()?;
                 self.cached_manager = Some(fresh.clone());
                 Some((fresh, collected))
@@ -2165,6 +2218,18 @@ impl SmtcWorkerExecutor for WinRtSmtcExecutor {
                 sticky.as_ref(),
                 now,
             );
+            let chosen_session_id = selected_idx.map(|idx| {
+                let target_aumid = &candidates[idx].source_app_id;
+                let aumid_count = candidates
+                    .iter()
+                    .filter(|c| c.source_app_id.eq_ignore_ascii_case(target_aumid))
+                    .count();
+                let aumid_ordinal = candidates[..=idx]
+                    .iter()
+                    .filter(|c| c.source_app_id.eq_ignore_ascii_case(target_aumid))
+                    .count();
+                format_session_id(target_aumid, aumid_count, aumid_ordinal)
+            });
             let chosen = selected_idx.map(|idx| collected.swap_remove(idx));
             if let Some(ref item) = chosen {
                 record_sticky_session(&item.candidate, now);
@@ -2184,8 +2249,9 @@ impl SmtcWorkerExecutor for WinRtSmtcExecutor {
                 previous.refresh_generation,
             );
             let mut next = if let Some(item) = chosen {
+                let session_id = chosen_session_id.unwrap_or_else(|| "smtc".to_owned());
                 if let Some(queried) =
-                    query_smtc_session_with_props(&item.session, item.props, previous)
+                    query_smtc_session_with_props(&item.session, item.props, previous, session_id)
                 {
                     queried
                 } else {
@@ -2358,14 +2424,23 @@ pub fn read_smtc_thumbnail(
     props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
 ) -> Option<Vec<u8>> {
     use windows::Storage::Streams::DataReader;
-    let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
+    let stream = props
+        .Thumbnail()
+        .ok()?
+        .OpenReadAsync()
+        .ok()
+        .and_then(|op| wait_smtc_op(&op).ok())?;
     let size = stream.Size().ok()?;
     if size == 0 || size > crate::artwork::ARTWORK_MAX_ENCODED_BYTES as u64 {
         return None;
     }
     let input = stream.GetInputStreamAt(0).ok()?;
     let reader = DataReader::CreateDataReader(&input).ok()?;
-    let loaded = reader.LoadAsync(size as u32).ok()?.join().ok()?;
+    let load_op: windows_future::IAsyncOperation<u32> = reader
+        .LoadAsync(size as u32)
+        .ok()
+        .and_then(|op| windows::core::Interface::cast(&op).ok())?;
+    let loaded = wait_smtc_op(&load_op).ok()?;
     if u64::from(loaded) != size {
         return None;
     }
@@ -2380,11 +2455,15 @@ fn query_smtc_session_with_props(
         windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
     >,
     previous: &MediaSessionSnapshot,
+    session_id: String,
 ) -> Option<MediaSessionSnapshot> {
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
     let props = match prefetched_props {
         Some(p) => p,
-        None => session.TryGetMediaPropertiesAsync().ok()?.join().ok()?,
+        None => session
+            .TryGetMediaPropertiesAsync()
+            .ok()
+            .and_then(|op| wait_smtc_op(&op).ok())?,
     };
     let title = props.Title().map(|s| s.to_string()).unwrap_or_default();
     let artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
@@ -2446,14 +2525,6 @@ fn query_smtc_session_with_props(
         cover_pixels.clone(),
         artwork.clone(),
     );
-    // Use the stable source AUMID rather than the raw COM proxy pointer address:
-    // each background worker calls `RequestAsync()` and may receive a different
-    // COM proxy pointer for the exact same logical session.
-    let session_id = if source_app_id.is_empty() {
-        "smtc".to_owned()
-    } else {
-        source_app_id.clone()
-    };
     let playback_info = session.GetPlaybackInfo().ok();
     let playing = playback_info
         .as_ref()
@@ -3908,5 +3979,79 @@ mod smtc_policy_tests {
         clear_source_covers();
         assert!(cached_source_cover(&key).is_none());
         assert_eq!(SOURCE_COVERS.lock().unwrap().capacity(), 0);
+    }
+
+    #[test]
+    fn session_id_disambiguates_multiple_sessions_with_same_aumid() {
+        assert_eq!(format_session_id("", 1, 1), "smtc");
+        assert_eq!(format_session_id("Spotify.exe", 1, 1), "Spotify.exe");
+        assert_eq!(format_session_id("chrome.exe", 2, 1), "chrome.exe#1");
+        assert_eq!(format_session_id("chrome.exe", 2, 2), "chrome.exe#2");
+    }
+
+    #[test]
+    fn smtc_worker_continues_processing_ticks_after_failure() {
+        static TEST_RETRY_GEN: AtomicU64 = AtomicU64::new(0);
+        static TEST_FAST_GEN: AtomicU64 = AtomicU64::new(0);
+
+        let state = Arc::new(Mutex::new((0usize, false)));
+        struct FlakyExecutor {
+            state: Arc<Mutex<(usize, bool)>>,
+        }
+        impl SmtcWorkerExecutor for FlakyExecutor {
+            fn execute(
+                &mut self,
+                _worker: &Arc<SmtcWorkerShared>,
+                cache: &Arc<Mutex<MediaSessionSnapshot>>,
+                _previous: &MediaSessionSnapshot,
+            ) {
+                let mut guard = self.state.lock().unwrap();
+                guard.0 += 1;
+                if guard.0 == 1 {
+                    // Simulate a timed-out or failed WinRT pass on tick 1.
+                    cache
+                        .lock()
+                        .unwrap()
+                        .session_query_failed_at(Instant::now());
+                    return;
+                }
+                guard.1 = true;
+            }
+
+            fn reset_manager(&mut self) {}
+
+            fn has_cached_manager(&self) -> bool {
+                false
+            }
+        }
+        let cache = Arc::new(Mutex::new(MediaSessionSnapshot::default()));
+        let worker = SmtcWorkerHandle::spawn_with(
+            "smtc-flaky-test",
+            &TEST_RETRY_GEN,
+            &TEST_FAST_GEN,
+            FlakyExecutor {
+                state: Arc::clone(&state),
+            },
+        )
+        .expect("spawn flaky worker");
+        worker.shared.enqueue_job(
+            WorkerInFlightGuard::new(Arc::clone(&cache)),
+            MediaSessionSnapshot::default(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while state.lock().unwrap().0 < 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        worker.shared.enqueue_job(
+            WorkerInFlightGuard::new(Arc::clone(&cache)),
+            MediaSessionSnapshot::default(),
+        );
+        while !state.lock().unwrap().1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (calls, recovered) = *state.lock().unwrap();
+        assert_eq!(calls, 2);
+        assert!(recovered, "worker must stay alive and handle the next tick");
+        assert!(worker.shutdown(Duration::from_secs(2)));
     }
 }

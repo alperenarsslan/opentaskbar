@@ -310,6 +310,7 @@ impl SettingsView {
         self.email_accounts.clear();
         self.email_credentials_present = false;
         self.email_client_id_changed = false;
+        self.settings.set_hidden_email_accounts(Vec::new());
         self.settings.mark_email_credentials_changed();
         self.email_status = Some(loc::t(loc::Key::EmailNotConnected).to_owned());
         self.auto_save(cx);

@@ -82,6 +82,55 @@ fn a_helper_that_keeps_exiting_is_not_restarted_forever() {
 }
 
 #[test]
+fn a_sustained_run_replenishes_the_restart_budget() {
+    let start = Instant::now();
+    let mut client = NetMonitorClient {
+        status: NetMonitorStatus::Running,
+        restarts: 2,
+        running_since: Some(start),
+        ..NetMonitorClient::default()
+    };
+    // A snapshot landing after the sustained window proves the run stable and
+    // replenishes the budget, so a later isolated crash restarts instead of
+    // permanently failing the list.
+    let later = start + Duration::from_secs(SUSTAINED_RUN.as_secs() + 1);
+    client.apply_read(later, read(&[(4, 1_000, 100)], Some(build_id())));
+    assert_eq!(client.restarts, 0);
+}
+
+#[test]
+fn an_early_read_does_not_replenish_the_restart_budget() {
+    let start = Instant::now();
+    let mut client = NetMonitorClient {
+        status: NetMonitorStatus::Running,
+        restarts: 2,
+        running_since: Some(start),
+        ..NetMonitorClient::default()
+    };
+    // A snapshot landing before the sustained window keeps the accumulated
+    // restarts, so a tight crash loop still exhausts the budget.
+    let early = start + Duration::from_secs(5);
+    client.apply_read(early, read(&[(4, 1_000, 100)], Some(build_id())));
+    assert_eq!(client.restarts, 2);
+}
+
+#[test]
+fn a_crash_clears_the_sustained_window() {
+    let start = Instant::now();
+    let mut client = NetMonitorClient {
+        status: NetMonitorStatus::Running,
+        restarts: MAX_RESTARTS,
+        running_since: Some(start),
+        ..NetMonitorClient::default()
+    };
+    // The budget is exhausted, so this crash fails the list and ends the run;
+    // the sustained window must not survive into a later run.
+    client.helper_missing(start);
+    assert_eq!(client.status(), NetMonitorStatus::Failed);
+    assert_eq!(client.running_since, None);
+}
+
+#[test]
 fn a_new_client_is_idle_and_shows_current_rates() {
     let client = NetMonitorClient::default();
     assert_eq!(client.status(), NetMonitorStatus::Idle);

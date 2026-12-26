@@ -14,6 +14,23 @@ pub const DISABLE_HOOKS_ARG: &str = "--disable-hooks";
 pub const DISABLE_WIDGETS_ARG: &str = "--disable-widgets";
 pub const NO_HIDE_TASKBAR_ARG: &str = "--no-hide-taskbar";
 pub const EXPORT_DIAGNOSTICS_ARG: &str = "--export-diagnostics";
+pub const PREVIEW_ARG: &str = "--preview";
+pub const PREVIEW_SURFACE_ARG: &str = "--preview-surface";
+pub const PREVIEW_THEME_ARG: &str = "--preview-theme";
+pub const PREVIEW_LOCALE_ARG: &str = "--preview-locale";
+pub const PREVIEW_SCALE_ARG: &str = "--preview-scale";
+pub const PREVIEW_FILTER_ARG: &str = "--preview-filter";
+
+/// A standalone Preview Studio launch request. Opens only the preview UI
+/// without acquiring the dock mutex, hiding the taskbar, or saving settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PreviewRequest {
+    pub surface: Option<String>,
+    pub theme: Option<String>,
+    pub locale: Option<String>,
+    pub scale: Option<f32>,
+    pub filter: Option<String>,
+}
 
 /// A one-shot diagnostic export. `output` is `None` when the user let the
 /// default location apply.
@@ -28,13 +45,14 @@ pub struct DiagnosticExportRequest {
 // The fields mirror independent command-line flags; collapsing them into a
 // state machine would make the one-to-one flag mapping harder to read.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LaunchOptions {
     pub safe_mode: bool,
     pub disable_hooks: bool,
     pub disable_widgets: bool,
     pub no_hide_taskbar: bool,
     pub export_diagnostics: Option<DiagnosticExportRequest>,
+    pub preview: Option<PreviewRequest>,
 }
 
 impl LaunchOptions {
@@ -42,6 +60,13 @@ impl LaunchOptions {
     pub fn parse(args: &[String]) -> Self {
         let mut options = Self::default();
         let mut index = 0;
+        let take_value = |args: &[String], index: &mut usize| -> Option<String> {
+            let next = args
+                .get(*index + 1)
+                .filter(|next| !next.starts_with("--"))?;
+            *index += 1;
+            Some(next.clone())
+        };
         while index < args.len() {
             let arg = args[index].as_str();
             match arg {
@@ -50,20 +75,82 @@ impl LaunchOptions {
                 DISABLE_WIDGETS_ARG => options.disable_widgets = true,
                 NO_HIDE_TASKBAR_ARG => options.no_hide_taskbar = true,
                 EXPORT_DIAGNOSTICS_ARG => {
-                    let output = args
-                        .get(index + 1)
-                        .filter(|next| !next.starts_with("--"))
-                        .map(PathBuf::from);
-                    if output.is_some() {
-                        index += 1;
-                    }
+                    let output = take_value(args, &mut index).map(PathBuf::from);
                     options.export_diagnostics = Some(DiagnosticExportRequest { output });
+                }
+                PREVIEW_ARG => {
+                    options.preview.get_or_insert_with(PreviewRequest::default);
+                }
+                PREVIEW_SURFACE_ARG => {
+                    let value = take_value(args, &mut index);
+                    options
+                        .preview
+                        .get_or_insert_with(PreviewRequest::default)
+                        .surface = value;
+                }
+                PREVIEW_THEME_ARG => {
+                    let value = take_value(args, &mut index);
+                    options
+                        .preview
+                        .get_or_insert_with(PreviewRequest::default)
+                        .theme = value;
+                }
+                PREVIEW_LOCALE_ARG => {
+                    let value = take_value(args, &mut index);
+                    options
+                        .preview
+                        .get_or_insert_with(PreviewRequest::default)
+                        .locale = value;
+                }
+                PREVIEW_SCALE_ARG => {
+                    let value = take_value(args, &mut index)
+                        .and_then(|raw| raw.parse::<f32>().ok())
+                        .filter(|scale| scale.is_finite() && (0.5..=4.0).contains(scale));
+                    options
+                        .preview
+                        .get_or_insert_with(PreviewRequest::default)
+                        .scale = value;
+                }
+                PREVIEW_FILTER_ARG => {
+                    let value = take_value(args, &mut index);
+                    options
+                        .preview
+                        .get_or_insert_with(PreviewRequest::default)
+                        .filter = value;
                 }
                 _ => {
                     if let Some(value) = arg.strip_prefix("--export-diagnostics=") {
                         options.export_diagnostics = Some(DiagnosticExportRequest {
                             output: (!value.is_empty()).then(|| PathBuf::from(value)),
                         });
+                    } else if let Some(value) = arg.strip_prefix("--preview-surface=") {
+                        options
+                            .preview
+                            .get_or_insert_with(PreviewRequest::default)
+                            .surface = (!value.is_empty()).then(|| value.to_owned());
+                    } else if let Some(value) = arg.strip_prefix("--preview-theme=") {
+                        options
+                            .preview
+                            .get_or_insert_with(PreviewRequest::default)
+                            .theme = (!value.is_empty()).then(|| value.to_owned());
+                    } else if let Some(value) = arg.strip_prefix("--preview-locale=") {
+                        options
+                            .preview
+                            .get_or_insert_with(PreviewRequest::default)
+                            .locale = (!value.is_empty()).then(|| value.to_owned());
+                    } else if let Some(value) = arg.strip_prefix("--preview-scale=") {
+                        options
+                            .preview
+                            .get_or_insert_with(PreviewRequest::default)
+                            .scale = value
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|scale| scale.is_finite() && (0.5..=4.0).contains(scale));
+                    } else if let Some(value) = arg.strip_prefix("--preview-filter=") {
+                        options
+                            .preview
+                            .get_or_insert_with(PreviewRequest::default)
+                            .filter = (!value.is_empty()).then(|| value.to_owned());
                     }
                 }
             }
@@ -180,6 +267,15 @@ impl DockRuntimeOptions {
             safe_mode: options.safe_mode,
         }
     }
+
+    /// Whether the dock installs the shell event-hook observers: the live tray
+    /// spy and the Explorer overlay icon tap. Safe Mode isolates the session
+    /// from those Explorer hooks; `--disable-hooks` only disables the
+    /// low-level input hooks and keeps them.
+    #[must_use]
+    pub const fn shell_event_hooks_enabled(&self) -> bool {
+        !self.safe_mode
+    }
 }
 
 #[cfg(test)]
@@ -254,6 +350,39 @@ mod tests {
             options.export_diagnostics,
             Some(DiagnosticExportRequest { output: None })
         );
+    }
+
+    #[test]
+    fn preview_flags_parse_separate_and_inline_values() {
+        let options = parse(&[
+            PREVIEW_ARG,
+            PREVIEW_SURFACE_ARG,
+            "flyouts",
+            "--preview-theme=light",
+            PREVIEW_LOCALE_ARG,
+            "tr-TR",
+            "--preview-scale=1.5",
+            PREVIEW_FILTER_ARG,
+            "clock",
+        ]);
+        assert_eq!(
+            options.preview,
+            Some(PreviewRequest {
+                surface: Some("flyouts".to_owned()),
+                theme: Some("light".to_owned()),
+                locale: Some("tr-TR".to_owned()),
+                scale: Some(1.5),
+                filter: Some("clock".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn preview_scale_rejects_out_of_range_and_non_finite_values() {
+        let invalid = parse(&[PREVIEW_SCALE_ARG, "9.0"]);
+        assert_eq!(invalid.preview.and_then(|p| p.scale), None);
+        let nan = parse(&["--preview-scale=NaN"]);
+        assert_eq!(nan.preview.and_then(|p| p.scale), None);
     }
 
     #[test]
@@ -334,5 +463,27 @@ mod tests {
                 safe_mode: false
             }
         );
+    }
+    #[test]
+    fn safe_mode_skips_shell_event_hooks_while_disable_hooks_keeps_them() {
+        let safe = DockRuntimeOptions::from_launch(&parse(&[SAFE_MODE_ARG]));
+        assert!(!safe.hooks);
+        assert!(!safe.shell_event_hooks_enabled());
+        let user_disabled = DockRuntimeOptions::from_launch(&parse(&[DISABLE_HOOKS_ARG]));
+        assert!(!user_disabled.hooks);
+        assert!(user_disabled.shell_event_hooks_enabled());
+        let normal = DockRuntimeOptions::from_launch(&parse(&[]));
+        assert!(normal.hooks);
+        assert!(normal.shell_event_hooks_enabled());
+
+        let mut settings = DockSettings {
+            enable_3d_alt_tab: true,
+            animations_enabled: true,
+            ..DockSettings::default()
+        };
+        parse(&[SAFE_MODE_ARG]).apply_to_settings(&mut settings);
+        assert!(!settings.enable_3d_alt_tab);
+        assert!(!settings.animations_enabled);
+        assert!(!settings.replace_windows_taskbar);
     }
 }

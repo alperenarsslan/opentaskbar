@@ -16,12 +16,12 @@ use std::process::Command;
 
 use crate::repo_root;
 
-/// Entry separator in the shipped file (an em dash, not a hyphen).
-const SEPARATOR: char = '\u{2014}';
+/// Entry separator in the shipped file (a colon, not a hyphen).
+const SEPARATOR: char = ':';
 
 /// Kept byte-for-byte in sync with the shipped file's preamble.
 const HEADER: &str = "\
-OpenTaskbar \u{2014} third-party notices
+OpenTaskbar: third-party notices
 ================================
 
 OpenTaskbar itself is MIT licensed (see LICENSE). The components below
@@ -31,10 +31,10 @@ declared in the component's published Cargo metadata.
 
 Bundled font
 ------------
-Inter (resources/fonts/Inter-*.ttf) \u{2014} SIL Open Font License 1.1.
+Inter (resources/fonts/Inter-*.ttf): SIL Open Font License 1.1.
 Full text: resources/fonts/LICENSE.txt (also embedded in the app).
 
-Rust dependencies (name version \u{2014} license)
+Rust dependencies (name version: license)
 ------------------------------------------
 ";
 
@@ -150,8 +150,8 @@ fn parse(text: &str) -> Result<Vec<Entry>, String> {
                 .split_once(' ')
                 .ok_or_else(|| format!("NOTICE:{number}: malformed dependency entry"))?;
             let (version, license) =
-                rest.split_once(&format!(" {SEPARATOR} ")).ok_or_else(|| {
-                    format!("NOTICE:{number}: expected `name version {SEPARATOR} license`")
+                rest.split_once(&format!("{SEPARATOR} ")).ok_or_else(|| {
+                    format!("NOTICE:{number}: expected `name version{SEPARATOR} license`")
                 })?;
             entries.push(Entry {
                 name: name.to_owned(),
@@ -247,7 +247,7 @@ fn render(entries: &[Entry]) -> String {
     for entry in entries {
         writeln!(
             output,
-            "- {} {} {SEPARATOR} {}",
+            "- {} {}{SEPARATOR} {}",
             entry.name, entry.version, entry.license
         )
         .expect("writing to a String cannot fail");
@@ -302,10 +302,8 @@ mod tests {
 
     #[test]
     fn parses_entries_and_their_notes() {
-        let entries = parse(
-            "header\n- a 1.0.0 \u{2014} MIT\n    Copyright (c) A\n- b 2.0.0 \u{2014} Apache-2.0\n",
-        )
-        .expect("valid notice");
+        let entries = parse("header\n- a 1.0.0: MIT\n    Copyright (c) A\n- b 2.0.0: Apache-2.0\n")
+            .expect("valid notice");
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].name, "a");
         assert_eq!(entries[0].license, "MIT");

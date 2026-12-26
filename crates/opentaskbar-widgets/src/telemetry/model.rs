@@ -1194,15 +1194,16 @@ where
     full_flag.load(Ordering::Acquire)
 }
 
+/// One menu click permanently clears the bins of every drive, so the shell's own
+/// confirmation stays enabled here. Only callers that already asked may suppress it.
+pub(crate) const EMPTY_BIN_MENU_FLAGS: u32 = SHERB_NOPROGRESSUI | SHERB_NOSOUND;
+
 pub fn empty_recycle_bin(owner_hwnd: usize, refresh_message: u32) {
     let _ = std::thread::Builder::new()
         .name("opentaskbar-empty-bin".into())
         .spawn(move || unsafe {
-            let result = SHEmptyRecycleBinW(
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
-            );
+            let result =
+                SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), EMPTY_BIN_MENU_FLAGS);
             if result == 0 {
                 RECYCLE_BIN_FULL.store(false, Ordering::Release);
             }
@@ -1225,6 +1226,26 @@ pub struct BatteryInfo {
     pub life_secs: Option<u32>,
 }
 
+/// Pure decision behind [`sample_battery`]. A battery exists when the system
+/// reports one (flag bit 128 clear), even when the firmware leaves the charge
+/// unknown (`BatteryLifePercent == 255`); rejecting that case used to hide the
+/// Battery widget on laptops whose firmware does not report a level. The
+/// percent only carries through for a real 0-100 reading, so an unknown charge
+/// never renders as `255%`.
+fn battery_presence(battery_flag: u8, life_percent: u8) -> (bool, u32) {
+    let present = (battery_flag & 128) == 0;
+    let known = life_percent <= 100;
+    let has_battery = present && (known || life_percent == 255);
+    let percent = if !has_battery {
+        100
+    } else if known {
+        u32::from(life_percent)
+    } else {
+        0
+    };
+    (has_battery, percent)
+}
+
 pub fn sample_battery() -> BatteryInfo {
     let mut st: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
     if unsafe { GetSystemPowerStatus(&mut st) } == 0 {
@@ -1237,14 +1258,10 @@ pub fn sample_battery() -> BatteryInfo {
             life_secs: None,
         };
     }
-    let has_battery = (st.BatteryFlag & 128) == 0 && st.BatteryLifePercent <= 100;
+    let (has_battery, percent) = battery_presence(st.BatteryFlag, st.BatteryLifePercent);
     BatteryInfo {
         has_battery,
-        percent: if has_battery {
-            u32::from(st.BatteryLifePercent)
-        } else {
-            100
-        },
+        percent,
         on_ac: st.ACLineStatus == 1,
         charging: (st.BatteryFlag & 8) != 0,
         saver_enabled: match st.SystemStatusFlag {
@@ -1324,23 +1341,39 @@ impl DriveSpace {
     }
 }
 
-pub fn sample_drives() -> Vec<DriveSpace> {
-    let mask = unsafe { GetLogicalDrives() };
+/// `DRIVE_REMOTE` from the Win32 drive-type enumeration.
+pub(super) const DRIVE_TYPE_REMOTE: u32 = 4;
+
+/// Drive letters present in the `GetLogicalDrives` bitmask that are worth
+/// querying for free space, in drive order. The type probe runs first because
+/// `GetDiskFreeSpaceExW` on a disconnected network share can block the shared
+/// drive worker for the whole SMB timeout.
+pub(super) fn sampleable_drive_letters(mask: u32, drive_type: impl Fn(char) -> u32) -> Vec<char> {
     (0..26u32)
         .filter(|i| (mask & (1 << i)) != 0)
-        .filter_map(|i| {
-            let letter = (b'A' + i as u8) as char;
-            let root: Vec<u16> = format!("{letter}:\\\0").encode_utf16().collect();
-            let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
-            let ok =
-                unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) };
-            (ok != 0 && total > 0).then_some(DriveSpace {
-                letter,
-                free_gb: avail as f64 / 1_073_741_824.0,
-                total_gb: total as f64 / 1_073_741_824.0,
-            })
-        })
+        .map(|i| (b'A' + i as u8) as char)
+        .filter(|&letter| drive_type(letter) != DRIVE_TYPE_REMOTE)
         .collect()
+}
+
+pub fn sample_drives() -> Vec<DriveSpace> {
+    let mask = unsafe { GetLogicalDrives() };
+    sampleable_drive_letters(mask, |letter| {
+        let root = [letter as u16, u16::from(b':'), u16::from(b'\\'), 0];
+        unsafe { GetDriveTypeW(root.as_ptr()) }
+    })
+    .into_iter()
+    .filter_map(|letter| {
+        let root: Vec<u16> = format!("{letter}:\\\0").encode_utf16().collect();
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) };
+        (ok != 0 && total > 0).then_some(DriveSpace {
+            letter,
+            free_gb: avail as f64 / 1_073_741_824.0,
+            total_gb: total as f64 / 1_073_741_824.0,
+        })
+    })
+    .collect()
 }
 
 // --- Keyboard Layout ---
@@ -1366,7 +1399,7 @@ pub fn hkl_iso_code(hkl: isize) -> String {
 pub fn hkl_display_name(hkl: isize) -> String {
     let lcid = (hkl as u32) & 0xffff;
     let mut buf = [0u16; 96];
-    let len = unsafe {
+    let mut len = unsafe {
         GetLocaleInfoW(
             lcid,
             LOCALE_SLOCALIZEDDISPLAYNAME,
@@ -1375,6 +1408,19 @@ pub fn hkl_display_name(hkl: isize) -> String {
         )
     };
     if len > 1 {
+        if len as usize > buf.len() {
+            // The name needs more than the fixed buffer: GetLocaleInfoW returned
+            // the required size (including the NUL) instead of filling `buf`, so
+            // re-query into an exact buffer rather than slicing out of bounds.
+            let mut exact = vec![0u16; len as usize];
+            len = unsafe {
+                GetLocaleInfoW(lcid, LOCALE_SLOCALIZEDDISPLAYNAME, exact.as_mut_ptr(), len)
+            };
+            if len > 1 && (len as usize) <= exact.len() {
+                return String::from_utf16_lossy(&exact[..(len - 1) as usize]);
+            }
+            return hkl_iso_code(hkl);
+        }
         String::from_utf16_lossy(&buf[..(len - 1) as usize])
     } else {
         hkl_iso_code(hkl)
@@ -1582,4 +1628,81 @@ pub fn day_progress_metrics() -> (f32, f32, f32, u32) {
         detail.year_ratio,
         detail.remaining_hours,
     )
+}
+
+#[cfg(test)]
+mod battery_presence_tests {
+    use super::battery_presence;
+
+    const NO_BATTERY_FLAG: u8 = 128; // bit 7 set: no system battery.
+    const BATTERY_FLAG: u8 = 2; // bit 1: discharging, a battery is present.
+
+    #[test]
+    fn a_known_charge_reports_the_battery_and_its_level() {
+        let (has_battery, percent) = battery_presence(BATTERY_FLAG, 64);
+        assert!(has_battery);
+        assert_eq!(percent, 64);
+    }
+
+    #[test]
+    fn an_unknown_charge_still_counts_as_a_battery() {
+        // Regression: firmware reporting 255 (unknown) used to classify the
+        // laptop as battery-less, so the Battery widget could not be installed.
+        let (has_battery, percent) = battery_presence(BATTERY_FLAG, 255);
+        assert!(has_battery, "an unknown charge is still a battery");
+        assert_eq!(percent, 0, "an unknown level must not render as 255%");
+    }
+
+    #[test]
+    fn a_desktop_with_no_battery_is_rejected() {
+        let (has_battery, percent) = battery_presence(NO_BATTERY_FLAG, 255);
+        assert!(!has_battery);
+        assert_eq!(percent, 100);
+    }
+
+    #[test]
+    fn a_full_charge_is_accepted() {
+        let (has_battery, percent) = battery_presence(BATTERY_FLAG, 100);
+        assert!(has_battery);
+        assert_eq!(percent, 100);
+    }
+}
+
+#[cfg(test)]
+mod keyboard_locale_tests {
+    use super::{hkl_display_name, hkl_iso_code};
+
+    #[test]
+    fn locale_names_never_panic_across_the_lcid_range() {
+        // Regression: GetLocaleInfoW returns the required size (including the
+        // NUL) when the fixed buffer is too small, which used to slice `buf` out
+        // of bounds. Sweep LCIDs, including invalid ones, so no name can panic.
+        for lcid in [
+            0x0409u32,
+            0x041F,
+            0x0425,
+            0x001F,
+            0x10409,
+            0xFFFF,
+            0xDEAD,
+            u32::from(u16::MAX),
+        ] {
+            let hkl = lcid as isize;
+            let _ = hkl_display_name(hkl);
+            let _ = hkl_iso_code(hkl);
+        }
+    }
+
+    #[test]
+    fn a_known_locale_renders_its_iso_code_and_display_name() {
+        // en-US (0x0409): the ISO 639 code uppercased, plus a non-empty name.
+        assert_eq!(hkl_iso_code(0x0409), "EN");
+        assert_ne!(hkl_display_name(0x0409), "");
+    }
+
+    #[test]
+    fn an_unknown_locale_falls_back_to_the_hex_code() {
+        // An LCID with no locale info falls back to the zero-padded hex code.
+        assert_eq!(hkl_iso_code(0xDEAD), "DEAD");
+    }
 }

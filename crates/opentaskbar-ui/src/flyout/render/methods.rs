@@ -238,6 +238,10 @@ pub fn show_flyout_impl<'a>(
         // popup never shows a doubled outline.
         set_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
     }
+    // On Windows 10, `DWMWA_WINDOW_CORNER_PREFERENCE` is unsupported and leaves
+    // square corner artifacts outside the 8 DIP rounded surface; clip the window
+    // region directly when DWM rounding is unavailable.
+    apply_win10_round_region(hwnd, width_px, height_px, dpi);
 
     let hover_anchor = NEXT_HOVER_ANCHOR.with(|slot| slot.borrow_mut().take());
     let has_live_callback = on_live.is_some();
@@ -321,6 +325,15 @@ pub fn show_flyout_impl<'a>(
         strip_scroll_x: 0,
         process_bounds,
         process_scroll_y: 0,
+        calendar_scroll: calendar::CalendarScroll::default(),
+        scroll_target_y: 0.0,
+        scroll_pos_y: 0.0,
+        process_scroll_target_y: 0.0,
+        process_scroll_pos_y: 0.0,
+        strip_scroll_target_x: 0.0,
+        strip_scroll_pos_x: 0.0,
+        scroll_anim: false,
+        scroll_frame: Instant::now(),
         targets,
         tray_click: TrayClickState::default(),
         hovered_id: None,
@@ -336,6 +349,7 @@ pub fn show_flyout_impl<'a>(
         wireless_battery_frame: Instant::now(),
         row_drag: None,
         dragging_slider: None,
+        last_slider_dispatch: None,
         editing: None,
         editing_all_selected: false,
         revealed_password: None,
@@ -422,15 +436,11 @@ pub fn show_flyout_impl<'a>(
 
     if options.retain_for_external_context_menu {
         HOOK_TARGET.store(hwnd as usize, Ordering::Release);
-        let hook = unsafe {
-            SetWindowsHookExW(
-                WH_MOUSE_LL,
-                Some(external_menu_hook),
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        state.hook = if hook.is_null() { None } else { Some(hook) };
+        state.hook = MouseHook::start("flyout-mouse-hook", external_menu_hook)
+            .inspect_err(|error| {
+                opentaskbar_core::log::warn(format!("Flyout mouse hook: {error}"));
+            })
+            .ok();
     }
 
     let mut quit_code = None;
@@ -478,11 +488,7 @@ pub fn show_flyout_impl<'a>(
         state.dispatch_live(LiveEvent::Closing);
     }
     let selected = state.selected;
-    if let Some(hook) = state.hook.take() {
-        unsafe {
-            UnhookWindowsHookEx(hook);
-        }
-    }
+    drop(state.hook.take());
     // Only the session that armed the #32768 retention hook owns these globals.
     // A nested flyout (e.g. a hover-opened stack running inside this session's
     // modal loop) must not orphan an outer tray flyout's hook by zeroing
@@ -542,4 +548,49 @@ pub fn show_flyout_impl<'a>(
         unsafe { PostQuitMessage(code) };
     }
     selected
+}
+
+fn win10_round_region_diameter(dpi: f32) -> i32 {
+    let scale = if dpi.is_finite() { dpi.max(1.0) } else { 1.0 };
+    (16.0 * scale).round().max(2.0) as i32
+}
+
+pub(crate) fn apply_win10_round_region(hwnd: HWND, width_px: i32, height_px: i32, dpi: f32) {
+    if width_px <= 0 || height_px <= 0 {
+        return;
+    }
+    // Only apply a GDI rounded region on Windows 10 where Win11 DWM corner preference fails.
+    if set_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND) {
+        return;
+    }
+    let diameter = win10_round_region_diameter(dpi);
+    // SAFETY: `CreateRoundRectRgn` returns a GDI region transferred to `SetWindowRgn` on success.
+    unsafe {
+        let rgn = windows_sys::Win32::Graphics::Gdi::CreateRoundRectRgn(
+            0,
+            0,
+            width_px + 1,
+            height_px + 1,
+            diameter,
+            diameter,
+        );
+        if !rgn.is_null() && windows_sys::Win32::Graphics::Gdi::SetWindowRgn(hwnd, rgn, 1) == 0 {
+            windows_sys::Win32::Graphics::Gdi::DeleteObject(rgn);
+        }
+    }
+}
+
+#[cfg(test)]
+mod win10_round_region_tests {
+    use super::win10_round_region_diameter;
+
+    #[test]
+    fn round_region_diameter_scales_with_dpi_and_guards_invalid_input() {
+        assert_eq!(win10_round_region_diameter(1.0), 16);
+        assert_eq!(win10_round_region_diameter(1.25), 20);
+        assert_eq!(win10_round_region_diameter(1.5), 24);
+        assert_eq!(win10_round_region_diameter(2.0), 32);
+        assert_eq!(win10_round_region_diameter(0.0), 16);
+        assert_eq!(win10_round_region_diameter(f32::NAN), 16);
+    }
 }

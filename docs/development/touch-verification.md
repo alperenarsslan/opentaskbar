@@ -9,7 +9,7 @@
 All paths are Rust-only, from the workspace root:
 
 - `crates/opentaskbar-ui/src/touch.rs`: pure gesture state machine (tap, long-press, drag, pan, flick velocity, two-finger tap, handoff re-anchoring). No Win32; unit-testable in isolation.
-- `crates/opentaskbar-ui/src/touch/win32.rs`: `WM_TOUCH` decoding — `GetTouchInputInfo` batch, palm filter (`TOUCHEVENTF_PALM`), batch-relative clock, `ScreenToClient` into client DIPs plus raw screen pixels.
+- `crates/opentaskbar-ui/src/touch/win32.rs`: `WM_TOUCH` decoding: `GetTouchInputInfo` batch, palm filter (`TOUCHEVENTF_PALM`), batch-relative clock, `ScreenToClient` into client DIPs plus raw screen pixels.
 - `crates/opentaskbar-app/src/dock/run.rs`, `crates/opentaskbar-app/src/dock/dynamic_island/render.rs`, `crates/opentaskbar-ui/src/flyout/render/methods.rs`: `RegisterTouchWindow(hwnd, TWF_FINETOUCH)` on each surface; failure is non-fatal (OS touch→mouse emulation remains).
 - `crates/opentaskbar-app/src/dock/messages/input.rs`: dock `handle_touch`, two-finger pan, flick projection into `scroll_target` (bounded, animated by the existing `WM_APP_VSYNC` easing), `clear_pointer_press` on the second finger, `SetCursorPos` on every contact so `GetCursorPos`-based code (resize drag, hover) stays correct.
 - `crates/opentaskbar-app/src/dock/dynamic_island/input/pointer.rs`: island `handle_touch`; two-finger pan unused (the island pages with a single-finger swipe), second finger clears the press via `handle_capture_changed`.

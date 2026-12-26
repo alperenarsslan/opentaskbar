@@ -278,13 +278,13 @@ fn awake_icon_color_uses_yellow_for_timed_and_red_for_unlimited() {
         assert_ne!(off, timed);
         assert_ne!(off, unlimited);
 
-        // Timed uses warm yellow/amber accent; unlimited is clearly red.
-        assert!(timed.0 > 180 && timed.1 > 100 && timed.2 < 60);
-        assert!(
-            unlimited.0 > 200
-                && u16::from(unlimited.0) > u16::from(unlimited.1) * 2
-                && u16::from(unlimited.0) > u16::from(unlimited.2) * 2
-        );
+        // Both modes need distinct warm hues and readable ink on the actual surface.
+        assert!(timed.0 > timed.1 && u16::from(timed.1) > 2 * u16::from(timed.2));
+        assert!(u16::from(unlimited.0) > 2 * u16::from(unlimited.1.max(unlimited.2)));
+        let rgb = |(r, g, b)| opentaskbar_design::tokens::Rgba::from_rgb(r, g, b);
+        for ink in [timed, unlimited] {
+            assert!(rgb(ink).contrast_ratio(rgb(pal.surface)) >= 4.5);
+        }
         assert_eq!(
             mood_accent(CaffeineMood::ActiveIndefinite, is_dark),
             if is_dark {

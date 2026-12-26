@@ -12,16 +12,13 @@ fn tray_flyout_options_arm_external_native_menu_retention() {
 
 #[test]
 fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
-    let pins = Vec::new();
-    let loading =
-        build_tray_flyout_spec(TrayView::Manage, None, &TrayDiscoveryState::Loading, &pins);
+    let loading = build_tray_flyout_spec(None, &TrayDiscoveryState::Loading);
     assert!(loading.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text) if text == loc::t(loc::Key::QuickLoading)
     )));
 
-    let unavailable =
-        build_tray_flyout_spec(TrayView::Manage, None, &TrayDiscoveryState::Failed, &pins);
+    let unavailable = build_tray_flyout_spec(None, &TrayDiscoveryState::Failed);
     assert!(unavailable.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text) if text == loc::t(loc::Key::SystemDataUnavailable)
@@ -32,12 +29,7 @@ fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
         rows: Vec::new(),
         icons: HashMap::new(),
     };
-    let ready = build_tray_flyout_spec(
-        TrayView::Manage,
-        Some(&empty),
-        &TrayDiscoveryState::Loading,
-        &pins,
-    );
+    let ready = build_tray_flyout_spec(Some(&empty), &TrayDiscoveryState::Loading);
     assert!(ready.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text) if text == loc::t(loc::Key::TrayEmpty)
@@ -76,28 +68,18 @@ fn tray_double_click_survives_refresh_of_the_same_icon() {
         tray_uid: Some(2),
         ..first.clone()
     };
-    for view in [TrayView::Grid, TrayView::Manage] {
-        assert_double_click_survives_refresh(&first, &second, view);
-    }
-}
-
-fn assert_double_click_survives_refresh(
-    first: &BackgroundApp,
-    second: &BackgroundApp,
-    view: TrayView,
-) {
     let spec_for = |apps: &[BackgroundApp]| {
         let snapshot = TrayFlyoutSnapshot {
             apps: apps.to_vec(),
             rows: build_tray_flyout_rows(apps, &[], false),
             icons: HashMap::new(),
         };
-        build_tray_flyout_spec(view, Some(&snapshot), &TrayDiscoveryState::Loading, &[])
+        build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading)
     };
     let initial = spec_for(&[first.clone(), second.clone()]);
     let refreshed = spec_for(&[second.clone(), first.clone()]);
-    let first_id = APP_ROW_ID_BASE;
-    let second_id = APP_ROW_ID_BASE + APP_ROW_ID_STRIDE;
+    let first_id = APP_ICON_ID_BASE;
+    let second_id = APP_ICON_ID_BASE + 1;
     let mut clicks = flyout::TrayClickState::default();
 
     clicks.press(Some(first_id), false);
@@ -126,7 +108,7 @@ fn assert_double_click_survives_refresh(
 
     // A removed or ambiguous registration must not continue the previous click.
     for next in [
-        spec_for(std::slice::from_ref(second)),
+        spec_for(std::slice::from_ref(&second)),
         spec_for(&[first.clone(), first.clone()]),
     ] {
         clicks.press(Some(first_id), false);
@@ -288,48 +270,13 @@ fn an_empty_registry_does_not_turn_windows_into_notification_icons() {
 }
 
 #[test]
-fn app_row_ids_follow_the_four_action_stride() {
-    // open | pin | stop | close — contiguous ids per row, never overlapping.
-    for i in 0..8u32 {
-        let base = APP_ROW_ID_BASE + i * APP_ROW_ID_STRIDE;
-        assert_eq!(
-            app_row_ids(base),
-            (base, base + 1, base + 2, base + 3),
-            "row {i} must allocate four distinct action ids"
-        );
-        if i > 0 {
-            let prev = app_row_ids(base - APP_ROW_ID_STRIDE).3;
-            assert!(prev < app_row_ids(base).0, "rows must not share ids");
-        }
+fn icon_ids_map_back_to_their_row_and_nothing_else_does() {
+    for index in 0..200_usize {
+        assert_eq!(app_icon_index(APP_ICON_ID_BASE + index as u32), Some(index));
     }
-    // Footer ButtonBar ids (1, 2) and native-menu ids (>= 5000) are outside the row range.
-    const {
-        assert!(APP_ROW_ID_BASE > 2);
-        assert!(5_000 > APP_ROW_ID_BASE + APP_ROW_ID_STRIDE * 100);
+    for id in [0, 1, 4, APP_ICON_ID_BASE - 1] {
+        assert_eq!(app_icon_index(id), None);
     }
-}
-
-#[test]
-fn app_row_id_decoding_recovers_row_and_action_without_collisions() {
-    for i in 0..8usize {
-        let base = APP_ROW_ID_BASE + i as u32 * APP_ROW_ID_STRIDE;
-        let (open, pin, stop, close) = app_row_ids(base);
-        assert_eq!(decode_app_row_id(open), Some((i, APP_ROW_OPEN_OFFSET)));
-        assert_eq!(decode_app_row_id(pin), Some((i, APP_ROW_PIN_OFFSET)));
-        assert_eq!(decode_app_row_id(stop), Some((i, APP_ROW_STOP_OFFSET)));
-        assert_eq!(decode_app_row_id(close), Some((i, APP_ROW_CLOSE_OFFSET)));
-    }
-    // Ids below the row base (footer) and the native-menu remap are not row ids.
-    assert_eq!(decode_app_row_id(0), None);
-    assert_eq!(decode_app_row_id(1), None);
-    assert_eq!(decode_app_row_id(2), None);
-    assert_eq!(decode_app_row_id(99), None);
-    // Native command ids are deliberately not special-cased by the pure decoder;
-    // the context-menu handler resolves them separately from the native map.
-    assert_eq!(
-        decode_app_row_id(5_000),
-        Some((((5_000 - APP_ROW_ID_BASE) / APP_ROW_ID_STRIDE) as usize, 0))
-    );
 }
 
 #[test]
@@ -941,6 +888,7 @@ fn opentaskbar_helper_processes_are_not_background_apps() {
     assert!(super::is_own_process(
         r"D:\projects\OpenTaskbar\artifacts\release\OpenTaskbar-x64.exe"
     ));
+    assert!(super::is_own_process(r"D:\Portable\OpenTaskbar-x86.exe"));
     assert!(super::is_own_process(
         r"C:\Program Files\OpenTaskbar\OpenTaskbar-arm64.exe"
     ));
@@ -957,6 +905,7 @@ fn opentaskbar_helper_processes_are_not_background_apps() {
         r"C:\Program Files\Other\OpenTaskbarHelper.exe"
     ));
     assert!(!super::is_own_process(r"C:\Program Files\Other\notes.exe"));
+    assert!(!super::is_own_process(r"C:\Apps\Other-x86.exe"));
 }
 
 #[test]
@@ -1033,112 +982,52 @@ fn snapshot_of(apps: Vec<BackgroundApp>) -> TrayFlyoutSnapshot {
     }
 }
 
-fn button_ids(spec: &FlyoutSpec) -> Vec<u32> {
-    spec.blocks
-        .iter()
-        .filter_map(|block| match block {
-            FlyoutBlock::ButtonBar(buttons) => Some(buttons),
-            _ => None,
-        })
-        .flatten()
-        .map(|button| button.id)
-        .collect()
-}
-
 #[test]
-fn grid_view_has_no_heading_and_two_actions_below_the_icons() {
+fn the_flyout_is_one_icon_grid_without_heading_or_buttons() {
     let snapshot = snapshot_of(vec![
         named_app("Alpha", 1, None),
         named_app("Beta", 1, None),
     ]);
-    let spec = build_tray_flyout_spec(
-        TrayView::default(),
-        Some(&snapshot),
-        &TrayDiscoveryState::Loading,
-        &[],
-    );
+    let spec = build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading);
     assert_eq!(spec.title, "");
     assert_eq!(spec.subtitle, None);
     assert!(matches!(
         spec.blocks.as_slice(),
-        [
-            FlyoutBlock::TrayIconGrid(cells),
-            FlyoutBlock::Separator,
-            FlyoutBlock::ButtonBar(_),
-        ] if cells.len() == 2
+        [FlyoutBlock::TrayIconGrid(cells)] if cells.len() == 2
     ));
-    assert_eq!(button_ids(&spec), [MANAGE_APPS_ID, WINDOWS_TRAY_ID]);
 }
 
 #[test]
-fn grid_keeps_the_actions_while_loading_unavailable_or_empty() {
+fn a_single_note_stands_in_for_the_grid_while_there_is_nothing_to_show() {
     let empty = snapshot_of(Vec::new());
     for (snapshot, state, key) in [
         (None, TrayDiscoveryState::Loading, "QuickLoading"),
         (None, TrayDiscoveryState::Failed, "SystemDataUnavailable"),
         (Some(&empty), TrayDiscoveryState::Loading, "TrayEmpty"),
     ] {
-        let spec = build_tray_flyout_spec(TrayView::Grid, snapshot, &state, &[]);
-        assert_eq!(
-            spec.blocks.first(),
-            Some(&FlyoutBlock::Note(Cow::Borrowed(loc::t(key))))
-        );
-        assert_eq!(button_ids(&spec), [MANAGE_APPS_ID, WINDOWS_TRAY_ID]);
+        let spec = build_tray_flyout_spec(snapshot, &state);
+        assert_eq!(spec.blocks, [FlyoutBlock::Note(Cow::Borrowed(loc::t(key)))]);
     }
 }
 
 #[test]
-fn view_switches_only_on_its_two_buttons() {
-    assert_eq!(TrayView::default(), TrayView::Grid);
-    assert_eq!(
-        TrayView::selected_by(MANAGE_APPS_ID),
-        Some(TrayView::Manage)
-    );
-    assert_eq!(TrayView::selected_by(SHOW_GRID_ID), Some(TrayView::Grid));
-    for id in [
-        TASK_MANAGER_ID,
-        WINDOWS_TRAY_ID,
-        APP_ROW_ID_BASE,
-        APP_ROW_ID_BASE + 1,
-    ] {
-        assert_eq!(TrayView::selected_by(id), None);
-    }
-}
-
-#[test]
-fn manage_view_is_the_list_with_a_way_back_to_the_grid() {
-    let snapshot = snapshot_of(vec![named_app("Alpha", 1, None)]);
-    let spec = build_tray_flyout_spec(
-        TrayView::Manage,
-        Some(&snapshot),
-        &TrayDiscoveryState::Loading,
-        &[],
-    );
-    assert_eq!(spec.title, loc::t(loc::Key::TrayApps));
-    assert_eq!(
-        spec.subtitle,
-        Some(loc::t(loc::Key::TrayAppsRunningOne).to_owned())
-    );
+fn stop_feedback_appears_below_the_grid() {
+    let state = Mutex::new(TrayDiscoveryState::Ready(snapshot_of(vec![named_app(
+        "Alpha", 1, None,
+    )])));
+    let status = Mutex::new(StopStatus {
+        running: None,
+        last: Some(("Alpha".to_owned(), StopOutcome::Stopped)),
+    });
+    let spec = build_live_tray_spec(&state, &status);
     assert!(matches!(
         spec.blocks.as_slice(),
-        [
-            FlyoutBlock::HeaderAction {
-                id: SHOW_GRID_ID,
-                ..
-            },
-            FlyoutBlock::AppRow {
-                id: APP_ROW_ID_BASE,
-                ..
-            },
-            FlyoutBlock::Separator,
-            FlyoutBlock::ButtonBar(_),
-        ]
+        [FlyoutBlock::TrayIconGrid(_), FlyoutBlock::Note(_)]
     ));
-    assert_eq!(button_ids(&spec), [TASK_MANAGER_ID, WINDOWS_TRAY_ID]);
 }
 
 #[test]
-fn grid_cells_follow_the_list_order_and_share_its_open_ids() {
+fn grid_icons_follow_the_row_order_with_pins_first() {
     let apps = vec![
         named_app("Alpha", 1, None),
         named_app("Beta", 1, None),
@@ -1150,31 +1039,13 @@ fn grid_cells_follow_the_list_order_and_share_its_open_ids() {
         apps,
         icons: HashMap::new(),
     };
-    let state = TrayDiscoveryState::Loading;
-    let grid = build_tray_flyout_spec(TrayView::Grid, Some(&snapshot), &state, &pins);
-    let list = build_tray_flyout_spec(TrayView::Manage, Some(&snapshot), &state, &pins);
-    let Some(FlyoutBlock::TrayIconGrid(cells)) = grid.blocks.first() else {
-        panic!("grid view starts with the icon grid");
-    };
-    let rows: Vec<_> = list
-        .blocks
-        .iter()
-        .filter_map(|block| match block {
-            FlyoutBlock::AppRow {
-                id,
-                identity,
-                title,
-                ..
-            } => Some((*id, identity.clone(), title.clone())),
-            _ => None,
-        })
-        .collect();
-    let from_grid: Vec<_> = cells
-        .iter()
-        .map(|cell| (cell.id, cell.identity.clone(), cell.name.clone()))
-        .collect();
-    assert_eq!(from_grid, rows);
-    assert_eq!(cells[0].name, "Gamma");
+    let cells = tray_grid_cells(&snapshot, &[]);
+    let names: Vec<_> = cells.iter().map(|cell| cell.name.as_str()).collect();
+    assert_eq!(names, ["Gamma", "Alpha", "Beta"]);
+    for (index, (cell, row)) in cells.iter().zip(&snapshot.rows).enumerate() {
+        assert_eq!(app_icon_index(cell.id), Some(index));
+        assert_eq!(cell.identity, Some(row.gesture_identity()));
+    }
 }
 
 #[test]
@@ -1192,34 +1063,39 @@ fn icons_sharing_an_app_name_are_named_by_their_own_tooltip() {
 }
 
 #[test]
-fn grid_actions_stack_only_when_a_translation_is_too_long() {
-    let side_by_side = tray_grid_actions("Manage apps", "Windows tray");
-    assert!(matches!(
-        side_by_side.as_slice(),
-        [FlyoutBlock::ButtonBar(buttons)] if buttons.len() == 2
-            && buttons.iter().all(|button| !button.full_width)
-    ));
+fn transparent_flashing_tray_icon_falls_back_to_visible_artwork() {
+    use opentaskbar_platform::icon_cache::RawIcon;
 
-    for (manage, system_tray) in [
-        ("Gérer les apps", "Zone de notification Windows"),
-        ("Gerenciar apps", "Área de notificação do Windows"),
-    ] {
-        let stacked = tray_grid_actions(manage, system_tray);
-        let [
-            FlyoutBlock::ButtonBar(first),
-            FlyoutBlock::ButtonBar(second),
-        ] = stacked.as_slice()
-        else {
-            panic!("long labels get one row each");
-        };
-        for (bar, id, label) in [
-            (first, MANAGE_APPS_ID, manage),
-            (second, WINDOWS_TRAY_ID, system_tray),
-        ] {
-            assert_eq!(bar.len(), 1);
-            assert_eq!(bar[0].id, id);
-            assert_eq!(bar[0].label, label);
-            assert!(bar[0].full_width);
-        }
-    }
+    let blank = RawIcon {
+        width: 2,
+        height: 2,
+        pixels: vec![0; 16].into(),
+    };
+    let visible = RawIcon {
+        width: 2,
+        height: 2,
+        pixels: vec![255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].into(),
+    };
+    assert!(!super::has_visible_pixels(&blank));
+    assert!(super::has_visible_pixels(&visible));
+}
+
+#[test]
+fn tray_owner_is_found_when_the_app_uses_its_window_handle_as_icon_uid() {
+    let windows = [(7, 100), (7, 200)];
+    // The recorded uid wins when a window still owns it.
+    let recorded = |hwnd: usize, uid: u32| (hwnd, uid) == (100, 5);
+    assert_eq!(
+        registered_tray_owner(&windows, 5, recorded),
+        Some((7, 100, 5))
+    );
+    // Per-run uid: the registry holds the handle of an earlier run.
+    let per_run = |hwnd: usize, uid: u32| (hwnd, uid) == (200, 200);
+    assert_eq!(
+        registered_tray_owner(&windows, 5, per_run),
+        Some((7, 200, 200))
+    );
+    // No icon at all, and an ambiguous owner, stay hidden.
+    assert_eq!(registered_tray_owner(&windows, 5, |_, _| false), None);
+    assert_eq!(registered_tray_owner(&windows, 5, |_, uid| uid == 5), None);
 }

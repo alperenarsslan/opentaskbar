@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — Windows용 Dock(macOS와 같은 독)" width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: Windows용 Dock(macOS와 같은 독)" width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar는 Windows 작업 표시줄을 앱 아이콘의 플로팅 열로 대체합니다. 아이콘에 마우스를 올리면 커지고, 클릭하면 앱이 열립니다. Windows 10 및 11에서 작동하며 Microsoft Store에서도 받을 수 있습니다. 원하는 폴더에 넣으려면 MSI 설치 프로그램을 사용하거나 휴대용 EXE를 그냥 실행하세요 — 어느 쪽도 관리자 권한이 필요하지 않습니다.
+OpenTaskbar는 Windows 작업 표시줄을 앱 아이콘의 플로팅 열로 대체합니다. 아이콘에 마우스를 올리면 커지고, 클릭하면 앱이 열립니다. Windows 10 및 11에서 작동하며 Microsoft Store에서도 받을 수 있습니다. 원하는 폴더에 넣으려면 MSI 설치 프로그램을 사용하거나 휴대용 EXE를 그냥 실행하세요, 어느 쪽도 관리자 권한이 필요하지 않습니다.
 
 ## 할 수 있는 것
 
@@ -31,7 +31,7 @@ OpenTaskbar는 Windows 작업 표시줄을 앱 아이콘의 플로팅 열로 대
 - **앱을 손 닿는 곳에 두기.** 앱을 독으로 드래그해 고정합니다. 아이콘을 옮기고, 관련 앱을 그룹으로 묶거나 폴더 스택을 만듭니다. 아이콘을 독에서 드래그해 빼면 고정이 해제됩니다.
 - **Windows 컨트롤에 접근하기.** 시작, 검색, 작업 보기, 휴지통에는 각자 버튼이 있습니다. 시작, 검색, 작업 보기 아이콘에 개별 색상을 주거나 테마에 맞춰 두세요. 휴지통은 앱 아이콘과 같은 크기이며 그들처럼 확대되고 애니메이션됩니다. 앱을 마우스 오른쪽 버튼으로 클릭하면 Windows 점프 목록(고정된 작업 및 최근 파일)이 표시됩니다.
 - **원할 때 숨기기.** 항상 표시, 창에 가려질 때 숨기기, 마우스를 가장자리로 옮길 때까지 숨기기 중 선택하세요. 전체 화면 게임과 비디오를 방해하지 않기도 합니다.
-- **내 것으로 만들기.** 화면 아래쪽, 왼쪽, 오른쪽으로 옮기고; 크기, 모서리, 투명도를 변경하고; 열두 가지 색상 테마 중 하나를 고르거나 나만의 것을 추가하세요. 독을 훨씬 작거나 크게 만들고, 아이콘은 별도로 크기를 정하고 서로 가깝게 당기세요 — [독 맞춤 설정](#독-맞춤-설정)을 참조하세요. 앱 아이콘까지 바꿀 수도 있습니다 — [테마](docs/guides/themes.md)를 참조하세요.
+- **내 것으로 만들기.** 화면 아래쪽, 왼쪽, 오른쪽으로 옮기고; 크기, 모서리, 투명도를 변경하고; 열두 가지 색상 테마 중 하나를 고르거나 나만의 것을 추가하세요. 독을 훨씬 작거나 크게 만들고, 아이콘은 별도로 크기를 정하고 서로 가깝게 당기세요, [독 맞춤 설정](#독-맞춤-설정)을 참조하세요. 앱 아이콘까지 바꿀 수도 있습니다, [테마](docs/guides/themes.md)를 참조하세요.
 - **아이콘 애니메이션하기.** 아이콘이 얼마나 확대될지 조정하고, 앱을 가리킬 때, 열 때, 복원할 때, 닫을 때, 또는 앱의 주의가 필요할 때 일어날 일을 선택하세요.
 - **유용한 것을 한눈에 보기.** 카탈로그에는 시계 및 날짜, 날씨, 하루 진행, 스톱워치, 카운트다운, 시스템 통계, 네트워크 속도, 배터리, 블루투스 배터리, 저장소, 아홉 개의 AI 할당량 제공업체, 미디어, 오디오, 빠른 설정, 키보드 레이아웃, 집중, 스크린샷을 포함한 62개의 내장 위젯(독 전용 도우미 Folder Stacks와 App Groups, 셸 동작인 바탕 화면 표시를 포함해 총 65개)이 표시됩니다. 동적으로 로드되는 [사용자 지정 위젯](docs/guides/custom-widgets.md)도 추가할 수 있습니다. **컴팩트 AI 사용량**을 켜면 각 AI 할당량이 로고와 5시간 한도에 남은 양으로 줄어듭니다. 가리키면 확장됩니다. **컴팩트 미디어**는 미디어 위젯에도 같은 일을 합니다. 앨범 아트와 음악에 맞춰 움직이는 음파로 축소되고, 제목, 아티스트, 남은 시간으로 열립니다.
 - **화면 전체 사용하기.** 독이 아래쪽에 있으면 최대화된 창이 Windows 작업 표시줄보다 독이 짧더라도 독 바로 위에서 끝나고, 독 크기를 변경하면 함께 따라옵니다.
@@ -89,7 +89,7 @@ OpenTaskbar는 Windows 작업 표시줄을 앱 아이콘의 플로팅 열로 대
 1. [GitHub Releases](https://github.com/alztrk/opentaskbar/releases)로 이동해 MSI 설치 프로그램을 다운로드하세요: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi)(대부분의 PC) 또는 [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi)(32비트 Windows).
 2. 더블클릭하고 **Destination Folder** 페이지에서 원하는 폴더를 고르세요. 현재 사용자용으로만 설치되고, 시작 메뉴 바로 가기를 추가하며, 설정 → 앱에서 제거할 수 있습니다. 관리자 권한이나 추가 소프트웨어가 필요 없습니다.
 
-아무것도 설치하지 않는 것을 선호하시나요? 대신 [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe)(또는 x86 빌드)를 다운로드해 더블클릭하세요 — 둔 곳에서 그대로 실행됩니다. 휴대용 빌드는 새 버전을 스스로 확인합니다. 릴리스에는 휴대용 ZIP, Store 준비가 된 MSIX 패키지, 검증을 위한 `checksums.txt`(SHA-256)도 포함됩니다.
+아무것도 설치하지 않는 것을 선호하시나요? 대신 [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe)(또는 x86 빌드)를 다운로드해 더블클릭하세요, 둔 곳에서 그대로 실행됩니다. 휴대용 빌드는 새 버전을 스스로 확인합니다. 릴리스에는 휴대용 ZIP, Store 준비가 된 MSIX 패키지, 검증을 위한 `checksums.txt`(SHA-256)도 포함됩니다.
 
 Windows 10(버전 2004 이상) 또는 Windows 11이 필요합니다. 언어 변환, 자동 배포, 패키지 관리자 관련 내용은 [설치](docs/guides/installing.md)를 참조하세요. 공식 배포 채널과 타사 카탈로그 상태는 [배포 및 이용 가능성](docs/guides/distribution.md)을 참조하세요.
 
@@ -97,12 +97,12 @@ Windows 10(버전 2004 이상) 또는 Windows 11이 필요합니다. 언어 변�
 
 ## 개인정보 보호 및 라이선스
 
-OpenTaskbar는 당신에 대한 어떤 것도 수집하지 않습니다. 휴대용 빌드는 기본적으로 업데이트를 확인합니다. 검사를 원하지 않으면 설정에서 끄세요. 그렇지 않으면 날씨처럼 필요한 기능을 켤 때만 온라인에 접속하며, 자격 증명은 컴퓨터에 그대로 남습니다. [PRIVACY.md](PRIVACY.md)를 참조하세요. MIT 라이선스 하에 무료입니다 — [LICENSE](LICENSE)를 참조하세요.
+OpenTaskbar는 당신에 대한 어떤 것도 수집하지 않습니다. 휴대용 빌드는 기본적으로 업데이트를 확인합니다. 검사를 원하지 않으면 설정에서 끄세요. 그렇지 않으면 날씨처럼 필요한 기능을 켤 때만 온라인에 접속하며, 자격 증명은 컴퓨터에 그대로 남습니다. [PRIVACY.md](PRIVACY.md)를 참조하세요. MIT 라이선스 하에 무료입니다, [LICENSE](LICENSE)를 참조하세요.
 
 <details>
 <summary><strong>기술 세부 정보(개발자용)</strong></summary>
 
-버전 **v0.3.6-stable**(안정 채널; 개발 릴리스는 `vX.Y.Z-<8자 Git HEAD SHA>`를 사용합니다). 저장소 루트는 Cargo 워크스페이스입니다. 아래의 모든 명령은 그곳에서 실행하세요.
+버전 **v0.3.8-stable**(안정 채널; 개발 릴리스는 `vX.Y.Z-<8자 Git HEAD SHA>`를 사용합니다). 저장소 루트는 Cargo 워크스페이스입니다. 아래의 모든 명령은 그곳에서 실행하세요.
 
 ### 빌드하고 확인하기
 

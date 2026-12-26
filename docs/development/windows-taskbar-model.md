@@ -10,7 +10,7 @@
 
 ---
 
-## Bölüm 1 — Windows görev çubuğu gerçekte nasıl çalışıyor?
+## Bölüm 1: Windows görev çubuğu gerçekte nasıl çalışıyor?
 
 ### 1.1 `Shell_TrayWnd` ve bildirim alanı
 
@@ -86,7 +86,7 @@ Değer değişmediyse `SetWindowPos` çağrısını atlamak gerekir; aksi halde 
 
 ---
 
-## Bölüm 2 — Rust uygulamasının haritası
+## Bölüm 2: Rust uygulamasının haritası
 
 | Windows mekanizması | Rust koddaki yeri | Davranış |
 | :--- | :--- | :--- |
@@ -133,7 +133,7 @@ Yerleşim API'si fiziksel anchor dikdörtgeniyle bu değişikliği destekler.
 
 ---
 
-## Bölüm 3 — Neden tekrar tekrar aynı sınıf hatalar çıkıyor?
+## Bölüm 3: Neden tekrar tekrar aynı sınıf hatalar çıkıyor?
 
 Üç yaygın görünüm aynı kök sorunun farklı yüzleridir:
 
@@ -158,7 +158,7 @@ etrafında toplanmıştır.
 
 ---
 
-## Bölüm 4 — Mevcut sağlamlaştırma kontrolleri
+## Bölüm 4: Mevcut sağlamlaştırma kontrolleri
 
 ### Kurtarma (P0)
 
@@ -195,7 +195,7 @@ etrafında toplanmıştır.
 
 ---
 
-## Bölüm 5 — Kaynaklar
+## Bölüm 5: Kaynaklar
 
 **Notification area / Shell_NotifyIcon**
 - https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyiconw
@@ -222,7 +222,7 @@ etrafında toplanmıştır.
 
 ---
 
-## Bölüm 6 — Doğrulama ve kanıt
+## Bölüm 6: Doğrulama ve kanıt
 
 Tüm komutlar **kök workspace'ten** çalıştırılır; canlı kabuğu değiştiren bir test yoktur.
 Deterministik testler Explorer'ı kapatıp açmaz, `TaskbarCreated` yayınlamaz ve HKCU'ya yazmaz.

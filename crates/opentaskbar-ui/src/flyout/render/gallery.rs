@@ -175,7 +175,7 @@ impl Pen<'_, '_> {
         &mut self,
         top: f32,
         glyph: u16,
-        tone: Rgb,
+        _tone: Rgb,
         title: &str,
         right_text: Option<&str>,
         select: Option<&GallerySelect>,
@@ -188,8 +188,7 @@ impl Pen<'_, '_> {
             } else {
                 HEAD_HEIGHT
             } * k;
-        let color = self.ctx.accent_color(tone, 1.0);
-        self.glyph(glyph, (left, top, left + 20.0 * k, bottom), 20.0, color);
+
         let title_right = match (select, right_text) {
             (Some(select), _) => right - (select.width + 8.0) * k,
             (None, Some(text)) => {
@@ -197,13 +196,12 @@ impl Pen<'_, '_> {
             }
             (None, None) => right,
         };
-        self.text(
+        self.ctx.draw_flyout_header(
+            self.d2d,
+            glyph,
             title,
-            (left + 30.0 * k, top, title_right, bottom),
-            15.82,
-            SEMI,
-            TextAlign::Start,
-            GalleryInk::Text,
+            None,
+            (left, top, title_right, bottom),
         );
         if let Some(select) = select {
             self.select(select, top);
@@ -218,9 +216,10 @@ impl Pen<'_, '_> {
         let fill = if self.ctx.is_hot(select.id) {
             self.ctx.btn_hover_bg
         } else {
-            self.ctx.well_bg
+            self.ctx.btn_bg
         };
-        self.boxed((left, top, right, bottom), 8.0, fill, self.ctx.line_col);
+        self.d2d
+            .fill_rrect(left, top, right, bottom, (bottom - top) * 0.5, fill);
         self.text(
             &select.value,
             (left + 12.0 * k, top, right - 24.0 * k, bottom),
@@ -512,7 +511,7 @@ impl Pen<'_, '_> {
             let color = if hot {
                 d2d_rgba(self.ctx.mint, 1.0)
             } else {
-                d2d_rgba(self.ctx.palette.widget_accent, 0.44)
+                d2d_rgba(self.ctx.palette.widget_accent, 0.78)
             };
             let base = plot_bottom - k;
             let r = (4.0 * k).min(bar_w * 0.5).min(h * 0.5);
@@ -733,33 +732,29 @@ impl Pen<'_, '_> {
         let k = self.k;
         let (left, right) = (self.left, self.right);
         let bottom = top + BUTTON_HEIGHT * k;
-        let (fill, border, ink) = if pressed {
-            (
-                d2d_rgba(self.ctx.palette.selected_fill, 1.0),
-                d2d_rgba(self.ctx.palette.selected_stroke, 0.46),
-                GalleryInk::Tint(self.ctx.palette.selected_fg),
-            )
-        } else if self.ctx.is_hot(id) {
-            (self.ctx.btn_hover_bg, self.ctx.line_col, GalleryInk::Text)
-        } else {
-            (self.ctx.btn_bg, self.ctx.line_col, GalleryInk::Text)
-        };
-        self.boxed((left, top, right, bottom), 8.0, fill, border);
-        self.text(
+        let ink = self.ctx.draw_primary_button(
+            self.d2d,
+            (left, top, right, bottom),
+            None,
+            false,
+            self.ctx.is_hot(id),
+        );
+        let inset = if pressed { 30.0 } else { 12.0 } * k;
+        self.d2d.draw_text(
             label,
-            (left + 12.0 * k, top, right - 12.0 * k, bottom),
-            14.0,
-            DWRITE_FONT_WEIGHT_MEDIUM,
+            d2d_rect(left + inset, top, right - inset, bottom),
+            14.0 * k,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
             TextAlign::Center,
             ink,
+            false,
         );
         if pressed {
-            let color = self.ink(ink);
             self.glyph(
                 0xE73E,
                 (right - 28.0 * k, top, right - 12.0 * k, bottom),
                 14.0,
-                color,
+                ink,
             );
         }
     }

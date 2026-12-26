@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — en dock för Windows, som den i macOS." width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: en dock för Windows, som den i macOS." width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar ersätter aktivitetsfältet i Windows med en flytande rad av appikoner. Håll muspekaren över en ikon och den växer; klicka på den och appen öppnas. Det fungerar på Windows 10 och 11. Hämta det från [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8), använd MSI-installationsprogrammet för att lägga det i vilken mapp du vill, eller kör bara den portabla EXE-filen — inget av alternativen kräver administratörsbehörighet.
+OpenTaskbar ersätter aktivitetsfältet i Windows med en flytande rad av appikoner. Håll muspekaren över en ikon och den växer; klicka på den och appen öppnas. Det fungerar på Windows 10 och 11. Hämta det från [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8), använd MSI-installationsprogrammet för att lägga det i vilken mapp du vill, eller kör bara den portabla EXE-filen, inget av alternativen kräver administratörsbehörighet.
 
 ## Vad du kan göra med den
 
@@ -31,7 +31,7 @@ OpenTaskbar ersätter aktivitetsfältet i Windows med en flytande rad av appikon
 - **Håll dina appar nära till hands.** Dra en app till dockan för att fästa den. Flytta runt ikoner, lägg relaterade appar i en grupp eller skapa en mappstapel. Dra en ikon från dockan för att lossa den.
 - **Nå Windows-kontroller.** Start, Sök, Aktivitetsvy och Papperskorgen har egna knappar. Ge ikonerna för Start, Sök och Aktivitetsvy egna färger, eller låt dem följa ditt tema. Papperskorgen har samma storlek som dina appikoner och förstoras och animeras på samma sätt. Högerklicka på en app för att se dess hopplista i Windows (fästa uppgifter och senaste filer).
 - **Dölj det när du vill.** Välj att ha det alltid synligt, dölja det när ett fönster täcker det, eller dölja det tills du flyttar musen till dess kant. Det flyttar också undan för spel och videor i helskärm.
-- **Gör den till din egen.** Flytta den till skärmens nedre kant, vänster eller höger; ändra storlek, hörn och genomskinlighet; välj ett av tolv färgteman eller lägg till ditt eget. Gör dockan mycket mindre eller större, ändra storlek på dess ikoner separat och dra dem närmare varandra — se [Anpassa din dock](#anpassa-din-dock). Du kan till och med byta appikonerna — se [Teman](docs/guides/themes.md).
+- **Gör den till din egen.** Flytta den till skärmens nedre kant, vänster eller höger; ändra storlek, hörn och genomskinlighet; välj ett av tolv färgteman eller lägg till ditt eget. Gör dockan mycket mindre eller större, ändra storlek på dess ikoner separat och dra dem närmare varandra, se [Anpassa din dock](#anpassa-din-dock). Du kan till och med byta appikonerna, se [Teman](docs/guides/themes.md).
 - **Animera dina ikoner.** Justera hur mycket ikonerna förstoras och välj vad som händer när du pekar på, öppnar, återställer eller stänger en app, eller när en app behöver uppmärksamhet.
 - **Se användbara saker direkt.** 62 inbyggda widgetar visas i katalogen (65 totalt inklusive dock-endast hjälparna Mappstaplar och Appgrupper samt skalåtgärden Visa skrivbordet), bland annat klocka och datum, väder, dagens framsteg, stoppur, nedräkning, systemstatistik, nätverkshastighet, batteri, Bluetooth-batteri, lagring, nio AI-kvotleverantörer, media, ljud, snabba inställningar, tangentbordslayout, fokus, skärmtid, energiläge och skärmbild. Du kan också [lägga till egna widgetar](docs/guides/custom-widgets.md), som laddas dynamiskt. Slå på **Kompakt AI-användning** för att krympa varje AI-kvot till dess logotyp och det som återstår av 5-timmarsgränsen; peka på en för att expandera den. **Kompakt media** gör samma sak för mediewidgeten: den krymper till omslagsbilden och en ljudvåg som rör sig med musiken och öppnas till titel, artist och återstående tid.
 - **Använd hela skärmen.** Med dockan längst ner slutar maximerade fönster precis vid dess överkant, även när dockan är kortare än Windows-aktivitetsfältet, och följer med när du ändrar storlek.
@@ -89,7 +89,7 @@ Själva inställningsfönstret har ett platt, neutralt utseende: små hörn, gr�
 1. Gå till [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) och ladda ner MSI-installationsprogrammet: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (de flesta datorer) eller [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (32-bitars Windows).
 2. Dubbelklicka på den och välj vilken mapp du vill på sidan **Målmapp**. Den installeras endast för din användare, lägger till en genväg i Startmenyn och kan tas bort från Inställningar → Appar. Inga administratörsrättigheter eller extra programvara behövs.
 
-Föredrar du att inte installera något? Ladda ner [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (eller x86-versionen) i stället och dubbelklicka på den — den körs från var du än lägger den. Den portabla versionen söker själv efter nya versioner. Utgåvorna innehåller även en portabel ZIP, ett MSIX-paket redo för Store och `checksums.txt` (SHA-256) för verifiering.
+Föredrar du att inte installera något? Ladda ner [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (eller x86-versionen) i stället och dubbelklicka på den, den körs från var du än lägger den. Den portabla versionen söker själv efter nya versioner. Utgåvorna innehåller även en portabel ZIP, ett MSIX-paket redo för Store och `checksums.txt` (SHA-256) för verifiering.
 
 Du behöver Windows 10 (version 2004 eller senare) eller Windows 11. Se [Installation](docs/guides/installing.md) för språktransformationer, tyst distribution och anteckningar om pakethanterare, och [Distribution](docs/guides/distribution.md) för alla officiella kanaler (Microsoft Store, GitHub Releases, WinGet-källor) och status för tredjepartskataloger.
 
@@ -99,12 +99,12 @@ Om du har problem med att återställa fönster som körs som administratör erb
 
 ## Integritet och licens
 
-OpenTaskbar samlar inte in något om dig. Den portabla versionen söker efter uppdateringar som standard; stäng av det i Inställningar om du inte vill ha sökningen. Annars ansluter det bara till nätet när du slår på en funktion som behöver det, som väder, och dina inloggningsuppgifter stannar på din dator. Se [PRIVACY.md](PRIVACY.md). Det är gratis under MIT-licensen — se [LICENSE](LICENSE).
+OpenTaskbar samlar inte in något om dig. Den portabla versionen söker efter uppdateringar som standard; stäng av det i Inställningar om du inte vill ha sökningen. Annars ansluter det bara till nätet när du slår på en funktion som behöver det, som väder, och dina inloggningsuppgifter stannar på din dator. Se [PRIVACY.md](PRIVACY.md). Det är gratis under MIT-licensen, se [LICENSE](LICENSE).
 
 <details>
 <summary><strong>Tekniska detaljer (för utvecklare)</strong></summary>
 
-Version **v0.3.6-stable** (stabil kanal; utvecklingsversioner använder `vX.Y.Z-<8-character Git HEAD SHA>`). Förrådets rot är en Cargo-arbetsyta; kör alla kommandon nedan därifrån.
+Version **v0.3.8-stable** (stabil kanal; utvecklingsversioner använder `vX.Y.Z-<8-character Git HEAD SHA>`). Förrådets rot är en Cargo-arbetsyta; kör alla kommandon nedan därifrån.
 
 ### Bygg och kontrollera
 

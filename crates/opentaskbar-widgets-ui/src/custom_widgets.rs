@@ -740,7 +740,7 @@ fn in_root_file(root: &Path, candidate: &Path) -> Option<PathBuf> {
 }
 
 /// Trust suffix appended to the manifest hash: `:<rel>=<sha256>,...` for
-/// every in-folder file the sidecar launch depends on — the resolved entry
+/// every in-folder file the sidecar launch depends on, the resolved entry
 /// program and any script/file arguments that live inside the widget folder.
 /// Fails closed if any in-folder entry file cannot be fully hashed.
 fn entry_trust_suffix(
@@ -1888,7 +1888,7 @@ fn request(
             let value: Value = serde_json::from_str(&response).map_err(|e| e.to_string())?;
             // A sidecar may ask for a DPAPI secret in-band; answer it without
             // ever putting the value on a command line or in the log. Out-of-scope names
-            // still get a `secretResult` — with an empty value.
+            // still get a `secretResult`, with an empty value.
             if value.get("cmd").and_then(Value::as_str) == Some("secret") {
                 let name = value
                     .get("name")
@@ -2651,7 +2651,7 @@ pub fn click_widget(id: &str, action_id: u32, settings: &DockSettings) {
         return;
     };
     // A click shares the poll gate: if a poll is active the click is dropped rather than
-    // racing for the pipes, and its reply is applied as an action only — never as a snapshot.
+    // racing for the pipes, and its reply is applied as an action only, never as a snapshot.
     dispatch(
         &sidecar(id),
         id.to_owned(),

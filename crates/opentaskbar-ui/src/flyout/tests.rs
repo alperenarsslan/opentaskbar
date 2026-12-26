@@ -6,16 +6,74 @@ use super::{
     FLYOUT_CLASS_STYLE, FlyoutBlock, FlyoutButton, FlyoutEdge, FlyoutOptions, FlyoutSpec, Instant,
     LiveEvent, LiveOutcome, MENU_CLASS_CACHE_TTL, MENU_CLASS_PROBE, MenuClassProbe, MetricTab,
     POINT, RECT, REOPEN_SUPPRESSION_WINDOW, TrafficColumn, WM_APP_MENU_CANDIDATE, WmCloseAction,
-    anim_interval_for_fps, app_row_targets, blend_rgb, block_height_px_for_width,
-    calendar_weekday_order, draw_gdi_text, flyout_available_height, flyout_origin, format_clock,
-    is_native_menu_class, layout_flyout, live_tick_allowed, live_tick_tag, pack_point,
-    point_in_interactive_plot, post_menu_candidate, preserve_calendar_navigation, pt_in_rect,
-    record_closed, render_spec_to_bgra, resolve_live_outcome, should_suppress_reopen,
-    stays_open_for_external_menu, suppression_window_hit, text_area_height_px, unpack_point,
-    weekday_short_label, wm_close_action,
+    anim_interval_for_fps, blend_rgb, block_height_px_for_width, calendar_weekday_order,
+    draw_gdi_text, flyout_available_height, flyout_origin, format_clock, is_native_menu_class,
+    layout_flyout, live_tick_allowed, live_tick_tag, pack_point, point_in_interactive_plot,
+    post_menu_candidate, preserve_calendar_navigation, record_closed, render_spec_to_bgra,
+    resolve_live_outcome, should_suppress_reopen, stays_open_for_external_menu,
+    suppression_window_hit, text_area_height_px, unpack_point, weekday_short_label,
+    wm_close_action,
 };
 use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_KEYDOWN, WM_PAINT};
+
+#[test]
+fn disabled_glass_paints_a_readable_solid_panel_in_both_themes() {
+    let spec = FlyoutSpec {
+        width_dips: 320.0,
+        title: "".into(),
+        subtitle: None,
+        atmosphere: None,
+        blocks: vec![FlyoutBlock::Note("Reading".into())],
+    };
+    for dark in [false, true] {
+        let mut border = crate::menu::BorderStyle::from_widget_settings(
+            dark,
+            &opentaskbar_core::settings::DockSettings::default(),
+        );
+        border.glass_config.enabled = false;
+        border.glass_mode = true;
+        for dpi in [1.0, 1.25, 1.5, 2.0] {
+            let (width, height, pixels) =
+                render_spec_to_bgra(&spec, dark, dpi, None, Some(border)).unwrap();
+            let center = ((height / 2 * width + width / 2) * 4) as usize;
+            assert_eq!(pixels[center + 3], 255);
+            assert!(pixels[center..center + 3].iter().all(|&c| if dark {
+                c < 100
+            } else {
+                c > 180
+            }));
+        }
+    }
+}
+
+#[test]
+fn traffic_height_tracks_available_rows_at_each_scale() {
+    let column = |samples, total: &str| TrafficColumn {
+        label: "Download".into(),
+        speed: "0 B/s".into(),
+        samples: vec![0.0; samples],
+        total: total.into(),
+        accent: (0, 0, 0),
+    };
+    for (count, total, height) in [
+        (0, "", 49.0),
+        (2, "0 B", 73.0),
+        (3, "", 105.0),
+        (3, "0 B", 129.0),
+    ] {
+        let block = FlyoutBlock::TrafficSplit {
+            left: column(0, ""),
+            right: column(count, total),
+        };
+        for dpi in [1.0_f32, 1.25, 1.5, 2.0] {
+            assert_eq!(
+                block_height_px_for_width(&block, dpi, 300),
+                (height * dpi).round() as i32
+            );
+        }
+    }
+}
 
 #[test]
 fn keyboard_actions_respect_target_type_and_live_slider_values() {
@@ -175,24 +233,6 @@ fn draw_gdi_text_ignores_empty_strings_without_crashing() {
     }
 }
 
-#[test]
-fn background_app_targets_do_not_overlap_at_supported_scales() {
-    for dpi in [1.0, 1.25, 1.5, 2.0] {
-        let right = (300.0 * dpi) as i32;
-        let [app, pin, stop, close] = app_row_targets(12, right, 40, dpi);
-
-        assert!(pt_in_rect(&app, pin.left - 1, 40));
-        assert!(!pt_in_rect(&app, pin.left, 40));
-        assert!(pt_in_rect(&pin, pin.left, 40));
-        assert!(!pt_in_rect(&pin, stop.left, 40));
-        assert!(pt_in_rect(&stop, stop.left, 40));
-        assert!(!pt_in_rect(&stop, close.left, 40));
-        assert!(pt_in_rect(&close, close.left, 40));
-        assert!(!pt_in_rect(&close, right, 40));
-        assert!(!pt_in_rect(&close, close.left, close.bottom));
-    }
-}
-
 /// C2 field names/types are part of the ↔ contract; keep them constructible.
 #[test]
 fn c2_blocks_have_the_agreed_field_signatures() {
@@ -336,6 +376,7 @@ fn flyout_class_has_no_rectangular_drop_shadow() {
     let code = concat!(
         include_str!("input.rs"),
         include_str!("accessible.rs"),
+        include_str!("calendar.rs"),
         include_str!("gallery.rs"),
         include_str!("layout.rs"),
         include_str!("model.rs"),
@@ -757,32 +798,297 @@ fn live_update_event_rebuilds_the_widget_spec() {
     }
 }
 
+fn calendar(year: i32, month: u32, selected: Option<(i32, u32, u32)>) -> FlyoutBlock {
+    FlyoutBlock::CalendarGrid {
+        year,
+        month,
+        weeks: super::CalendarWeeks::for_month(year, month, super::telemetry::first_day_of_week()),
+        today: (2026, 11, 27),
+        selected,
+        view: super::CalendarView::Days,
+        prev_year_id: 1,
+        prev_month_id: 2,
+        title_id: 3,
+        next_month_id: 4,
+        next_year_id: 5,
+        day_id_base: 100,
+        marked_cells: 0,
+        note_cells: 0,
+        ics_cells: 0,
+        labels: Vec::new(),
+    }
+}
+
 #[test]
-fn live_tick_keeps_the_navigated_calendar_month() {
-    let calendar =
-        |year: i32, month: u32, selected: Option<(i32, u32, u32)>| FlyoutBlock::CalendarGrid {
+fn both_calendar_lines_hit_the_same_date_at_fractional_and_high_dpi() {
+    for (year, month) in [(2025, 7), (2026, 3), (2027, 2)] {
+        let spec = FlyoutSpec {
+            atmosphere: None,
+            title: "".into(),
+            subtitle: None,
+            width_dips: 360.0,
+            blocks: vec![
+                FlyoutBlock::ClockHero {
+                    time_text: String::new(),
+                    date_text: String::new(),
+                    today_id: 6,
+                    today_label: String::new(),
+                },
+                calendar(year, month, None),
+            ],
+        };
+        let grid = super::telemetry::CalendarGridInfo::new(
             year,
             month,
-            today: (2026, 11, 27),
-            selected,
-            view: super::CalendarView::Days,
-            prev_year_id: 1,
-            prev_month_id: 2,
-            title_id: 3,
-            next_month_id: 4,
-            next_year_id: 5,
-            day_id_base: 100,
-            marked_cells: 0,
-            note_cells: 0,
-            ics_cells: 0,
-        };
-    let current = FlyoutSpec {
+            super::telemetry::first_day_of_week(),
+        );
+        for dpi in [1.0_f32, 1.25, 1.5, 2.0] {
+            let s = |n: f32| (n * dpi).round() as i32;
+            let width = s(spec.width_dips);
+            let (top, height, targets) = layout_flyout(&spec, width, dpi);
+            let pad = s(super::flyout_pad_dips(&spec));
+            let column = (width - 2 * pad) / 7;
+            let grid_y = top + s(62.0) + s(16.0) + s(34.0) + s(16.0) + s(32.0);
+            let days = super::calendar::DayGrid::for_clock(&spec, top, width, dpi).unwrap();
+            assert_eq!(days.bounds.top, grid_y);
+            assert!(days.contains(pad, grid_y)); // Gaps are still part of the scroll region.
+            assert!(!days.contains(pad, grid_y - 1));
+            assert!(!days.contains(pad, days.bounds.bottom));
+            assert_eq!(
+                targets
+                    .iter()
+                    .filter(|t| (100..142).contains(&t.id))
+                    .count(),
+                42
+            );
+            for cell in 0..42 {
+                let target = days.target(cell, 0).unwrap();
+                let hit = super::resolve_hit_target(
+                    &targets,
+                    None,
+                    top,
+                    height,
+                    0,
+                    0,
+                    (target.rect.left, target.rect.top),
+                );
+                assert_eq!(hit.map(|h| h.id), Some(100 + cell));
+            }
+            for offset in [1, days.row_h / 2, days.row_h - 1] {
+                for cell in 0..super::CalendarWeeks::CELLS {
+                    if let Some(target) = days.target(cell, offset) {
+                        for y in [target.rect.top, target.rect.bottom - 1] {
+                            let hit = days.hit(target.rect.left, y, offset);
+                            assert_eq!(hit.map(|h| h.id), Some(100 + cell));
+                        }
+                    }
+                }
+                let x = pad + column / 2;
+                assert_eq!(
+                    days.hit(x, days.bounds.bottom - offset, offset).unwrap().id,
+                    142
+                );
+                assert!(days.hit(x, days.bounds.bottom, offset).is_none());
+            }
+            for day in 1..=grid.days_in_month {
+                let cell = grid.leading_blanks + day - 1;
+                let x = pad + (cell % 7) as i32 * column + column / 2;
+                let y = grid_y + (cell / 7) as i32 * s(40.0);
+                for centre in [10.5, 26.5] {
+                    let hit = super::resolve_hit_target(
+                        &targets,
+                        None,
+                        top,
+                        height,
+                        0,
+                        0,
+                        (x, y + s(centre)),
+                    );
+                    assert_eq!(
+                        hit.map(|h| h.id),
+                        Some(100 + cell),
+                        "{year}-{month}-{day} at {dpi}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn calendar_weeks_are_contiguous_for_all_week_starts_and_stop_at_both_limits() {
+    use super::CalendarWeeks;
+    for first in 0..7 {
+        let start = CalendarWeeks::for_month(1970, 1, first);
+        let end = CalendarWeeks::for_month(2100, 12, first);
+        assert_eq!(start.shifted(i32::MIN), start);
+        assert_eq!(end.shifted(i32::MAX), end);
+        let mut cursor = start;
+        let mut seen = 0;
+        loop {
+            assert_eq!(cursor.first_weekday(), first);
+            for cell in 0..7 {
+                if let Some((y, m, d)) = cursor.date(cell) {
+                    assert_eq!(
+                        opentaskbar_core::days_from_civil(y.into(), m.into(), d.into()),
+                        seen
+                    );
+                    seen += 1;
+                }
+            }
+            if cursor == end {
+                break;
+            }
+            let next = cursor.shifted(1);
+            assert_ne!(next, cursor);
+            assert_eq!(next.shifted(-1), cursor);
+            assert_eq!(cursor.date(42), next.date(35));
+            cursor = next;
+        }
+        for cell in 7..42 {
+            if let Some((y, m, d)) = end.date(cell) {
+                assert_eq!(
+                    opentaskbar_core::days_from_civil(y.into(), m.into(), d.into()),
+                    seen
+                );
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 47_847);
+        assert_eq!(end.date(42), None);
+        for y in [1970, 2024, 2026, 2027, 2100] {
+            for m in 1..=12 {
+                assert_eq!(CalendarWeeks::for_month(y, m, first).month(), (y, m));
+            }
+        }
+    }
+}
+
+#[test]
+fn calendar_wheel_handles_small_deltas_reversals_bursts_and_disabled_motion() {
+    use super::calendar::{CalendarScroll, DayGrid};
+    let start = super::CalendarWeeks::for_month(2026, 12, 1);
+    let mut grid = DayGrid::new(start, 100, 0, 0, 420, 1.25);
+    assert_eq!(start.shifted(1).nearest(24, grid.row_h).month(), (2026, 12));
+    assert_eq!(start.shifted(1).nearest(25, grid.row_h).month(), (2027, 1));
+    let mut scroll = CalendarScroll::default();
+    for _ in 0..3 {
+        scroll.wheel(grid.weeks, -30);
+        assert!(!scroll.moving());
+    }
+    scroll.wheel(grid.weeks, -30);
+    assert!(scroll.moving());
+    grid.weeks = scroll.step(grid, Some(0.016));
+    assert!(scroll.offset() > 0 && scroll.offset() < grid.row_h);
+    scroll.wheel(grid.weeks, -360);
+    grid.weeks = scroll.step(grid, Some(0.032));
+    scroll.wheel(grid.weeks, 240);
+    for _ in 0..80 {
+        if !scroll.moving() {
+            break;
+        }
+        grid.weeks = scroll.step(grid, Some(0.016));
+        assert!((0..grid.row_h).contains(&scroll.offset()));
+    }
+    assert!(!scroll.moving());
+    assert_eq!(scroll.offset(), 0);
+    assert_eq!(grid.weeks, start.shifted(2));
+    assert_eq!(grid.weeks.month(), (2027, 1));
+    assert_eq!(grid.weeks.date(17), Some((2026, 12, 31)));
+    assert_eq!(grid.weeks.date(18), Some((2027, 1, 1)));
+    scroll.wheel(grid.weeks, 240);
+    assert_eq!(scroll.step(grid, None), start);
+    assert!(!scroll.moving());
+    grid.weeks = start.shifted(i32::MIN);
+    scroll.wheel(grid.weeks, 120);
+    assert!(!scroll.moving());
+    scroll.wheel(grid.weeks, -120);
+    assert_eq!(scroll.step(grid, None), grid.weeks.shifted(1));
+}
+
+#[test]
+fn calendar_moving_rows_track_the_same_day_in_both_directions() {
+    use super::calendar::{CalendarScroll, DayGrid};
+    let start = super::CalendarWeeks::for_month(2026, 12, 1);
+    for dpi in [1.0_f32, 1.25, 1.5, 2.0] {
+        for direction in [-1, 1] {
+            let mut grid = DayGrid::new(start, 100, 20, 150, (320.0 * dpi) as i32, dpi);
+            let mut scroll = CalendarScroll::default();
+            scroll.wheel(start, -120 * direction);
+            let mut last = 0;
+            for _ in 0..60 {
+                grid.weeks = scroll.step(grid, Some(0.016));
+                let offset = scroll.offset();
+                assert!((0..grid.row_h).contains(&offset));
+                // The same day starts at the beginning of the third week.
+                let cell = if grid.weeks == start {
+                    14
+                } else {
+                    14 - direction * 7
+                };
+                let hit = grid.target(cell as u32, offset).unwrap();
+                let moved = grid.bounds.top + 2 * grid.row_h - hit.rect.top;
+                assert!(moved * direction >= last * direction);
+                assert!((moved - last).abs() <= grid.row_h / 2);
+                assert_eq!(grid.weeks.date(hit.id - 100), start.date(14));
+                last = moved;
+                if !scroll.moving() {
+                    break;
+                }
+            }
+            assert_eq!(last, grid.row_h * direction);
+            assert_eq!(grid.weeks, start.shifted(direction));
+            assert_eq!(scroll.offset(), 0);
+        }
+    }
+}
+
+#[test]
+fn calendar_touch_pan_tracks_the_finger_then_snaps_and_clamps() {
+    use super::calendar::{CalendarScroll, DayGrid};
+    let start = super::CalendarWeeks::for_month(2026, 12, 1);
+    let mut grid = DayGrid::new(start, 100, 20, 150, 420, 1.25);
+    let mut scroll = CalendarScroll::default();
+    scroll.touch_y = Some(160.0);
+    grid.weeks = scroll.pan(grid, -64.0);
+    assert_eq!(grid.weeks, start.shifted(1));
+    assert_eq!(scroll.offset(), 30);
+    assert!(!scroll.moving());
+    scroll.touch_y = None;
+    assert!(scroll.moving());
+    grid.weeks = scroll.step(grid, None);
+    assert_eq!(grid.weeks, start.shifted(2));
+    grid.weeks = scroll.pan(grid, 76.0);
+    assert_eq!(scroll.offset(), 5);
+    assert_eq!(scroll.step(grid, None), start);
+    for direction in [-1, 1] {
+        grid.weeks = start.shifted(direction * 10_000);
+        assert_eq!(scroll.pan(grid, -45.0 * direction as f32), grid.weeks);
+        assert_eq!(scroll.offset(), 0);
+    }
+}
+
+#[test]
+fn live_tick_keeps_the_navigated_calendar_month() {
+    let mut current = FlyoutSpec {
         atmosphere: None,
         title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 316.0,
         blocks: vec![calendar(2025, 3, Some((2025, 3, 14)))],
     };
+    let scrolled = super::CalendarWeeks::for_month(2025, 3, 1).shifted(1);
+    if let FlyoutBlock::CalendarGrid {
+        weeks,
+        note_cells,
+        marked_cells,
+        ..
+    } = &mut current.blocks[0]
+    {
+        *weeks = scrolled;
+        *note_cells = 1 << 42;
+        *marked_cells = 1 << 2;
+    }
     let mut next = FlyoutSpec {
         atmosphere: None,
         title: std::borrow::Cow::Borrowed(""),
@@ -794,6 +1100,9 @@ fn live_tick_keeps_the_navigated_calendar_month() {
     let FlyoutBlock::CalendarGrid {
         year,
         month,
+        weeks,
+        note_cells,
+        marked_cells,
         selected,
         ..
     } = &next.blocks[0]
@@ -801,6 +1110,8 @@ fn live_tick_keeps_the_navigated_calendar_month() {
         panic!("calendar block missing");
     };
     assert_eq!((*year, *month, *selected), (2025, 3, Some((2025, 3, 14))));
+    assert_eq!(*weeks, scrolled);
+    assert_eq!((*note_cells, *marked_cells), (1 << 42, 1 << 2));
 }
 
 #[test]
@@ -1115,7 +1426,7 @@ fn brightness_slider_layout_keyboard_and_wheel_dispatch() {
         slider_id: 101,
         name: "External HDMI".to_owned(),
         badge: None,
-        value_text: "—".to_owned(),
+        value_text: "–".to_owned(),
         ratio: 0.0,
         is_internal: false,
         supported: false,
@@ -1202,20 +1513,6 @@ fn flyout_width_keeps_requested_440_and_small_widths_within_work_area() {
     assert_eq!(resolve_flyout_width_px(440.0, 400, 1.0), 400);
     // Invalid input degrades to the minimum instead of a zero or NaN width.
     assert_eq!(resolve_flyout_width_px(f32::NAN, 4000, 1.0), 240);
-}
-
-#[test]
-fn app_row_targets_reserve_only_present_actions_and_stay_disjoint() {
-    use super::app_row_targets_for;
-    let full = app_row_targets_for(10, 410, 0, 1.0, true, true);
-    let pin_only = app_row_targets_for(10, 410, 0, 1.0, false, false);
-    // Without stop/close the main target grows by 70 DIP and the pin sits at the edge.
-    assert_eq!(pin_only[1].right, 410);
-    assert_eq!(pin_only[0].right - full[0].right, 70);
-    assert_eq!(pin_only[2].right - pin_only[2].left, 0);
-    for rects in [full, pin_only] {
-        assert!(rects[0].right <= rects[1].left);
-    }
 }
 
 #[test]
@@ -1521,7 +1818,7 @@ fn process_table_caps_its_row_window_and_scrolls_internally() {
 }
 
 #[test]
-fn button_bar_uses_31_dip_height_and_proportional_single_button_width() {
+fn button_bar_defaults_to_full_width_and_supports_explicit_compact_buttons() {
     use super::layout::{BUTTON_BAR_HEIGHT_DIPS, button_bar_button_width};
     use super::{FLYOUT_PAD_DIPS, FlyoutButton};
     assert!((BUTTON_BAR_HEIGHT_DIPS - 31.0).abs() < 0.01);
@@ -1541,15 +1838,12 @@ fn button_bar_uses_31_dip_height_and_proportional_single_button_width() {
     assert_eq!(single_targets.len(), 1);
     let r = single_targets[0].rect;
     let content_w = 440 - 2 * FLYOUT_PAD_DIPS as i32;
-    assert_eq!(r.bottom - r.top, 31);
-    assert_eq!(r.right - r.left, 124);
-    assert!(r.right - r.left < content_w);
+    assert_eq!(r.bottom - r.top, 38);
+    assert_eq!(r.right - r.left, content_w);
 
-    let long_btn = vec![FlyoutButton::new(
-        2,
-        "Open repository settings".to_owned(),
-        true,
-    )];
+    let long_btn = vec![
+        FlyoutButton::new(2, "Open repository settings".to_owned(), true).with_full_width(false),
+    ];
     let long_w = button_bar_button_width(&long_btn, content_w, 6, 1.0);
     assert!(long_w > 124 && long_w < content_w, "long_w={long_w}");
 
@@ -2273,9 +2567,7 @@ mod filter_panel {
 mod tray_grid {
     use super::super::accessible::accessible_name;
     use super::super::input::{resolve_hit_target, tray_grid_cells};
-    use super::super::layout::{
-        TRAY_GRID_MAX_COLS, header_action_rect, tray_grid_key_target, tray_grid_metrics_px,
-    };
+    use super::super::layout::{TRAY_GRID_MAX_COLS, tray_grid_key_target, tray_grid_metrics_px};
     use super::super::model::{TrayClickState, TrayIconCell};
     use super::super::{VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_TAB, VK_UP};
     use super::*;
@@ -2297,14 +2589,7 @@ mod tray_grid {
             title: std::borrow::Cow::Borrowed(""),
             subtitle: None,
             width_dips: 336.0,
-            blocks: vec![
-                FlyoutBlock::TrayIconGrid(cells(count)),
-                FlyoutBlock::Separator,
-                FlyoutBlock::ButtonBar(vec![
-                    FlyoutButton::new(3, "Manage apps", false),
-                    FlyoutButton::new(2, "System tray", false),
-                ]),
-            ],
+            blocks: vec![FlyoutBlock::TrayIconGrid(cells(count))],
         }
     }
 
@@ -2378,15 +2663,14 @@ mod tray_grid {
     }
 
     #[test]
-    fn layout_emits_one_target_per_icon_then_the_two_actions() {
+    fn layout_emits_exactly_one_target_per_icon() {
         for dpi in [1.0_f32, 1.5, 2.0] {
             for count in [1_u32, 5, 24] {
                 let spec = grid(count);
                 let width = (336.0 * dpi).round() as i32;
                 let (top, height, targets) = layout_flyout(&spec, width, dpi);
                 let ids: Vec<_> = targets.iter().map(|target| target.id).collect();
-                let mut expected: Vec<_> = (0..count).map(|index| 100 + index * 4).collect();
-                expected.extend([3, 2]);
+                let expected: Vec<_> = (0..count).map(|index| 100 + index * 4).collect();
                 assert_eq!(ids, expected);
                 let summed: i32 = spec
                     .blocks
@@ -2399,7 +2683,7 @@ mod tray_grid {
                         )
                     })
                     .sum();
-                // A trailing button bar gives back its bottom gap.
+                // A trailing grid gives back its bottom gap.
                 assert_eq!(height, summed - (6.0 * dpi).round() as i32);
                 assert!(
                     targets
@@ -2434,53 +2718,8 @@ mod tray_grid {
     }
 
     #[test]
-    fn header_action_is_clickable_above_the_scrolled_content() {
-        let spec = FlyoutSpec {
-            atmosphere: None,
-            title: std::borrow::Cow::Borrowed("Background Apps"),
-            subtitle: Some("2 running".to_owned()),
-            width_dips: 336.0,
-            blocks: vec![
-                FlyoutBlock::HeaderAction {
-                    id: 4,
-                    glyph: 0xF0E2,
-                    label: "Show icon grid".to_owned(),
-                },
-                FlyoutBlock::Note(std::borrow::Cow::Borrowed("row")),
-            ],
-        };
-        let (top, height, targets) = layout_flyout(&spec, 336, 1.0);
-        let rect = header_action_rect(336, 16, 1.0);
-        assert_eq!(targets.len(), 1);
-        assert!(targets[0].in_header());
-        assert!(rect.bottom <= top + 8);
-        for scroll in [0, 500] {
-            let hit = resolve_hit_target(
-                &targets,
-                None,
-                top,
-                height,
-                scroll,
-                0,
-                (rect.left + 4, rect.top + 4),
-            );
-            assert_eq!(hit.map(|target| target.id), Some(4));
-        }
-    }
-
-    #[test]
-    fn header_action_adds_no_height_to_the_list() {
-        let block = FlyoutBlock::HeaderAction {
-            id: 4,
-            glyph: 0xF0E2,
-            label: String::new(),
-        };
-        assert_eq!(block_height_px_for_width(&block, 1.0, 304), 0);
-    }
-
-    #[test]
     fn arrows_move_by_column_and_row() {
-        let key = |key, current| tray_grid_key_target(key, Some(current), 24, 6, 26, false);
+        let key = |key, current| tray_grid_key_target(key, Some(current), 24, 6);
         assert_eq!(key(VK_RIGHT, 0), Some(1));
         assert_eq!(key(VK_RIGHT, 5), Some(6));
         assert_eq!(key(VK_LEFT, 6), Some(5));
@@ -2493,52 +2732,42 @@ mod tray_grid {
     }
 
     #[test]
-    fn arrows_cross_between_the_icons_and_the_actions() {
-        let key = |key, current| tray_grid_key_target(key, Some(current), 24, 6, 26, false);
-        assert_eq!(key(VK_DOWN, 20), Some(24));
-        assert_eq!(key(VK_RIGHT, 23), Some(24));
-        assert_eq!(key(VK_RIGHT, 24), Some(25));
-        assert_eq!(key(VK_RIGHT, 25), Some(25));
-        assert_eq!(key(VK_DOWN, 24), Some(24));
-        assert_eq!(key(VK_UP, 25), Some(23));
+    fn arrows_stop_at_the_edges_of_the_grid() {
+        let key = |key, current| tray_grid_key_target(key, Some(current), 24, 6);
+        assert_eq!(key(VK_DOWN, 20), Some(20));
+        assert_eq!(key(VK_RIGHT, 23), Some(23));
+        assert_eq!(key(VK_END, 23), Some(23));
     }
 
     #[test]
     fn down_reaches_a_shorter_last_row() {
-        let key = |current| tray_grid_key_target(VK_DOWN, Some(current), 8, 6, 10, false);
+        let key = |current| tray_grid_key_target(VK_DOWN, Some(current), 8, 6);
         assert_eq!(key(0), Some(6));
         assert_eq!(key(1), Some(7));
         assert_eq!(key(5), Some(7));
-        assert_eq!(key(7), Some(8));
+        assert_eq!(key(7), Some(7));
     }
 
     #[test]
     fn keyboard_entry_and_non_navigation_keys() {
-        assert_eq!(tray_grid_key_target(VK_DOWN, None, 5, 6, 7, false), Some(0));
-        assert_eq!(
-            tray_grid_key_target(VK_RIGHT, None, 5, 6, 7, false),
-            Some(0)
-        );
-        assert_eq!(tray_grid_key_target(VK_UP, None, 5, 6, 7, false), Some(4));
-        assert_eq!(
-            tray_grid_key_target(VK_DOWN, Some(99), 5, 6, 7, false),
-            Some(0)
-        );
-        assert_eq!(tray_grid_key_target(VK_DOWN, None, 0, 6, 2, false), Some(0));
-        assert_eq!(tray_grid_key_target(VK_TAB, Some(0), 5, 6, 7, false), None);
-        assert_eq!(tray_grid_key_target(VK_DOWN, None, 0, 6, 0, false), None);
+        assert_eq!(tray_grid_key_target(VK_DOWN, None, 5, 6), Some(0));
+        assert_eq!(tray_grid_key_target(VK_RIGHT, None, 5, 6), Some(0));
+        assert_eq!(tray_grid_key_target(VK_UP, None, 5, 6), Some(4));
+        assert_eq!(tray_grid_key_target(VK_DOWN, Some(99), 5, 6), Some(0));
+        assert_eq!(tray_grid_key_target(VK_TAB, Some(0), 5, 6), None);
+        assert_eq!(tray_grid_key_target(VK_DOWN, None, 0, 6), None);
     }
 
     #[test]
     fn only_a_leading_grid_block_is_grid_mode() {
         assert_eq!(tray_grid_cells(&grid(5)), Some(5));
-        let mut list = grid(5);
-        list.blocks.remove(0);
-        assert_eq!(tray_grid_cells(&list), None);
+        let mut note = grid(5);
+        note.blocks[0] = FlyoutBlock::Note(std::borrow::Cow::Borrowed("empty"));
+        assert_eq!(tray_grid_cells(&note), None);
     }
 
     #[test]
-    fn every_icon_and_action_has_an_accessible_name() {
+    fn every_icon_has_an_accessible_name() {
         let spec = grid(24);
         let (_, _, targets) = layout_flyout(&spec, 336, 1.0);
         for target in &targets {
@@ -2546,39 +2775,10 @@ mod tray_grid {
         }
     }
 
-    #[test]
-    fn header_action_is_named_and_list_rows_are_left_alone() {
-        let list = FlyoutSpec {
-            atmosphere: None,
-            title: std::borrow::Cow::Borrowed(""),
-            subtitle: None,
-            width_dips: 336.0,
-            blocks: vec![
-                FlyoutBlock::HeaderAction {
-                    id: 4,
-                    glyph: 0xF0E2,
-                    label: "Show icon grid".to_owned(),
-                },
-                FlyoutBlock::AppRow {
-                    id: 100,
-                    identity: None,
-                    title: "Sync".to_owned(),
-                    icon: None,
-                    pin_id: 101,
-                    pinned: false,
-                    stop_id: None,
-                    close_id: None,
-                },
-            ],
-        };
-        assert_eq!(accessible_name(&list, 4), Some("Show icon grid"));
-        assert_eq!(accessible_name(&list, 100), None);
-    }
-
     // ---- State that must survive a refresh by identity, not by position ----
 
     use super::super::input::flyout_wnd_proc;
-    use super::super::layout::{button_pair_fits, tray_tooltip_top};
+    use super::super::layout::tray_tooltip_top;
     use super::super::model::{TooltipFit, TrayGridUi};
     use super::super::render::{FlyoutState, offscreen_state};
     use std::{cell::RefCell, rc::Rc};
@@ -2600,31 +2800,6 @@ mod tray_grid {
                 .collect(),
         );
         spec
-    }
-
-    fn list_of(apps: &[&str]) -> FlyoutSpec {
-        let mut blocks = vec![FlyoutBlock::HeaderAction {
-            id: 4,
-            glyph: 0xF0E2,
-            label: "Show icon grid".to_owned(),
-        }];
-        blocks.extend((0_u32..).zip(apps).map(|(index, app)| FlyoutBlock::AppRow {
-            id: 100 + index * 4,
-            identity: Some((*app).to_owned()),
-            title: (*app).to_owned(),
-            icon: None,
-            pin_id: 101 + index * 4,
-            pinned: false,
-            stop_id: Some(102 + index * 4),
-            close_id: None,
-        }));
-        FlyoutSpec {
-            atmosphere: None,
-            title: std::borrow::Cow::Borrowed("Background Apps"),
-            subtitle: None,
-            width_dips: 336.0,
-            blocks,
-        }
     }
 
     fn tray_state(spec: &FlyoutSpec) -> (Box<FlyoutState<'static>>, Clicks) {
@@ -2676,44 +2851,6 @@ mod tray_grid {
         focus(&mut state, 104);
         state.apply_live_spec(grid_of(&["mail", "sync"]));
         assert_eq!(focused_id(&state), None);
-    }
-
-    #[test]
-    fn keyboard_focus_on_an_action_survives_icon_changes() {
-        let (mut state, _) = tray_state(&grid_of(&["mail", "chat"]));
-        focus(&mut state, 3);
-        state.apply_live_spec(grid_of(&["chat"]));
-        assert_eq!(focused_id(&state), Some(3));
-    }
-
-    #[test]
-    fn keyboard_focus_on_a_row_action_follows_the_row() {
-        let (mut state, _) = tray_state(&list_of(&["mail", "chat"]));
-        focus(&mut state, 106);
-        state.apply_live_spec(list_of(&["chat"]));
-        assert_eq!(focused_id(&state), Some(102));
-    }
-
-    #[test]
-    fn a_keyboard_view_switch_focuses_the_first_target_of_the_other_view() {
-        let (mut state, _) = tray_state(&grid_of(&["mail", "chat"]));
-        focus(&mut state, 104);
-        state.apply_live_spec(list_of(&["mail", "chat"]));
-        assert_eq!(state.keyboard_index, Some(0));
-        assert_eq!(focused_id(&state), Some(4));
-        state.apply_live_spec(grid_of(&["mail", "chat"]));
-        assert_eq!(state.keyboard_index, Some(0));
-        assert_eq!(focused_id(&state), Some(100));
-    }
-
-    #[test]
-    fn a_pointer_view_switch_shows_no_keyboard_focus() {
-        let (mut state, _) = tray_state(&grid_of(&["mail", "chat"]));
-        focus(&mut state, 104);
-        let (x, y) = center(&state, 3);
-        state.handle_lbutton_down(x, y);
-        state.apply_live_spec(list_of(&["mail", "chat"]));
-        assert_eq!(state.keyboard_index, None);
     }
 
     // ---- Press and release ----
@@ -2774,16 +2911,6 @@ mod tray_grid {
         let at = center(&state, 104);
         let first = state.targets[0].rect;
         press(&mut state, (first.right + 3, at.1));
-        release(&mut state, at);
-        assert_eq!(clicks.borrow().len(), 0);
-    }
-
-    #[test]
-    fn release_over_the_end_task_button_of_another_row_activates_nothing() {
-        let (mut state, clicks) = tray_state(&list_of(&["mail", "chat"]));
-        let at = center(&state, 102);
-        press(&mut state, at);
-        state.apply_live_spec(list_of(&["chat"]));
         release(&mut state, at);
         assert_eq!(clicks.borrow().len(), 0);
     }
@@ -2901,16 +3028,6 @@ mod tray_grid {
         });
     }
 
-    #[test]
-    fn a_queued_accessible_invocation_does_not_cross_a_view_switch() {
-        with_element_window(&grid_of(&["mail"]), |state, clicks| {
-            let token = invoke_element(state.hwnd, 100);
-            state.apply_live_spec(list_of(&["mail"]));
-            deliver(state, token);
-            assert_eq!(clicks.borrow().len(), 0);
-        });
-    }
-
     // ---- Tooltip ----
 
     #[test]
@@ -2932,7 +3049,7 @@ mod tray_grid {
         ui.pointer_moved((10, 10));
         ui.keyboard_used();
         assert!(!ui.pointer_moved((10, 10)));
-        assert!(ui.is_keyboard());
+        assert_eq!(ui.active_id(Some(104), Some(100)), Some(100));
     }
 
     #[test]
@@ -2977,35 +3094,6 @@ mod tray_grid {
         let measure = |text: &str| text.chars().count() as f32 * 10.0;
         assert_eq!(fit.fit("çğışöü çğışöü", 50.0, measure), "çğış\u{2026}");
         assert_eq!(fit.fit("日本語のアプリ", 5.0, measure), "\u{2026}");
-    }
-
-    // ---- Long labels ----
-
-    #[test]
-    fn long_action_labels_do_not_fit_side_by_side() {
-        assert!(button_pair_fits(["Manage apps", "Windows tray"], 304.0));
-        assert!(!button_pair_fits(
-            ["管理應用程式", "Windows 通知區域"],
-            304.0
-        ));
-        assert!(!button_pair_fits(
-            ["Gérer les apps", "Zone de notification Windows"],
-            304.0
-        ));
-        assert!(!button_pair_fits(
-            ["Gerenciar apps", "Área de notificação do Windows"],
-            304.0
-        ));
-    }
-
-    #[test]
-    fn up_and_down_move_between_stacked_actions() {
-        let key = |key, current| tray_grid_key_target(key, Some(current), 6, 6, 8, true);
-        assert_eq!(key(VK_DOWN, 0), Some(6));
-        assert_eq!(key(VK_DOWN, 6), Some(7));
-        assert_eq!(key(VK_DOWN, 7), Some(7));
-        assert_eq!(key(VK_UP, 7), Some(6));
-        assert_eq!(key(VK_UP, 6), Some(5));
     }
 
     #[test]

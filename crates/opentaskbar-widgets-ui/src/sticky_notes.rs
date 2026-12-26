@@ -395,6 +395,20 @@ pub struct NotesPanel {
 }
 
 impl NotesPanel {
+    pub fn handle_event(
+        &mut self,
+        event: opentaskbar_ui::flyout::LiveEvent,
+        service: &mut NoteService,
+    ) {
+        use opentaskbar_ui::flyout::LiveEvent;
+        match event {
+            LiveEvent::Click(id) => self.click(id, service),
+            LiveEvent::TextCommit { id: INPUT_ID, text } => self.commit(&text, service),
+            LiveEvent::Reorder { group, from, to } => self.reorder(group, from, to, service),
+            _ => {}
+        }
+    }
+
     pub fn click(&mut self, id: u32, service: &mut NoteService) {
         self.notice = None;
         match (id, self.view) {
@@ -551,13 +565,16 @@ impl NotesPanel {
         let mut blocks = Vec::new();
         match self.view {
             View::List => {
-                blocks.push(FlyoutBlock::HeroHeader {
+                blocks.push(FlyoutBlock::HeaderBar {
                     glyph: NOTE_GLYPH,
-                    glyph_color: pal.warning,
+                    glyph_color: pal.accent,
                     title: Cow::Borrowed(loc::t(loc::Key::WidgetStickyNotes)),
-                    subtitle: Some(count_text(book.notes().len())),
-                    right_value: None,
+                    right_text: Some(count_text(book.notes().len())),
+                    right_text_color: None,
+                    action_id: None,
+                    action_glyph: None,
                 });
+                blocks.push(crate::local_widgets::note_tabs(true));
                 if book.notes().is_empty() {
                     blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
                         loc::Key::StickyNotesEmpty,
@@ -671,7 +688,7 @@ impl NotesPanel {
             atmosphere: None,
             title: Cow::Borrowed(""),
             subtitle: None,
-            width_dips: 300.0,
+            width_dips: 360.0,
             blocks,
         }
     }

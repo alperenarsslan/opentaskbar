@@ -17,14 +17,16 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClassNameW, GetShellWindow, GetWindowRect, GetWindowThreadProcessId,
-    IsWindow, IsWindowVisible,
+    FindWindowExW, GetClassNameW, GetPropW, GetShellWindow, GetWindowRect,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible,
 };
 
 const TRAY_WINDOW_CLASS: &str = "Shell_TrayWnd";
 const SECONDARY_TRAY_WINDOW_CLASS: &str = "Shell_SecondaryTrayWnd";
 
 use opentaskbar_core::wide;
+
+use crate::appbar::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP};
 
 fn process_id(hwnd: HWND) -> u32 {
     let mut pid = 0u32;
@@ -69,6 +71,13 @@ fn is_tray_class(class: &str) -> bool {
         || class.eq_ignore_ascii_case(SECONDARY_TRAY_WINDOW_CLASS)
 }
 
+fn matches_tray_class(class: &str, expected: Option<&str>) -> bool {
+    match expected {
+        Some(name) => class.eq_ignore_ascii_case(name),
+        None => is_tray_class(class),
+    }
+}
+
 /// A validated handle to a tray window owned by the shell (never by us).
 #[derive(Clone, Copy, Debug)]
 pub struct TaskbarLease {
@@ -94,11 +103,7 @@ impl TaskbarLease {
         if !alive || !is_shell_owned(self.pid, shell_process_id()) {
             return false;
         }
-        let class = class_name(hwnd);
-        match expected_class {
-            Some(expected) => class.eq_ignore_ascii_case(expected),
-            None => is_tray_class(&class),
-        }
+        matches_tray_class(&class_name(hwnd), expected_class)
     }
 
     pub fn is_valid(&self) -> bool {
@@ -113,7 +118,15 @@ impl TaskbarLease {
         self.is_valid_for_class(Some(TRAY_WINDOW_CLASS))
     }
 
+    pub(crate) fn is_valid_secondary(&self) -> bool {
+        self.is_valid_for_class(Some(SECONDARY_TRAY_WINDOW_CLASS))
+    }
+
     pub fn capture(hwnd: HWND) -> Option<Self> {
+        Self::capture_for_class(hwnd, None)
+    }
+
+    fn capture_for_class(hwnd: HWND, expected_class: Option<&str>) -> Option<Self> {
         if hwnd.is_null() {
             return None;
         }
@@ -122,7 +135,7 @@ impl TaskbarLease {
             hwnd: hwnd as usize,
             pid,
         };
-        lease.is_valid().then_some(lease)
+        lease.is_valid_for_class(expected_class).then_some(lease)
     }
 }
 
@@ -133,10 +146,14 @@ impl TaskbarLease {
 /// verification uses this stronger observation so a visible-but-unusable
 /// taskbar never authorizes deleting the journal or disarming the watchdog.
 pub fn tray_is_presented(lease: &TaskbarLease) -> bool {
-    if !lease.is_valid() {
-        return false;
-    }
-    let hwnd = lease.hwnd as HWND;
+    lease.is_valid() && window_is_presented(lease.hwnd as HWND)
+}
+
+pub(crate) fn secondary_tray_is_presented(lease: &TaskbarLease) -> bool {
+    lease.is_valid_secondary() && window_is_presented(lease.hwnd as HWND)
+}
+
+fn window_is_presented(hwnd: HWND) -> bool {
     let mut rect = RECT::default();
     let mut cloaked = 0u32;
     // SAFETY: the lease was just revalidated; each call only writes to local values.
@@ -493,6 +510,26 @@ pub fn primary_content(lease: &TaskbarLease, reveal: u32) -> Option<u32> {
     Some(content.visible)
 }
 
+/// Content baseline to record before takeover.
+///
+/// Explorer hides the XAML Start host while an auto-hiding taskbar is slid off
+/// screen, so waiting for it to be visible would defer the takeover forever.
+/// For such a bar the existing host counts instead.
+pub fn replacement_content(lease: &TaskbarLease, auto_hide: bool) -> Option<u32> {
+    let content = enumerate_content(lease, 0)?;
+    if auto_hide && !content.xaml_host {
+        Some(auto_hidden_content(content.visible, content.present))
+    } else {
+        primary_content(lease, 0)
+    }
+}
+
+/// Adds only the XAML host: hidden classic children are unused leftovers on
+/// Windows 11 and must not be revealed by a later restore.
+const fn auto_hidden_content(visible: u32, present: u32) -> u32 {
+    visible | (present & XAML_START_CONTENT)
+}
+
 /// Returns the content classes that exist under the primary tray, regardless
 /// of visibility. Used to sequence shell interception: Explorer creates these
 /// windows before the taskbar is usable, and a fake `Shell_TrayWnd` installed
@@ -575,13 +612,116 @@ pub fn for_window(owner: usize) -> Option<TaskbarLease> {
         .or_else(|| find_secondary_leases().into_iter().find(matches))
 }
 
+/// The strip a native taskbar takes from one display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeBar {
+    /// `ABE_*` edge the bar is docked to.
+    pub edge: u32,
+    /// Physical pixels between that display edge and the bar's inner side.
+    pub thickness_px: i32,
+}
+
+/// Explorer has no visible taskbar to measure right now (startup, restart).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeBarPending;
+
+/// Reads edge and thickness from the bar's own window rectangle.
+///
+/// The work area is deliberately not used: it also contains the dock's own
+/// reservation. An auto-hidden bar keeps its full size while it is parked
+/// outside the display, so it measures the same hidden, sliding and shown.
+#[must_use]
+pub const fn native_bar_from_rects(bar: RECT, monitor: RECT) -> Option<NativeBar> {
+    let (width, height) = (bar.right - bar.left, bar.bottom - bar.top);
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let (edge, size, span, reach) = if width >= height {
+        let span = monitor.bottom - monitor.top;
+        if bar.top + bar.bottom >= monitor.top + monitor.bottom {
+            (ABE_BOTTOM, height, span, monitor.bottom - bar.top)
+        } else {
+            (ABE_TOP, height, span, bar.bottom - monitor.top)
+        }
+    } else {
+        let span = monitor.right - monitor.left;
+        if bar.left + bar.right >= monitor.left + monitor.right {
+            (ABE_RIGHT, width, span, monitor.right - bar.left)
+        } else {
+            (ABE_LEFT, width, span, bar.right - monitor.left)
+        }
+    };
+    // A bar floating a little off its edge reaches further in than its own
+    // size. A much larger reach is a stale position during a display change.
+    let thickness_px = if reach > size && reach <= size * 2 {
+        reach
+    } else {
+        size
+    };
+    if thickness_px * 2 >= span {
+        return None;
+    }
+    Some(NativeBar { edge, thickness_px })
+}
+
+/// The visible native taskbar on `monitor`, or `None` when that display has none.
+pub fn native_bar_on_monitor(monitor: usize) -> Result<Option<NativeBar>, NativeBarPending> {
+    // A bar can be added on another display while the cached ones stay valid.
+    invalidate_discovery_cache();
+    // SAFETY: read-only query of a lease-validated window.
+    let visible = |lease: &TaskbarLease| unsafe { IsWindowVisible(lease.hwnd as HWND) } != 0;
+    let primary = try_acquire().filter(visible).ok_or(NativeBarPending)?;
+    let Some(lease) = std::iter::once(primary)
+        .chain(find_secondary_leases())
+        .find(|lease| visible(lease) && tray_monitor(lease) == monitor)
+    else {
+        return Ok(None);
+    };
+    let mut bar = RECT::default();
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: both queries only write to the local values.
+    let measured = unsafe {
+        GetWindowRect(lease.hwnd as HWND, &raw mut bar) != 0
+            && GetMonitorInfoW(monitor as _, &raw mut info) != 0
+    };
+    if !measured {
+        return Err(NativeBarPending);
+    }
+    Ok(native_bar_from_rects(bar, info.rcMonitor))
+}
+
+/// Display a taskbar belongs to. An auto-hidden bar mostly lies on the
+/// neighbouring display, so Explorer's own record is preferred to its position.
+fn tray_monitor(lease: &TaskbarLease) -> usize {
+    let name = wide("TaskbarMonitor");
+    // SAFETY: read-only queries of a validated window with a null-terminated name.
+    unsafe {
+        let recorded = GetPropW(lease.hwnd as HWND, name.as_ptr()) as usize;
+        if recorded == 0 {
+            MonitorFromWindow(lease.hwnd as HWND, MONITOR_DEFAULTTONULL) as usize
+        } else {
+            recorded
+        }
+    }
+}
+
 /// Re-validated secondary taskbars; primary tray visibility alone is not enough
 /// to confirm that Explorer's full taskbar is back after a restart.
 pub fn find_secondary_leases() -> Vec<TaskbarLease> {
-    let mut cache = discovery_cache();
-    cache
-        .secondary
-        .resolve(TaskbarLease::is_valid, discover_secondary_leases)
+    find_secondary_leases_for_restore(0)
+}
+
+/// During restore Explorer may recreate trays one at a time, after the
+/// session's window event hook has stopped invalidating the cache.
+pub(crate) fn find_secondary_leases_for_restore(expected: usize) -> Vec<TaskbarLease> {
+    discovery_cache().secondary.resolve(
+        expected,
+        TaskbarLease::is_valid_secondary,
+        discover_secondary_leases,
+    )
 }
 
 /// Enumerates only windows of the secondary-tray class instead of walking every
@@ -604,7 +744,9 @@ fn discover_secondary_leases() -> Vec<TaskbarLease> {
             if candidate.is_null() {
                 return leases;
             }
-            if let Some(lease) = TaskbarLease::capture(candidate) {
+            if let Some(lease) =
+                TaskbarLease::capture_for_class(candidate, Some(SECONDARY_TRAY_WINDOW_CLASS))
+            {
                 leases.push(lease);
             }
         }
@@ -634,10 +776,11 @@ impl<T> Default for ValidatedCache<T> {
 impl<T: Clone> ValidatedCache<T> {
     fn resolve(
         &mut self,
+        expected: usize,
         validate: impl Fn(&T) -> bool,
         discover: impl FnOnce() -> Vec<T>,
     ) -> Vec<T> {
-        if self.entries.is_empty() || !self.entries.iter().all(validate) {
+        if self.entries.len() < expected.max(1) || !self.entries.iter().all(validate) {
             self.entries = discover();
         }
         self.entries.clone()

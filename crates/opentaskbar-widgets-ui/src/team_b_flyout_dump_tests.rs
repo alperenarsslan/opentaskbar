@@ -68,6 +68,9 @@ fn civil_date_from_days(z: i64) -> String {
 }
 
 fn build_fixture_prayer_spec() -> FlyoutSpec {
+    prayer_panel(true)
+}
+pub(crate) fn prayer_panel(dark: bool) -> FlyoutSpec {
     let mut settings = DockSettings::default();
     settings.set_widget_enabled("prayer", true);
     settings.prayer_city = "İstanbul".to_owned();
@@ -120,7 +123,7 @@ fn build_fixture_prayer_spec() -> FlyoutSpec {
     if let Ok(mut guard) = runtime.prayer.lock() {
         guard.cache = Some(cache);
     }
-    runtime.prayer_flyout_for("prayer", &settings, true)
+    runtime.prayer_flyout_for("prayer", &settings, dark)
 }
 
 #[test]
@@ -317,6 +320,13 @@ fn team_b_all_11_panels_render_native_bgra_offscreen() {
 }
 
 fn dump_service_panels(dir: &std::path::Path) {
+    for (id, spec) in service_panels(true) {
+        save_spec_png(dir, &format!("{id}.png"), &spec, true);
+    }
+}
+
+pub(crate) fn service_panels(dark: bool) -> std::collections::BTreeMap<&'static str, FlyoutSpec> {
+    let mut panels = std::collections::BTreeMap::new();
     use crate::{
         CryptoAssetDisplay, CryptoDisplay, CurrencyDisplay, EmailActivityDisplay,
         GitHubActivityDisplay, GitStatusDisplay, StockMarketDisplay,
@@ -324,25 +334,25 @@ fn dump_service_panels(dir: &std::path::Path) {
     let settings = DockSettings::default();
 
     let weather = telemetry::WeatherCache {
-        city: "İstanbul".to_owned(),
-        temp_c: "7°C".to_owned(),
-        temp_c_val: Some(7.0),
+        city: "Ankara".to_owned(),
+        temp_c: "22°C".to_owned(),
+        temp_c_val: Some(22.0),
         condition: "Bulutlu".to_owned(),
         kind: telemetry::WeatherKind::Cloudy,
-        feels_like: "5°C".to_owned(),
-        feels_like_c_val: Some(5.0),
+        feels_like: "21°C".to_owned(),
+        feels_like_c_val: Some(21.0),
         humidity: "%74".to_owned(),
         wind: "7 km/sa".to_owned(),
         wind_kmh_val: Some(7.0),
-        today_hi_c: Some(9.0),
-        today_lo_c: Some(1.0),
+        today_hi_c: Some(25.0),
+        today_lo_c: Some(14.0),
         forecast_days: ["Çarşamba", "Perşembe", "Cuma"]
             .map(|d| (d.to_owned(), String::new(), String::new()))
             .to_vec(),
         forecast_hi_lo_c: vec![
-            (Some(6.0), Some(1.0)),
-            (Some(8.0), Some(0.0)),
-            (Some(11.0), Some(2.0)),
+            (Some(23.0), Some(14.0)),
+            (Some(24.0), Some(13.0)),
+            (Some(21.0), Some(12.0)),
         ],
         forecast_kinds: vec![
             telemetry::WeatherKind::Cloudy,
@@ -352,11 +362,11 @@ fn dump_service_panels(dir: &std::path::Path) {
         ..Default::default()
     };
     // Keep the sky in the same quarter hour as the gallery clock.
-    let mut spec = WidgetRuntime::weather_spec(&weather, &settings, true);
+    let mut spec = WidgetRuntime::weather_spec(&weather, &settings, dark);
     if let Some(SurfaceAtmosphere::Weather(_, time)) = &mut spec.atmosphere {
         *time = SkyTime::from_minutes(14 * 60 + 30);
     }
-    save_spec_png(dir, "weather.png", &spec, true);
+    panels.insert("weather", spec);
 
     let asset = |symbol: &str, price: &str, change: &str, up: bool| CryptoAssetDisplay {
         symbol: symbol.to_owned(),
@@ -384,12 +394,7 @@ fn dump_service_panels(dir: &std::path::Path) {
         ],
         ..Default::default()
     };
-    save_spec_png(
-        dir,
-        "crypto.png",
-        &WidgetRuntime::crypto_spec(&crypto, true),
-        true,
-    );
+    panels.insert("crypto", WidgetRuntime::crypto_spec(&crypto, dark));
 
     let currency = CurrencyDisplay {
         pair: "USD / TRY".to_owned(),
@@ -408,12 +413,7 @@ fn dump_service_panels(dir: &std::path::Path) {
         ]),
         ..Default::default()
     };
-    save_spec_png(
-        dir,
-        "currency.png",
-        &WidgetRuntime::currency_spec(&currency, true),
-        true,
-    );
+    panels.insert("currency", WidgetRuntime::currency_spec(&currency, dark));
 
     let stock = StockMarketDisplay {
         symbol: "ACME".to_owned(),
@@ -437,17 +437,16 @@ fn dump_service_panels(dir: &std::path::Path) {
         .collect(),
         ..Default::default()
     };
-    save_spec_png(
-        dir,
-        "stockmarket.png",
-        &WidgetRuntime::stock_market_spec(&stock, true),
-        true,
+    panels.insert(
+        "stockmarket",
+        WidgetRuntime::stock_market_spec(&stock, dark),
     );
 
     let runtime = WidgetRuntime::default();
-    if let Ok(mut cache) = runtime.analytics.lock() {
+    for id in ["dev_plausible", "dev_datafast", "dev_dub"] {
+        let mut cache = runtime.analytics.lock().unwrap();
         cache.providers.insert(
-            "dev_plausible",
+            id,
             telemetry::AnalyticsSnapshot {
                 primary_count: Some(3014),
                 trend_pct: Some(20.4),
@@ -467,13 +466,16 @@ fn dump_service_panels(dir: &std::path::Path) {
                 ..Default::default()
             },
         );
+        drop(cache);
+        panels.insert(
+            if id == "dev_plausible" {
+                "analytics"
+            } else {
+                id
+            },
+            runtime.build_analytics_spec(id, &settings, dark),
+        );
     }
-    save_spec_png(
-        dir,
-        "analytics.png",
-        &runtime.build_analytics_spec("dev_plausible", &settings, true),
-        true,
-    );
 
     let git = GitStatusDisplay {
         repository_name: Some("OpenTaskbar".to_owned()),
@@ -488,12 +490,7 @@ fn dump_service_panels(dir: &std::path::Path) {
         ),
         ..Default::default()
     };
-    save_spec_png(
-        dir,
-        "gitstatus.png",
-        &runtime.git_status_spec(&git, &settings, true),
-        true,
-    );
+    panels.insert("gitstatus", runtime.git_status_spec(&git, &settings, dark));
 
     let activity = GitHubActivityDisplay {
         repository: Some("example/project".to_owned()),
@@ -503,11 +500,9 @@ fn dump_service_panels(dir: &std::path::Path) {
         reviews_requested: Some(1),
         ..Default::default()
     };
-    save_spec_png(
-        dir,
-        "githubactivity.png",
-        &runtime.github_activity_spec(&activity, &settings, true),
-        true,
+    panels.insert(
+        "githubactivity",
+        runtime.github_activity_spec(&activity, &settings, dark),
     );
 
     let mut heat_blocks = Vec::new();
@@ -529,7 +524,7 @@ fn dump_service_panels(dir: &std::path::Path) {
         },
         crate::developer::DeveloperFlyoutState::default(),
         &mut heat_blocks,
-        crate::flyout_detail::gallery_tones(true),
+        crate::flyout_detail::gallery_tones(dark),
     );
     let heat = FlyoutSpec {
         atmosphere: None,
@@ -538,45 +533,42 @@ fn dump_service_panels(dir: &std::path::Path) {
         width_dips: 360.0,
         blocks: heat_blocks,
     };
-    save_spec_png(dir, "contributionmap.png", &heat, true);
+    panels.insert("contributionmap", heat);
 
     let email = EmailActivityDisplay {
         total_unread: Some(3),
         accounts: vec![telemetry::EmailAccountSnapshot {
             address: "ornek@example.com".to_owned(),
-            provider: telemetry::EmailProvider::default(),
+            provider: telemetry::EmailProvider::Outlook,
             unread_count: Some(3),
             state: telemetry::EmailAccountState::default(),
             stale: false,
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
-    save_spec_png(
-        dir,
-        "email.png",
-        &runtime.email_activity_spec("email", &email, &settings, true),
-        true,
+    panels.insert(
+        "email",
+        runtime.email_activity_spec("email", &email, &settings, dark),
     );
 
     let awake = crate::awake::AwakeSnapshot {
-        mood: opentaskbar_ui::atmosphere::CaffeineMood::Off,
-        remaining_secs: None,
-        preset_minutes: None,
+        mood: opentaskbar_ui::atmosphere::CaffeineMood::ActiveTimed,
+        remaining_secs: Some(2730),
+        preset_minutes: Some(60),
         keep_display: true,
         default_minutes: 60,
     };
-    save_spec_png(
-        dir,
-        "awake.png",
-        &crate::awake::build_awake_flyout(&awake, false, true),
-        true,
+    panels.insert(
+        "awake",
+        crate::awake::build_awake_flyout(&awake, false, dark),
     );
 
     let layouts = [
         (1, "TR".to_owned(), "Türkçe (Türkiye)".to_owned()),
         (2, "EN".to_owned(), "İngilizce (ABD)".to_owned()),
     ];
-    let mut keyboard = runtime.keyboard_flyout_spec(&layouts, true);
+    let mut keyboard = runtime.keyboard_flyout_spec(&layouts, dark);
     for block in &mut keyboard.blocks {
         if let FlyoutBlock::Gallery {
             item: opentaskbar_ui::flyout::GalleryItem::Button { pressed, .. },
@@ -587,7 +579,97 @@ fn dump_service_panels(dir: &std::path::Path) {
             break;
         }
     }
-    save_spec_png(dir, "keyboard.png", &keyboard, true);
+    panels.insert("keyboard", keyboard);
+    panels
+}
+
+#[test]
+fn calendar_separates_today_from_the_selected_day() {
+    let mut settings = DockSettings::default();
+    settings.calendar.region = opentaskbar_core::settings::HolidayRegion::MainlandChina;
+    let spec = WidgetRuntime::build_calendar_spec_with_now(
+        2027,
+        2,
+        Some((2027, 2, 6)),
+        flyout::CalendarView::Days,
+        &ReminderBook::default(),
+        Some(Vec::new()),
+        &settings,
+        (2026, 12, 25),
+        10,
+        40,
+        "10:40".to_owned(),
+    );
+    let [
+        flyout::FlyoutBlock::ClockHero { date_text, .. },
+        flyout::FlyoutBlock::CalendarGrid { labels, .. },
+        flyout::FlyoutBlock::Separator,
+        flyout::FlyoutBlock::StatRow { label, .. },
+    ] = spec.blocks.as_slice()
+    else {
+        panic!("missing calendar details");
+    };
+    assert!(date_text.contains(loc::t(loc::Key::CalendarChristmas)));
+    assert!(label.contains(loc::t(loc::Key::CalendarSpring)));
+    assert_eq!(labels.len(), 28);
+    assert_eq!(labels[5].text, loc::t(loc::Key::CalendarSpring));
+    assert_eq!(labels[13].badge, loc::t(loc::Key::CalendarWorkMark));
+}
+
+#[test]
+#[ignore = "writes calendar previews to OPENTASKBAR_PARITY_PNG_DIR"]
+fn dump_calendar_previews() {
+    let Some(dir) = std::env::var_os("OPENTASKBAR_PARITY_PNG_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let prev = loc::language().to_owned();
+    use opentaskbar_core::settings::HolidayRegion;
+    for (lang, region, day, name, dark) in [
+        (
+            "zh-CN",
+            HolidayRegion::HongKong,
+            (2026, 12, 25),
+            "hong-kong.png",
+            false,
+        ),
+        (
+            "zh-CN",
+            HolidayRegion::MainlandChina,
+            (2027, 2, 6),
+            "mainland.png",
+            true,
+        ),
+        (
+            "en-US",
+            HolidayRegion::HongKong,
+            (2026, 12, 25),
+            "english.png",
+            false,
+        ),
+    ] {
+        loc::set_language(lang);
+        let mut settings = DockSettings::default();
+        settings.calendar.region = region;
+        let mut book = ReminderBook::default();
+        book.add_note((day.0, day.1, 15), "Review").unwrap();
+        let blocks = ReminderPanel::default().blocks(day, &book, &settings, dark);
+        let spec = WidgetRuntime::build_calendar_spec_with_now(
+            day.0,
+            day.1,
+            Some(day),
+            flyout::CalendarView::Days,
+            &book,
+            Some(blocks),
+            &settings,
+            (2026, 12, 25),
+            10,
+            40,
+            "10:40".to_owned(),
+        );
+        save_spec_png(&dir, name, &spec, dark);
+    }
+    loc::set_language(&prev);
 }
 
 /// Native Direct2D offscreen dump of the gallery panels in Turkish (`tr-TR`), for side-by-side

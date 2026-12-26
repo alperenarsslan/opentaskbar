@@ -401,7 +401,7 @@ fn probe_atk_n9_serial(
     if budget.expired(cancel) || budget.remaining_ms() < 150 {
         return;
     }
-    // Check USB/HID presence first (cables before dongles) — zero serial enumeration if absent.
+    // Check USB/HID presence first (cables before dongles), zero serial enumeration if absent.
     let present_serial_profiles: Vec<AtkAudioProfile> = [
         ATK_N9_PRO_CABLE_PID,
         ATK_N9_PRO_RX_PID,

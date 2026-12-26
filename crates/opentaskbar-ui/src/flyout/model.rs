@@ -359,7 +359,7 @@ impl Default for FlyoutOptions {
 }
 
 impl FlyoutOptions {
-    /// Tray / background-app flyout: each `AppRow` may open the target app's own
+    /// Tray / background-app flyout: each icon may open the target app's own
     /// native context menu, so arm the #32768 retention hook (`dock/tray.rs`).
     #[must_use]
     pub fn tray() -> Self {
@@ -654,7 +654,7 @@ pub fn stopwatch_elapsed_cs(text: &str) -> Option<u64> {
     (2..=3).contains(&parts).then_some(elapsed)
 }
 
-/// Straight BGRA32 icon payload for `FlyoutBlock::ActionRow` / `AppRow`.
+/// Straight BGRA32 icon payload for `FlyoutBlock::ActionRow` and grid cells.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlyoutIcon {
     pub width: u32,
@@ -707,6 +707,12 @@ pub struct TrafficColumn {
     pub accent: Rgb,
 }
 
+impl TrafficColumn {
+    pub(crate) fn has_graph(&self) -> bool {
+        self.samples.len() >= 3
+    }
+}
+
 /// Which column of a [`FlyoutBlock::ProcessTable`] is sorted (descending).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProcessTableSort {
@@ -720,7 +726,7 @@ pub enum ProcessTableSort {
 /// Column widths (DIPs) shared by `ProcessTable` paint and hit-testing so the
 /// clickable headers always line up with the drawn columns.
 pub const PROCESS_TABLE_CPU_WIDTH_DIPS: f32 = 64.0;
-pub const PROCESS_TABLE_GPU_WIDTH_DIPS: f32 = 52.0;
+pub const PROCESS_TABLE_GPU_WIDTH_DIPS: f32 = PROCESS_TABLE_CPU_WIDTH_DIPS;
 pub const PROCESS_TABLE_MEMORY_WIDTH_DIPS: f32 = 80.0;
 pub const PROCESS_TABLE_HEADER_HEIGHT_DIPS: f32 = 36.0;
 pub const PROCESS_TABLE_ROW_HEIGHT_DIPS: f32 = 44.0;
@@ -814,11 +820,6 @@ impl TrayClickState {
     }
 }
 
-/// Whether `spec` is the manage (list) view of the Background Apps flyout.
-pub(crate) fn is_tray_manage_view(spec: &FlyoutSpec) -> bool {
-    matches!(spec.blocks.first(), Some(FlyoutBlock::HeaderAction { .. }))
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FlyoutTargetOwner<S> {
     /// A target with a stable identity across spec refreshes.
@@ -835,17 +836,14 @@ pub(crate) enum FlyoutTargetOwner<S> {
 /// instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FlyoutTargetKey<S> {
-    /// Tray manage (list) view; always false for other flyouts.
-    manage: bool,
     owner: FlyoutTargetOwner<S>,
-    /// Primary area, pin, end task or close of a tray list row.
+    /// Which part of its owner the target is: 0 for the primary area.
     slot: u8,
 }
 
 impl FlyoutTargetKey<&str> {
     pub(crate) const fn action(id: u32) -> Self {
         Self {
-            manage: false,
             owner: FlyoutTargetOwner::Action(id),
             slot: 0,
         }
@@ -860,7 +858,6 @@ impl FlyoutTargetKey<&str> {
 
     pub(crate) fn to_owned_key(self) -> FlyoutTargetKey<String> {
         FlyoutTargetKey {
-            manage: self.manage,
             owner: match self.owner {
                 FlyoutTargetOwner::Identity(identity) => {
                     FlyoutTargetOwner::Identity(identity.to_owned())
@@ -878,7 +875,6 @@ impl FlyoutTargetKey<&str> {
 impl FlyoutTargetKey<String> {
     pub(crate) fn as_key(&self) -> FlyoutTargetKey<&str> {
         FlyoutTargetKey {
-            manage: self.manage,
             owner: match &self.owner {
                 FlyoutTargetOwner::Identity(identity) => {
                     FlyoutTargetOwner::Identity(identity.as_str())
@@ -895,21 +891,17 @@ impl FlyoutTargetKey<String> {
 
 /// Every `(id, key)` a flyout spec can expose as a hit target.
 fn flyout_targets(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, FlyoutTargetKey<&str>)> {
-    let manage = is_tray_manage_view(spec);
-    let action = move |id| FlyoutTargetKey {
-        manage,
+    let action = |id| FlyoutTargetKey {
         owner: FlyoutTargetOwner::Action(id),
         slot: 0,
     };
     fn identified<'a>(
-        manage: bool,
         id: u32,
         identity: Option<&'a str>,
         name: &'a str,
         slot: u8,
     ) -> FlyoutTargetKey<&'a str> {
         FlyoutTargetKey {
-            manage,
             owner: identity.map_or(
                 FlyoutTargetOwner::Unidentified(id, name),
                 FlyoutTargetOwner::Identity,
@@ -926,28 +918,9 @@ fn flyout_targets(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, FlyoutTargetK
         let mut tiles: &[AppTile] = &[];
         let mut buttons: &[FlyoutButton] = &[];
         match block {
-            FlyoutBlock::AppRow {
-                id,
-                identity,
-                title,
-                pin_id,
-                stop_id,
-                close_id,
-                ..
-            } => {
-                let slots = [Some(*id), Some(*pin_id), *stop_id, *close_id];
-                for (slot, target) in (0_u8..).zip(slots) {
-                    row[usize::from(slot)] = target.map(|target| {
-                        (
-                            target,
-                            identified(manage, *id, identity.as_deref(), title.as_str(), slot),
-                        )
-                    });
-                }
+            FlyoutBlock::ActionRow { id, .. } | FlyoutBlock::TextInput { id, .. } => {
+                row[0] = Some((*id, action(*id)));
             }
-            FlyoutBlock::HeaderAction { id, .. }
-            | FlyoutBlock::ActionRow { id, .. }
-            | FlyoutBlock::TextInput { id, .. } => row[0] = Some((*id, action(*id))),
             FlyoutBlock::EditableTitle { id, edit_id, .. } => {
                 row[0] = Some((*id, action(*id)));
                 row[1] = Some((*edit_id, action(*edit_id)));
@@ -1031,44 +1004,23 @@ fn flyout_targets(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, FlyoutTargetK
                 [
                     (
                         card_id,
-                        identified(
-                            manage,
-                            card_id,
-                            Some(dev.key.as_str()),
-                            dev.name.as_str(),
-                            0,
-                        ),
+                        identified(card_id, Some(dev.key.as_str()), dev.name.as_str(), 0),
                     ),
                     (
                         hide_id,
-                        identified(
-                            manage,
-                            hide_id,
-                            Some(dev.key.as_str()),
-                            dev.name.as_str(),
-                            1,
-                        ),
+                        identified(hide_id, Some(dev.key.as_str()), dev.name.as_str(), 1),
                     ),
                 ]
             }))
             .chain(cells.iter().map(move |cell| {
                 (
                     cell.id,
-                    identified(
-                        manage,
-                        cell.id,
-                        cell.identity.as_deref(),
-                        cell.name.as_str(),
-                        0,
-                    ),
+                    identified(cell.id, cell.identity.as_deref(), cell.name.as_str(), 0),
                 )
             }))
             .chain(tiles.iter().map(move |tile| {
                 // Group tiles carry no identity beyond their position and name.
-                (
-                    tile.id,
-                    identified(manage, tile.id, None, tile.title.as_str(), 0),
-                )
+                (tile.id, identified(tile.id, None, tile.title.as_str(), 0))
             }))
             .chain(
                 buttons
@@ -1121,10 +1073,6 @@ pub(crate) struct TrayGridUi {
 }
 
 impl TrayGridUi {
-    pub(crate) const fn is_keyboard(&self) -> bool {
-        self.keyboard
-    }
-
     pub(crate) const fn keyboard_used(&mut self) {
         self.keyboard = true;
     }
@@ -1203,6 +1151,8 @@ impl TooltipFit {
 #[derive(Clone, Debug)]
 pub enum LiveEvent {
     Click(u32),
+    /// The clock's six-week window moved without changing the selected day.
+    CalendarScroll(CalendarWeeks),
     /// A native mouse double-click on the primary area of a tray row.
     DoubleClick(u32),
     /// A dock update delivered through the tray's modal message loop.
@@ -1241,7 +1191,7 @@ pub enum LiveEvent {
     SliderEnd {
         id: u32,
     },
-    /// Media timeline scrubbing — `ratio` is in `0.0..=1.0`.
+    /// Media timeline scrubbing, `ratio` is in `0.0..=1.0`.
     Seek {
         id: u32,
         ratio: f32,
@@ -1389,10 +1339,18 @@ pub struct SparkCard {
     pub accent: Rgb,
 }
 
+/// Compact annotations indexed by day of the displayed month.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CalendarLabel {
+    pub text: &'static str,
+    pub highlighted: bool,
+    pub badge: &'static str,
+}
+
 /// Zoom level of [`FlyoutBlock::CalendarGrid`] (standard date-picker drill-up).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CalendarView {
-    /// Standard 7×6 day grid for one month.
+    /// Six consecutive weeks, including neighbouring months.
     #[default]
     Days,
     /// 4×3 month picker for one year.
@@ -1432,7 +1390,7 @@ impl FlyoutButton {
             glyph: None,
             disabled: false,
             tone: None,
-            full_width: false,
+            full_width: true,
             accent_override: None,
         }
     }
@@ -1757,6 +1715,7 @@ pub enum FlyoutBlock {
     CalendarGrid {
         year: i32,
         month: u32,
+        weeks: CalendarWeeks,
         today: (i32, u32, u32),
         selected: Option<(i32, u32, u32)>,
         view: CalendarView,
@@ -1765,7 +1724,7 @@ pub enum FlyoutBlock {
         title_id: u32,
         next_month_id: u32,
         next_year_id: u32,
-        /// Clickable cell IDs are `day_id_base + cell_index` (`0..42` in `Days`, `0..12` in `Months`/`Years`).
+        /// IDs use the cell index, including a partially visible incoming week in day view.
         day_id_base: u32,
         /// Bit `cell_index` is set for a day cell that carries a timed reminder dot (amber).
         marked_cells: u64,
@@ -1773,6 +1732,7 @@ pub enum FlyoutBlock {
         note_cells: u64,
         /// Days with one or more cached calendar occurrences (green).
         ics_cells: u64,
+        labels: Vec<CalendarLabel>,
     },
     /// Adaptive grid of real app icons with names underneath (group flyout).
     /// Column count derives from the content width; tiles carry no mandatory
@@ -1985,33 +1945,9 @@ pub enum FlyoutBlock {
         icon: Option<FlyoutIcon>,
         destructive: bool,
     },
-    /// Compact background-app row. Action ids are allocated contiguously by the
-    /// caller: `id` (open), `pin_id`, `stop_id` (force-terminate), `close_id`
-    /// (graceful close). `stop_id`/`close_id` are `None` when the row has no live
-    /// process. See [`crate::flyout::layout::app_row_targets`] for the matching
-    /// four-pill geometry.
-    AppRow {
-        id: u32,
-        /// Tray gesture identity, independent of the positional action id.
-        identity: Option<String>,
-        title: String,
-        icon: Option<FlyoutIcon>,
-        pin_id: u32,
-        pinned: bool,
-        stop_id: Option<u32>,
-        close_id: Option<u32>,
-    },
     /// Compact icon-only grid of background apps; see
     /// [`crate::flyout::layout::tray_grid_metrics_px`].
     TrayIconGrid(Vec<TrayIconCell>),
-    /// Icon button on the right of the title. It takes no space in the content
-    /// flow and does not scroll; `label` is shown in place of the subtitle
-    /// while the button is hovered or focused.
-    HeaderAction {
-        id: u32,
-        glyph: u16,
-        label: String,
-    },
     /// Clean-room quote row (44 DIP) with a deterministic monogram circle, coin/asset
     /// name and ticker, right-aligned price and change, and a separate pin button.
     QuoteRow {

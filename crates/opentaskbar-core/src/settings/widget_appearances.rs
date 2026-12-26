@@ -181,7 +181,7 @@ impl PowerModeAppearance {
 /// Text label format displayed on the Power Mode dock chip.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PowerModeLabelMode {
-    /// Short mode name (or pinned active plan name when pinned — exact existing default).
+    /// Short mode name (or pinned active plan name when pinned, exact existing default).
     #[default]
     #[serde(alias = "short")]
     Short,

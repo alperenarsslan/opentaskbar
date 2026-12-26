@@ -55,28 +55,38 @@ impl ClipboardThumbnailCache {
         }
     }
 
-    pub fn get_or_decode(&mut self, entry_id: u64, b64: &str) -> Option<ClipboardThumbnail> {
-        if let Some(entry) = self.entries.get_mut(&entry_id) {
-            self.clock = self.clock.wrapping_add(1);
-            entry.last_used = self.clock;
-            return Some(entry.thumbnail.clone());
-        }
-        let thumbnail = decode_clipboard_thumbnail_bounded(b64)?;
+    pub fn get_cached(&mut self, entry_id: u64) -> Option<ClipboardThumbnail> {
+        let entry = self.entries.get_mut(&entry_id)?;
+        self.clock = self.clock.wrapping_add(1);
+        entry.last_used = self.clock;
+        Some(entry.thumbnail.clone())
+    }
+
+    pub fn insert(&mut self, entry_id: u64, thumbnail: ClipboardThumbnail) {
         let entry_bytes = thumbnail.byte_len;
         if self.max_entries == 0 || entry_bytes > self.max_bytes {
-            return Some(thumbnail);
+            return;
         }
+        let _ = self.remove(entry_id);
         self.evict_until_fits(entry_bytes);
         self.clock = self.clock.wrapping_add(1);
         self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
         self.entries.insert(
             entry_id,
             CachedEntry {
-                thumbnail: thumbnail.clone(),
+                thumbnail,
                 last_used: self.clock,
                 byte_len: entry_bytes,
             },
         );
+    }
+
+    pub fn get_or_decode(&mut self, entry_id: u64, b64: &str) -> Option<ClipboardThumbnail> {
+        if let Some(cached) = self.get_cached(entry_id) {
+            return Some(cached);
+        }
+        let thumbnail = decode_clipboard_thumbnail_bounded(b64)?;
+        self.insert(entry_id, thumbnail.clone());
         Some(thumbnail)
     }
 

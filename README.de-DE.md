@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — Ein Dock für Windows, wie auf macOS." width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: Ein Dock für Windows, wie auf macOS." width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar ersetzt die Windows-Taskleiste durch eine schwebende Reihe von App-Symbolen. Fahren Sie mit dem Mauszeiger über ein Symbol, es wächst; klicken Sie darauf, die App öffnet sich. Es läuft auf Windows 10 und 11 und ist im Microsoft Store erhältlich. Nutzen Sie den MSI-Installer, um es in einen beliebigen Ordner zu legen, oder starten Sie einfach die portable EXE — beide Varianten brauchen keine Administratorrechte.
+OpenTaskbar ersetzt die Windows-Taskleiste durch eine schwebende Reihe von App-Symbolen. Fahren Sie mit dem Mauszeiger über ein Symbol, es wächst; klicken Sie darauf, die App öffnet sich. Es läuft auf Windows 10 und 11 und ist im Microsoft Store erhältlich. Nutzen Sie den MSI-Installer, um es in einen beliebigen Ordner zu legen, oder starten Sie einfach die portable EXE, beide Varianten brauchen keine Administratorrechte.
 
 ## Was Sie damit tun können
 
@@ -31,7 +31,7 @@ OpenTaskbar ersetzt die Windows-Taskleiste durch eine schwebende Reihe von App-S
 - **Ihre Apps griffbereit halten.** Ziehen Sie eine App auf das Dock, um sie anzuheften. Verschieben Sie Symbole, fassen Sie verwandte Apps in einer Gruppe zusammen oder machen Sie einen Ordnerstapel. Ziehen Sie ein Symbol vom Dock, um es zu lösen.
 - **Windows-Steuerelemente erreichen.** Start, Suche, Taskansicht und Papierkorb haben eigene Schaltflächen. Geben Sie den Symbolen für Start, Suche und Taskansicht eigene Farben oder lassen Sie sie Ihrem Design folgen. Der Papierkorb ist gleich groß wie Ihre App-Symbole und vergrößert und animiert sich wie diese. Klicken Sie mit der rechten Maustaste auf eine App, um ihre Windows-Sprungliste zu sehen (angeheftete Aufgaben und zuletzt verwendete Dateien).
 - **Ausblenden, wann Sie wollen.** Wählen Sie, ob es immer sichtbar bleibt, ausgeblendet wird, wenn ein Fenster es verdeckt, oder erst erscheint, wenn Sie den Mauszeiger an seinen Rand bewegen. Es macht auch Platz für Vollbildspiele und -videos.
-- **Machen Sie es zu Ihrem.** Verschieben Sie es an den unteren, linken oder rechten Bildschirmrand; ändern Sie Größe, Ecken und Transparenz; wählen Sie eines von zwölf Farbdesigns oder fügen Sie Ihr eigenes hinzu. Machen Sie das Dock viel kleiner oder größer, skalieren Sie seine Symbole separat und rücken Sie sie näher zusammen — siehe [Passen Sie Ihr Dock an](#passen-sie-ihr-dock-an). Sie können sogar die App-Symbole ändern — siehe [Designs](docs/guides/themes.md).
+- **Machen Sie es zu Ihrem.** Verschieben Sie es an den unteren, linken oder rechten Bildschirmrand; ändern Sie Größe, Ecken und Transparenz; wählen Sie eines von zwölf Farbdesigns oder fügen Sie Ihr eigenes hinzu. Machen Sie das Dock viel kleiner oder größer, skalieren Sie seine Symbole separat und rücken Sie sie näher zusammen, siehe [Passen Sie Ihr Dock an](#passen-sie-ihr-dock-an). Sie können sogar die App-Symbole ändern, siehe [Designs](docs/guides/themes.md).
 - **Animieren Sie Ihre Symbole.** Stellen Sie ein, wie stark sich Symbole vergrößern, und wählen Sie, was passiert, wenn Sie auf eine App zeigen, sie öffnen, wiederherstellen oder schließen oder wenn sie Aufmerksamkeit braucht.
 - **Nützliches auf einen Blick sehen.** Im Katalog erscheinen 62 integrierte Widgets (insgesamt 65 inklusive der reinen Dock-Hilfen Ordnerstapel und App-Gruppen sowie der Shell-Aktion „Desktop anzeigen“), darunter Uhr und Datum, Wetter, Tagesfortschritt, Stoppuhr, Countdown, Systemstatus, Netzgeschwindigkeit, Akku, Bluetooth-Akku, Speicher, neun Anbieter für KI-Kontingente, Medien, Audio, Schnelleinstellungen, Tastaturlayout, Fokus und Screenshot. Sie können auch [eigene Widgets](docs/guides/custom-widgets.md) hinzufügen, die dynamisch geladen werden. Schalten Sie **Kompakte KI-Nutzung** ein, um jedes KI-Kontingent auf sein Logo und den verbleibenden Teil des 5-Stunden-Limits zu schrumpfen; zeigen Sie darauf, um es zu erweitern. **Kompakte Medien** tut dasselbe für das Medien-Widget: Es schrumpft auf das Albumcover und eine Schallwelle, die sich zur Musik bewegt, und öffnet sich zu Titel, Künstler und Restzeit.
 - **Ihren ganzen Bildschirm nutzen.** Mit dem Dock unten enden maximierte Fenster direkt an seiner Oberkante, selbst wenn das Dock kürzer ist als die Windows-Taskleiste, und folgen ihm beim Ändern seiner Größe.
@@ -61,7 +61,7 @@ OpenTaskbar ersetzt die Windows-Taskleiste durch eine schwebende Reihe von App-S
 | **Kompakte Medien** | Einstellungen → Dock | Klappt das Medien-Widget auf sein Albumcover und eine Schallwelle ein, die dem Spielenden folgt. Zeigen Sie darauf, um Titel, Künstler, Restzeit und Wiedergabeschaltflächen zu sehen. Standardmäßig aus |
 | **Farben für Start, Suche und Taskansicht** | Einstellungen → Dock, unter **Start-Schaltfläche und Maus** | Jede Farbe. **×** oder **Zurücksetzen** geht zurück zu **Auto**, das Ihrem Design folgt |
 | **Hover-Vergrößerung** | Einstellungen → Animations | Vergrößerte Größe (bis 200 %), Ausbreitung auf benachbarte Symbole, Geschwindigkeit und Anhebung |
-| **Klick-Druck** | Einstellungen → Animations | Wie weit ein Symbol eingedrückt wird — oder gar nicht |
+| **Klick-Druck** | Einstellungen → Animations | Wie weit ein Symbol eingedrückt wird, oder gar nicht |
 | **Mouse-over-, Start-, Fenster-Wiederherstellungs- und Aufmerksamkeits-Effekte** | Einstellungen → Animations | Keiner, Hop, Bounce, Puls, Swing, Spin, Jelly, Shake oder Blink, jeweils mit Stärke, Dauer und Wiederholung. Ein Mouse-over-Effekt kann sich beim Darüberfahren wiederholen |
 | **Effekte für neue und schließende Symbole** | Einstellungen → Animations | Neue Symbole können wachsen und steigen, ausblenden, poppen oder drehen; schließende Symbole können schrumpfen und ausblenden, ausblenden, fallen oder drehen. Beide können ausgeschaltet werden |
 | **Genie-Fensterübergang** | Einstellungen → Animations | Optionale Fensteranimation beim Minimieren aus dem Dock. Ein aktuelles Genie-Minimieren kann dasselbe Fenster auch zurück animieren. Windows führt die Aktion normal aus, wenn kein nutzbarer Frame vorhanden ist |
@@ -89,7 +89,7 @@ Das Einstellungsfenster selbst hat ein flaches, neutrales Aussehen: kleine Ecken
 1. Gehen Sie zu [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) und laden Sie den MSI-Installer herunter: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (die meisten PCs) oder [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (32-Bit-Windows).
 2. Doppelklicken Sie darauf und wählen Sie auf der Seite **Destination Folder** einen beliebigen Ordner. Es installiert nur für Ihren Benutzer, fügt eine Startmenü-Verknüpfung hinzu und lässt sich unter Einstellungen → Apps entfernen. Keine Administratorrechte oder zusätzliche Software nötig.
 
-Installieren Sie lieber nichts? Laden Sie stattdessen [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (oder die x86-Version) herunter und doppelklicken Sie darauf — sie läuft von überall, wo Sie sie ablegen. Der portable Build prüft selbst auf neue Versionen. Releases enthalten außerdem ein portables ZIP, ein Store-fertiges MSIX-Paket und `checksums.txt` (SHA-256) zur Überprüfung.
+Installieren Sie lieber nichts? Laden Sie stattdessen [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (oder die x86-Version) herunter und doppelklicken Sie darauf, sie läuft von überall, wo Sie sie ablegen. Der portable Build prüft selbst auf neue Versionen. Releases enthalten außerdem ein portables ZIP, ein Store-fertiges MSIX-Paket und `checksums.txt` (SHA-256) zur Überprüfung.
 
 Sie brauchen Windows 10 (Version 2004 oder neuer) oder Windows 11. Siehe [Installieren](docs/guides/installing.md) für Sprachtransforms, stille Bereitstellung und Paketmanager-Hinweise. Alle offiziellen Bezugsquellen und den Status von Drittanbieter-Katalogen finden Sie unter [Verteilung und Verfügbarkeit](docs/guides/distribution.md).
 
@@ -97,12 +97,12 @@ Um Sprache oder Aussehen zu ändern, öffnen Sie **Einstellungen → Erscheinung
 
 ## Datenschutz und Lizenz
 
-OpenTaskbar sammelt nichts über Sie. Der portable Build prüft standardmäßig auf Updates; schalten Sie das in den Einstellungen aus, wenn Sie die Prüfung nicht wollen. Ansonsten geht er nur online, wenn Sie eine Funktion einschalten, die es braucht, etwa Wetter, und Ihre Zugangsdaten bleiben auf Ihrem Computer. Siehe [PRIVACY.md](PRIVACY.md). Es ist kostenlos unter der MIT-Lizenz — siehe [LICENSE](LICENSE).
+OpenTaskbar sammelt nichts über Sie. Der portable Build prüft standardmäßig auf Updates; schalten Sie das in den Einstellungen aus, wenn Sie die Prüfung nicht wollen. Ansonsten geht er nur online, wenn Sie eine Funktion einschalten, die es braucht, etwa Wetter, und Ihre Zugangsdaten bleiben auf Ihrem Computer. Siehe [PRIVACY.md](PRIVACY.md). Es ist kostenlos unter der MIT-Lizenz, siehe [LICENSE](LICENSE).
 
 <details>
 <summary><strong>Technische Details (für Entwickler)</strong></summary>
 
-Version **v0.3.6-stable** (stabiler Kanal; Entwicklungsversionen verwenden `vX.Y.Z-<8-stelliges Git-HEAD-SHA>`). Die Repository-Wurzel ist ein Cargo-Workspace; führen Sie alle folgenden Befehle von dort aus.
+Version **v0.3.8-stable** (stabiler Kanal; Entwicklungsversionen verwenden `vX.Y.Z-<8-stelliges Git-HEAD-SHA>`). Die Repository-Wurzel ist ein Cargo-Workspace; führen Sie alle folgenden Befehle von dort aus.
 
 ### Bauen und prüfen
 
@@ -160,7 +160,7 @@ Tests decken deterministische Einstellungs-/i18n-/Shell-Wiederherstellungslogik 
 
 ### Arbeitsbereich
 
-Ein unteres Dock reserviert nur seine sichtbare Leiste und den unteren Abstand, auf jedem Monitor, auf dem es ist. Windows reserviert nicht weniger als die Höhe der nativen Taskleiste, solange diese nur ausgeblendet ist; daher schaltet OpenTaskbar die ausgeblendete Taskleiste auch in den Auto-Hide-Modus, während das Dock läuft — auch wenn das Dock selbst sichtbar bleibt. Der Originalzustand wird zuerst im Wiederherstellungs-Journal festgehalten und vom Watchdog oder `--restore` wiederhergestellt.
+Ein unteres Dock reserviert nur seine sichtbare Leiste und den unteren Abstand, auf jedem Monitor, auf dem es ist. Windows reserviert nicht weniger als die Höhe der nativen Taskleiste, solange diese nur ausgeblendet ist; daher schaltet OpenTaskbar die ausgeblendete Taskleiste auch in den Auto-Hide-Modus, während das Dock läuft, auch wenn das Dock selbst sichtbar bleibt. Der Originalzustand wird zuerst im Wiederherstellungs-Journal festgehalten und vom Watchdog oder `--restore` wiederhergestellt.
 
 ### Befehlszeile
 

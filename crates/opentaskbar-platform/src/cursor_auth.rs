@@ -515,7 +515,7 @@ pub fn poll_url(uuid: &str, verifier: &str) -> String {
     format!("{API_BASE}/auth/poll?uuid={uuid}&verifier={verifier}")
 }
 
-/// C4 `sign_in_finish()` — polls using the most recent `sign_in_start()` challenge.
+/// C4 `sign_in_finish()`, polls using the most recent `sign_in_start()` challenge.
 pub fn sign_in_finish() -> bool {
     let start = PENDING_LOGIN
         .lock()

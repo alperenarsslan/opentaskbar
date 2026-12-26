@@ -1933,13 +1933,23 @@ impl DockSettings {
         );
     }
 
+    /// Connected accounts taken off the dock, as the opaque keys of the email widget.
+    /// The accounts themselves stay connected.
+    pub fn hidden_email_accounts(&self) -> Vec<String> {
+        self.extra_string_list("EmailHiddenAccounts")
+    }
+
+    pub fn set_hidden_email_accounts(&mut self, keys: Vec<String>) {
+        self.set_extra_string_list("EmailHiddenAccounts", keys);
+    }
+
     // ---- URI / deep-link enablement ----
     //
     // One cross-channel preference ("UriProtocolEnabled", default on) that
     // gates *honouring* `opentaskbar://` invocations. It exists in both
     // channels identically: in unpackaged builds it complements the HKCU
-    // registration toggle, and in packaged builds — where the manifest
-    // registration cannot be withdrawn at runtime — it is the supported
+    // registration toggle, and in packaged builds, where the manifest
+    // registration cannot be withdrawn at runtime, it is the supported
     // way for the user to disable deep-link activation. Registration and
     // enablement are separate concepts; this flag controls enablement.
 
@@ -2331,6 +2341,10 @@ impl DockSettings {
         }
         let is_same = |w: &String| canonical_widget_setting_id(w).eq_ignore_ascii_case(&id);
         if enabled {
+            // Adding the Email widget again brings every connected account back.
+            if id.eq_ignore_ascii_case("Email") {
+                self.set_hidden_email_accounts(Vec::new());
+            }
             if !self.enabled_widgets.iter().any(is_same) {
                 self.enabled_widgets.push(id.clone());
             }

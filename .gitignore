@@ -2,3 +2,9 @@
 *.reports/**
 artifacts/
 TODO.md
+
+# Ignore build and scratch directories. Cargo's target-dir is artifacts/
+# (.cargo/config.toml); target/ belongs to the openbuild measurement tool and
+# .tmp/ is the conventional scratch directory from AGENTS.md.
+target/
+.tmp/

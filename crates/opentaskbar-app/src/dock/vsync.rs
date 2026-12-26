@@ -105,7 +105,11 @@ impl VsyncTarget {
                 }
             }
         }
-        self.next_due = if fps == 0 { now } else { now + interval };
+        self.next_due = if fps == 0 {
+            now
+        } else {
+            next_deadline(self.next_due, now, interval)
+        };
     }
 }
 
@@ -183,8 +187,51 @@ fn post_due(targets: &mut [VsyncTarget], now: Instant, mut post: impl FnMut(usiz
     }
 }
 
+/// The deadline after a tick that was due at `due` and ran at `now`.
+///
+/// Deadlines stay on their own grid: a wake that runs a little late must not
+/// push every later one back, or the real rate drops below the cap (a 60 fps
+/// cap served by 144 Hz composition passes would land on every third pass).
+/// A target that was idle or stalled for a whole interval starts a new grid,
+/// so missed ticks are dropped instead of being posted in a burst.
+fn next_deadline(due: Instant, now: Instant, interval: Duration) -> Instant {
+    let next = due + interval;
+    if next > now { next } else { now + interval }
+}
+
 fn frame_interval(fps: u32) -> Duration {
     Duration::from_nanos(1_000_000_000 / u64::from(fps.max(MIN_FPS)))
+}
+
+const VBLANK_FAST_THRESHOLD: Duration = Duration::from_millis(2);
+const VBLANK_FALLBACK_SLEEP: Duration = Duration::from_millis(16);
+/// A single sub-2 ms `DwmFlush` can happen when the call lands right before a
+/// composition pass; sleep only after two in a row (or any failure) so a real
+/// frame is never delayed while a broken DWM/RDP/secure desktop still cannot
+/// spin a core.
+const VBLANK_FAST_STREAK_LIMIT: u32 = 2;
+
+#[derive(Default)]
+struct VblankBackoff {
+    consecutive_fast: u32,
+}
+
+impl VblankBackoff {
+    fn sleep_duration(&mut self, hr: i32, elapsed: Duration) -> Option<Duration> {
+        if hr != 0 {
+            self.consecutive_fast = 0;
+            return Some(VBLANK_FALLBACK_SLEEP);
+        }
+        if elapsed < VBLANK_FAST_THRESHOLD {
+            self.consecutive_fast = self.consecutive_fast.saturating_add(1);
+            if self.consecutive_fast >= VBLANK_FAST_STREAK_LIMIT {
+                return Some(VBLANK_FALLBACK_SLEEP);
+            }
+            return None;
+        }
+        self.consecutive_fast = 0;
+        None
+    }
 }
 
 /// Waits for one desktop composition pass.
@@ -194,15 +241,12 @@ fn frame_interval(fps: u32) -> Duration {
 /// displays. One wait therefore serves every registered dock; waiting once per
 /// monitor would serialize those waits and could halve each display's frame
 /// rate. Per-monitor FPS caps are applied when ticks are posted instead.
-fn wait_for_vblank() {
+fn wait_for_vblank(backoff: &mut VblankBackoff) {
     let flush_start = Instant::now();
     // SAFETY: DwmFlush takes no arguments and touches no Rust-owned memory.
     let hr = unsafe { DwmFlush() };
-    // If DwmFlush fails (e.g. DWM composition unavailable, RDP/VM, secure
-    // desktop) or returns immediately without waiting for VBlank, sleep one
-    // frame interval so the producer never spins at 100% of a core.
-    if hr != 0 || flush_start.elapsed() < Duration::from_millis(2) {
-        std::thread::sleep(Duration::from_millis(16));
+    if let Some(delay) = backoff.sleep_duration(hr, flush_start.elapsed()) {
+        std::thread::sleep(delay);
     }
 }
 
@@ -316,6 +360,7 @@ impl VsyncScheduler {
 
     fn run(&self) {
         let mut state = self.lock_state();
+        let mut vblank_backoff = VblankBackoff::default();
         loop {
             if state.stop {
                 return;
@@ -330,7 +375,7 @@ impl VsyncScheduler {
             state = match wait {
                 FrameWait::VBlank => {
                     drop(state);
-                    wait_for_vblank();
+                    wait_for_vblank(&mut vblank_backoff);
                     self.lock_state()
                 }
                 FrameWait::Until(due) => {
@@ -604,6 +649,46 @@ mod tests {
     }
 
     #[test]
+    fn capped_target_keeps_its_rate_on_faster_composition_passes() {
+        let start = Instant::now();
+        let mut targets = [target_at(1, true, 60, start)];
+        let pass = Duration::from_nanos(1_000_000_000 / 144);
+        let posts: usize = (0..1_440)
+            .map(|index| post_pass(&mut targets, start + pass * index).len())
+            .sum();
+        assert!(
+            (599..=601).contains(&posts),
+            "ten seconds of 144 Hz passes must yield 60 fps, got {posts} ticks"
+        );
+    }
+
+    #[test]
+    fn late_wakes_do_not_accumulate() {
+        let start = Instant::now();
+        let mut targets = [target_at(1, true, 60, start)];
+        for _ in 0..600 {
+            let due = targets[0].next_due;
+            assert_eq!(post_pass(&mut targets, due + Duration::from_millis(3)), [1]);
+        }
+        assert_eq!(targets[0].next_due, start + frame_interval(60) * 600);
+    }
+
+    #[test]
+    fn stalled_target_restarts_without_a_burst() {
+        let start = Instant::now();
+        let mut targets = [target_at(1, true, 60, start)];
+        assert_eq!(post_pass(&mut targets, start), [1]);
+        let resumed = start + Duration::from_millis(500);
+        assert_eq!(post_pass(&mut targets, resumed), [1]);
+        assert_eq!(targets[0].next_due, resumed + frame_interval(60));
+        assert_eq!(
+            post_pass(&mut targets, resumed + Duration::from_millis(1)),
+            Vec::<usize>::new(),
+            "missed ticks are dropped"
+        );
+    }
+
+    #[test]
     fn pending_tick_is_not_reposted_before_the_grace() {
         let now = Instant::now();
         let mut target = target_at(1, true, 60, now);
@@ -671,5 +756,22 @@ mod tests {
         drop(third);
         let stopped = scheduler_slot().is_none();
         assert!(stopped, "a later dock starts and stops a fresh producer");
+    }
+
+    #[test]
+    fn vblank_backoff_ignores_single_fast_flush_but_sleeps_on_failure_or_streak() {
+        let mut backoff = VblankBackoff::default();
+        assert_eq!(backoff.sleep_duration(0, Duration::from_micros(500)), None);
+        assert_eq!(
+            backoff.sleep_duration(0, Duration::from_micros(500)),
+            Some(VBLANK_FALLBACK_SLEEP)
+        );
+        assert_eq!(backoff.sleep_duration(0, Duration::from_millis(8)), None);
+        assert_eq!(backoff.sleep_duration(0, Duration::from_micros(500)), None);
+        assert_eq!(
+            backoff.sleep_duration(-2_147_024_891, Duration::from_millis(8)),
+            Some(VBLANK_FALLBACK_SLEEP)
+        );
+        assert_eq!(backoff.sleep_duration(0, Duration::from_micros(500)), None);
     }
 }

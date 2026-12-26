@@ -134,6 +134,43 @@ pub fn get_taskbar_state() -> u32 {
     appbar::get_state("GetState") & appbar::SUPPORTED_STATE_MASK
 }
 
+fn hidden_secondary_tray() -> bool {
+    has_secondary_trays()
+        && native_tray::find_secondary_leases().iter().any(|lease| {
+            lease.is_valid() &&
+            // SAFETY: lease-validated Explorer-owned secondary taskbar.
+            unsafe { IsWindowVisible(lease.hwnd as HWND) } == 0
+        })
+}
+
+/// Keeps crash recovery behind a hidden taskbar. Called from the dock's poll
+/// timer; costs one liveness query while everything is fine. A watchdog that
+/// was ended from outside is started again, and if that fails the taskbar is
+/// handed back. Returns `false` when that ended the replacement.
+pub fn keep_recovery_armed() -> bool {
+    if !session::replacement_active() || watchdog::is_armed() {
+        return true;
+    }
+    log::warn("The watchdog is gone; starting it again.");
+    heal_journal();
+    watchdog::arm();
+    if watchdog::is_armed() {
+        return true;
+    }
+    log::error("No crash recovery available; restoring the native taskbar.");
+    teardown_replacement();
+    false
+}
+
+/// Whether this process has anything to give back. Without a takeover the
+/// taskbar is not ours to show: the user may keep it hidden with another tool.
+fn owes_restore() -> bool {
+    session_baseline().is_some()
+        || journal::has_pending()
+        || watchdog::is_armed()
+        || REGISTERED_APPBAR.load(Ordering::SeqCst) != 0
+}
+
 /// `IsNativeTaskbarVisible`: primary *and* every secondary tray must be
 /// visible before a journal may be deleted.
 fn native_taskbar_is_visible() -> bool {
@@ -340,7 +377,7 @@ fn commit_bottom_appbar(dock_hwnd: usize, desired_total_px: i32) -> bool {
             REGISTERED_APPBAR.store(dock_hwnd, Ordering::SeqCst);
         }
         // ABM_NEW can fail while Explorer still tracks this HWND as an
-        // AppBar — e.g. an ABM_REMOVE during ClearRegistration did not land,
+        // AppBar, e.g. an ABM_REMOVE during ClearRegistration did not land,
         // leaving a stale server-side registration that makes every later
         // ABM_NEW fail. Fall through to QUERYPOS/SETPOS instead of aborting:
         // they reassert the strip on the existing registration, and success
@@ -487,7 +524,7 @@ pub fn begin_replacement(
     let journal_state = journal::read_state_valid();
     // A parseable journal from a previous (crashed) session can still be
     // stale: `prev` already resolved it against the live taskbar state, so
-    // rewrite whenever the file does not hold exactly that resolved state —
+    // rewrite whenever the file does not hold exactly that resolved state;
     // otherwise this session's crash would restore the superseded bits.
     let journal_valid = journal_state == Some(prev & journal::SUPPORTED_STATE_MASK);
     if !session::replacement_active() {
@@ -500,7 +537,14 @@ pub fn begin_replacement(
             log::warn("Cannot record native taskbar content while the tray is not presented.");
             return ReplacementStart::ShellPending;
         }
-        let Some(content) = native_tray::primary_content(&lease, 0) else {
+        // A restore shows every bar. One that something else keeps hidden would
+        // then appear against the user's choice, so do not take over at all.
+        if hidden_secondary_tray() {
+            log::warn("A secondary taskbar is hidden already; replacement was not started.");
+            return ReplacementStart::ShellPending;
+        }
+        let Some(content) = native_tray::replacement_content(&lease, prev & ABS_AUTOHIDE != 0)
+        else {
             return ReplacementStart::ShellPending;
         };
         // Explorer may create the taskbar content after the tray itself.
@@ -573,7 +617,7 @@ pub fn begin_replacement(
         // hooks only add Explorer-restart reconcile, while crash recovery
         // (journal + watchdog) stays armed either way. Without them the
         // failure direction is a visible native taskbar after an Explorer
-        // restart — annoying, not stranded-hidden — and the next
+        // restart, annoying, not stranded-hidden, and the next
         // `begin_replacement` retries the bounded install. Log it so the
         // dead watcher is diagnosable instead of silently absent.
         opentaskbar_core::log::warn(
@@ -627,7 +671,7 @@ pub(crate) fn restore_from_journal_owned() {
     // or Restore/Unstable).
     let started = Instant::now();
     let can_commit = session::replacement_workers_stopped();
-    let appbar_removed = unregister_appbar();
+    let mut appbar_removed = unregister_appbar();
     // Flyouts are hosted by long-lived shell processes, so put them back first.
     let flyouts_restored = flyout_writer::restore_from_journal();
     // Default state 0, stale journal ignored when the tray is already visible
@@ -679,6 +723,9 @@ pub(crate) fn restore_from_journal_owned() {
                         state_verified = false;
                         return false;
                     }
+                    // A shell too busy to take the first removal still reserves
+                    // the dock's strip, so ask again in every round.
+                    appbar_removed = appbar_removed || unregister_appbar();
                     state_verified = set_taskbar_state(prev);
                     if !lease.is_valid_primary() {
                         state_verified = false;
@@ -779,6 +826,26 @@ pub(crate) fn restore_from_journal_owned() {
                 if !native_tray::content_is_restored(content, Some(bits)) {
                     cause = "content-mismatch";
                     return Some(false);
+                }
+                if !session::secondary_trays_presented() {
+                    cause = "secondary-not-presented";
+                    return Some(false);
+                }
+                // Explorer can reapply auto-hide while the tray still looks
+                // visible. Observe the saved state without setting it again.
+                let observed = appbar::try_get_state("Restore/SettleState");
+                if !appbar::state_verified(prev, observed) {
+                    cause = if observed.is_some() {
+                        "state-mismatch"
+                    } else {
+                        "state-query-failed"
+                    };
+                    return Some(false);
+                }
+                // The AppBar call can outlive the tray we just inspected.
+                if !lease.is_valid_primary() {
+                    cause = "lease-dead";
+                    return None;
                 }
                 Some(true)
             },
@@ -975,7 +1042,7 @@ fn clear_detached_appbar(hwnd: usize) {
         opentaskbar_core::log::warn(format!(
             "AppBar ABM_REMOVE did not land for hwnd {hwnd:#x}; keeping local tracking so the next commit reasserts via QUERYPOS/SETPOS"
         ));
-        // The remove did not land (Explorer busy/recreating its tray — the
+        // The remove did not land (Explorer busy/recreating its tray, the
         // send gate also reports 0 without calling SHAppBarMessage when the
         // probe times out). Explorer therefore likely still tracks this
         // HWND, and every later ABM_NEW would fail against that stale
@@ -1020,8 +1087,8 @@ fn finish_replacement(wait_for_workers: bool, final_shutdown: bool) {
     // Always tear the replacement session down first (hide timers and
     // reconcile workers) before restoring: otherwise the SHOW event of the
     // restore re-arms the hide timer and the taskbar disappears again. The
-    // shell hooks may stay installed across an intermediate teardown — their
-    // handler no-ops while no session is active — and only a real shutdown
+    // shell hooks may stay installed across an intermediate teardown, their
+    // handler no-ops while no session is active, and only a real shutdown
     // uninstalls them, still before the restore so no late hook event can
     // race it.
     if final_shutdown {
@@ -1036,13 +1103,17 @@ fn finish_replacement(wait_for_workers: bool, final_shutdown: bool) {
         session::shutdown_shell_hooks();
     }
     // Idempotent: a second shutdown path (e.g. ContextAction::Exit followed by
-    // main() cleanup) must not run a redundant journal restore — unless an
+    // main() cleanup) must not run a redundant journal restore, unless an
     // earlier intermediate teardown left the restore unverified (journal
     // still pending), in which case a real shutdown gets one fresh attempt
     // instead of relying on the watchdog heartbeat timeout.
     if END_REPLACEMENT_DONE.swap(true, Ordering::SeqCst)
         && !(final_shutdown && journal::has_pending())
     {
+        return;
+    }
+    if !owes_restore() {
+        let _ = flyout_writer::restore();
         return;
     }
     // Restore first, verify second, signal third. The legacy notify call in

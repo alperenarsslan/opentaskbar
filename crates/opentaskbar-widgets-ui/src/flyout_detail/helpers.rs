@@ -16,8 +16,8 @@ fn ai_full_completion_is_current(
         && (detail_credential_id.is_empty() || detail_credential_id == current_credential_id)
 }
 
-/// Releases the full-detail single-flight claim when the worker exits —
-/// including panic unwind — but only for its own generation, so a stale
+/// Releases the full-detail single-flight claim when the worker exits,
+/// including panic unwind, but only for its own generation, so a stale
 /// worker can never drop a newer fetch's claim.
 struct AiFullFlightGuard {
     state: Arc<Mutex<AiFullFlightState>>,

@@ -24,10 +24,11 @@ fn team_b_surface_stops(
 ) -> [(f32, Rgb); 3] {
     let _ = spec;
     if let Some((_, sky)) = scene {
+        let wash = |rgb: Rgb| crate::atmosphere::lerp_rgb(pal.surface, rgb, 0.12);
         return [
-            (0.0, sky.colors[0]),
-            (0.52, sky.colors[1]),
-            (1.0, sky.colors[2]),
+            (0.0, wash(sky.colors[0])),
+            (0.52, wash(sky.colors[1])),
+            (1.0, wash(sky.colors[2])),
         ];
     }
     // Stock panels: a quiet vertical lift from the popup surface to the
@@ -253,6 +254,98 @@ impl<'a> TeamBPaintCtx<'a> {
         d2d_rgba((fg.r, fg.g, fg.b), 1.0)
     }
 
+    pub(crate) fn draw_flyout_header(
+        &self,
+        d2d: &mut DcD2d,
+        glyph: u16,
+        title: &str,
+        subtitle: Option<&str>,
+        bounds: (f32, f32, f32, f32),
+    ) {
+        let (left, top, right, bottom) = bounds;
+        let icon = self.sf(16.0);
+        let title_bottom = if subtitle.is_some() {
+            top + self.sf(22.0)
+        } else {
+            bottom
+        };
+        if let Some(ch) = char::from_u32(u32::from(glyph)) {
+            d2d.draw_glyph(
+                ch,
+                d2d_rect(left, top, left + icon, title_bottom),
+                icon,
+                self.text_fg,
+            );
+        }
+        let start = left + icon + self.sf(8.0);
+        d2d.draw_text(
+            title,
+            d2d_rect(start, top, right, title_bottom),
+            self.sf(14.0),
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            TextAlign::Start,
+            self.text_fg,
+            false,
+        );
+        if let Some(sub) = subtitle {
+            d2d.draw_text(
+                sub,
+                d2d_rect(start, title_bottom, right, bottom),
+                self.sf(11.5),
+                DWRITE_FONT_WEIGHT_NORMAL,
+                TextAlign::Start,
+                self.sub_fg,
+                false,
+            );
+        }
+    }
+
+    pub(crate) fn draw_primary_button(
+        &self,
+        d2d: &mut DcD2d,
+        bounds: (f32, f32, f32, f32),
+        tone: Option<Rgb>,
+        disabled: bool,
+        hovered: bool,
+    ) -> D2D1_COLOR_F {
+        let base = tone.unwrap_or(self.palette.accent);
+        let fill = if hovered && !disabled {
+            let mix = |a: u8, b: u8| ((u16::from(a) * 9 + u16::from(b)) / 10) as u8;
+            let ink = self.palette.text_primary;
+            (mix(base.0, ink.0), mix(base.1, ink.1), mix(base.2, ink.2))
+        } else {
+            base
+        };
+        let alpha = if disabled { 0.45 } else { 1.0 };
+        let bg = self.accent_color(fill, alpha);
+        let (left, top, right, bottom) = bounds;
+        d2d.fill_rrect(left, top, right, bottom, (bottom - top) * 0.5, bg);
+        D2D1_COLOR_F {
+            a: alpha,
+            ..self.on_fill_fg(fill)
+        }
+    }
+
+    pub(crate) fn draw_selected_row(
+        &self,
+        d2d: &mut DcD2d,
+        bounds: (f32, f32, f32, f32),
+        alpha: f32,
+    ) {
+        let (left, top, right, bottom) = bounds;
+        d2d.fill_rrect(
+            left,
+            top,
+            right,
+            bottom,
+            self.pill_r,
+            self.accent_color(
+                self.palette.accent,
+                alpha * if self.is_dark { 0.16 } else { 0.10 },
+            ),
+        );
+    }
+
     fn create_stroke_style(&self, d2d: &DcD2d, round: bool) -> Option<ID2D1StrokeStyle> {
         let cap = if round {
             D2D1_CAP_STYLE_ROUND
@@ -331,25 +424,15 @@ pub(crate) fn paint_team_b_button_bar(
         let hovered = !button.disabled && ctx.is_hot(button.id);
         let alpha_mul = if button.disabled { 0.55 } else { 1.0 };
 
-        let (fill, bd, fg, weight) = if button.primary {
-            let base_rgb = button.accent_override.unwrap_or(ctx.blue);
-            let fill_rgb = if hovered && ctx.is_dark {
-                (
-                    (f32::from(base_rgb.0) * 1.06).min(255.0) as u8,
-                    (f32::from(base_rgb.1) * 1.06).min(255.0) as u8,
-                    (f32::from(base_rgb.2) * 1.06).min(255.0) as u8,
-                )
-            } else {
-                base_rgb
-            };
-            let fill_col = ctx.accent_color(fill_rgb, alpha_mul);
-            let bd_col = ctx.accent_color(base_rgb, 0.25 * alpha_mul);
-            let fg_base = ctx.on_fill_fg(fill_rgb);
-            let fg_col = D2D1_COLOR_F {
-                a: fg_base.a * alpha_mul,
-                ..fg_base
-            };
-            (fill_col, bd_col, fg_col, DWRITE_FONT_WEIGHT_SEMI_BOLD)
+        let (fg, weight) = if button.primary {
+            let fg = ctx.draw_primary_button(
+                d2d,
+                (left, yf, left + bwf, yf + hf),
+                button.accent_override.or(button.tone),
+                button.disabled,
+                hovered,
+            );
+            (fg, DWRITE_FONT_WEIGHT_SEMI_BOLD)
         } else {
             let bg = if hovered {
                 ctx.btn_hover_bg
@@ -360,27 +443,14 @@ pub(crate) fn paint_team_b_button_bar(
                 a: bg.a * alpha_mul,
                 ..bg
             };
-            let bd_col = D2D1_COLOR_F {
-                a: ctx.line_col.a * alpha_mul,
-                ..ctx.line_col
-            };
+
             let fg_col = D2D1_COLOR_F {
                 a: ctx.text_fg.a * alpha_mul,
                 ..ctx.text_fg
             };
-            (fill_col, bd_col, fg_col, DWRITE_FONT_WEIGHT_MEDIUM)
+            d2d.fill_rrect(left, yf, left + bwf, yf + hf, hf * 0.5, fill_col);
+            (fg_col, DWRITE_FONT_WEIGHT_MEDIUM)
         };
-
-        d2d.fill_rrect_bordered(
-            left,
-            yf,
-            left + bwf,
-            yf + hf,
-            ctx.pill_r,
-            fill,
-            bd,
-            ctx.sf(1.0).max(1.0),
-        );
 
         if let Some(glyph) = button.glyph.and_then(|g| char::from_u32(u32::from(g))) {
             let icon_w = ctx.sf(14.0);
@@ -426,6 +496,8 @@ pub(crate) fn paint_team_b_calendar_grid(
     y: &mut i32,
     year: i32,
     month: u32,
+    weeks: CalendarWeeks,
+    offset_px: i32,
     today: (i32, u32, u32),
     selected: Option<(i32, u32, u32)>,
     view: CalendarView,
@@ -436,6 +508,7 @@ pub(crate) fn paint_team_b_calendar_grid(
     marked_cells: u64,
     note_cells: u64,
     ics_cells: u64,
+    labels: &[crate::flyout::CalendarLabel],
 ) {
     let nav_h = ctx.s(34.0);
     let btn_w = ctx.s(34.0);
@@ -474,6 +547,12 @@ pub(crate) fn paint_team_b_calendar_grid(
         );
     }
 
+    // Switch the header and muted dates together at the midpoint in either direction.
+    let (year, month) = if view == CalendarView::Days && offset_px != 0 {
+        weeks.nearest(offset_px, ctx.s(calendar::ROW_DIP)).month()
+    } else {
+        (year, month)
+    };
     let decade_start = (year / 10) * 10;
     let nav_title = match view {
         CalendarView::Days => telemetry::format_month_year(loc::language(), year, month),
@@ -505,12 +584,17 @@ pub(crate) fn paint_team_b_calendar_grid(
 
     match view {
         CalendarView::Days => {
-            let first = telemetry::first_day_of_week();
-            let order = calendar_weekday_order(first);
-            let grid = telemetry::CalendarGridInfo::new(year, month, first);
-            let rows = calendar_days_rows(year, month);
-            let cell_w = ctx.content_w / 7;
+            let order = calendar_weekday_order(weeks.first_weekday());
             let wd_h = ctx.s(32.0);
+            let grid = calendar::DayGrid::new(
+                weeks,
+                day_id_base,
+                ctx.pad,
+                *y + wd_h,
+                ctx.content_w,
+                ctx.dpi,
+            );
+            let cell_w = grid.cell_w;
             for (col, dow) in order.iter().enumerate() {
                 let l = (ctx.pad + col as i32 * cell_w) as f32;
                 let r = l + cell_w as f32;
@@ -527,17 +611,45 @@ pub(crate) fn paint_team_b_calendar_grid(
             }
             *y += wd_h;
 
-            let cell_h = ctx.s(40.0);
+            let cell_h = grid.row_h;
             let circle_d = ctx.sf(36.0).min(cell_w as f32 - ctx.sf(2.0));
             let circle_r = circle_d * 0.5;
             let sel_bg = ctx.accent_color(ctx.blue, 1.0);
             let sel_ink = ctx.on_fill_fg(ctx.blue);
+            let locale = loc::current_locale();
 
-            for cell in 0..(rows * 7) {
-                let ((cy, cm, cd), in_month) = grid.cell_date(year, month, cell);
-                if !in_month {
+            let annotated = labels.iter().any(|label| !label.text.is_empty());
+            let trailing = if crate::direction::direction().is_rtl() {
+                -1.0
+            } else {
+                1.0
+            };
+            if offset_px != 0 {
+                let clip = d2d_rect(
+                    left as f32,
+                    *y as f32,
+                    right as f32,
+                    grid.bounds.bottom as f32,
+                );
+                // SAFETY: only the day rows move. The matching pop below leaves
+                // the weekdays and notes outside this nested clip.
+                unsafe {
+                    d2d.target().PushAxisAlignedClip(
+                        &clip,
+                        windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    );
+                };
+            }
+            let cells = if offset_px == 0 {
+                calendar::DAYS
+            } else {
+                CalendarWeeks::CELLS
+            };
+            for cell in 0..cells as i32 {
+                let Some((cy, cm, cd)) = weeks.date(cell as u32) else {
                     continue;
-                }
+                };
+                let in_month = (cy, cm) == (year, month);
                 let row = cell / 7;
                 let col = cell % 7;
                 let id = day_id_base + cell as u32;
@@ -546,9 +658,51 @@ pub(crate) fn paint_team_b_calendar_grid(
                 let is_hov = ctx.is_hot(id);
 
                 let cx = (ctx.pad + col * cell_w) as f32 + cell_w as f32 * 0.5;
-                let cy_px = (*y + row * cell_h) as f32 + ctx.sf(18.0);
+                // Annotations are indexed by day of the displayed month, so
+                // adjacent-month cells must not pick up a neighbour's label.
+                let label = if in_month {
+                    labels.get(cd as usize - 1).copied().unwrap_or_default()
+                } else {
+                    crate::flyout::CalendarLabel::default()
+                };
+                let cell_top = (*y + row * cell_h - offset_px) as f32;
+                let cy_px = cell_top + ctx.sf(18.0);
+                let lunar = opentaskbar_core::l10n_format::chinese_lunar_date(locale, cy, cm, cd);
+                // Holiday captions already carry the lunar text, so a separate
+                // lunar sub-line would duplicate it.
+                let lunar = lunar.filter(|_| !annotated);
+                let (left, right) = (cx - circle_r, cx + circle_r);
+                let (top, bottom) = (cy_px - circle_r, cy_px + circle_r);
 
-                if is_sel {
+                if annotated && (is_sel || is_hov) {
+                    let half = (cell_w as f32 * 0.5 - ctx.sf(2.0)).min(ctx.sf(21.0));
+                    d2d.fill_rrect(
+                        cx - half,
+                        cell_top,
+                        cx + half,
+                        cell_top + ctx.sf(36.0),
+                        ctx.card_r,
+                        if is_sel { sel_bg } else { ctx.btn_hover_bg },
+                    );
+                } else if lunar.is_some() {
+                    // A two-line tile uses the same 36 DIP hit target as a
+                    // one-line date. Keep its lower corners wide enough for a
+                    // leap-month name.
+                    if is_sel || is_hov {
+                        let fill = if is_sel { sel_bg } else { ctx.btn_hover_bg };
+                        d2d.fill_rrect(left, top, right, bottom, ctx.card_r, fill);
+                    } else if is_today_unsel {
+                        d2d.stroke_rrect(
+                            left,
+                            top,
+                            right,
+                            bottom,
+                            ctx.card_r,
+                            ctx.accent_color(ctx.blue, 0.55),
+                            ctx.sf(1.2),
+                        );
+                    }
+                } else if is_sel {
                     d2d.fill_circle(cx, cy_px, circle_r, sel_bg);
                 } else if is_hov {
                     d2d.fill_circle(cx, cy_px, circle_r, ctx.btn_hover_bg);
@@ -562,21 +716,52 @@ pub(crate) fn paint_team_b_calendar_grid(
                     );
                 }
 
-                let fg = if is_sel { sel_ink } else { ctx.text_fg };
+                let muted = !in_month && !is_sel && !is_today_unsel && !is_hov;
+                let fg = if is_sel {
+                    sel_ink
+                } else if muted && ctx.system_ink.is_none() {
+                    D2D1_COLOR_F {
+                        a: if ctx.is_dark { 0.71 } else { 0.64 },
+                        ..ctx.text_fg
+                    }
+                } else {
+                    ctx.text_fg
+                };
                 let weight = if is_sel || is_today_unsel {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD
                 } else {
                     DWRITE_FONT_WEIGHT_NORMAL
                 };
                 let ds = cd.to_string();
+                let date_bottom = if let Some(lunar) = lunar {
+                    let line = lunar.grid_label();
+                    d2d.draw_text(
+                        line,
+                        d2d_rect(left, cy_px, right, bottom - ctx.sf(1.0)),
+                        ctx.sf(if line.chars().count() > 2 { 10.0 } else { 11.0 }),
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        TextAlign::Center,
+                        if is_sel || ctx.is_dark || muted {
+                            fg
+                        } else {
+                            ctx.sub_fg
+                        },
+                        false,
+                    );
+                    cy_px + ctx.sf(3.0)
+                } else {
+                    bottom
+                };
                 d2d.draw_text(
                     &ds,
-                    d2d_rect(
-                        cx - circle_r,
-                        cy_px - circle_r,
-                        cx + circle_r,
-                        cy_px + circle_r,
-                    ),
+                    if annotated {
+                        // Annotated cells lift the number to the cell top and
+                        // reserve the lower half for the holiday caption.
+                        let ny = cell_top + ctx.sf(10.0);
+                        d2d_rect(cx - circle_r, ny - circle_r, cx + circle_r, ny + circle_r)
+                    } else {
+                        d2d_rect(left, top, right, date_bottom)
+                    },
                     ctx.sf(13.5),
                     weight,
                     TextAlign::Center,
@@ -584,14 +769,77 @@ pub(crate) fn paint_team_b_calendar_grid(
                     true,
                 );
 
+                let accent = ctx.accent_color(ctx.blue, 1.0);
+                if !label.text.is_empty() {
+                    let caption = if label.text.chars().count() > 4 {
+                        "◆"
+                    } else {
+                        label.text
+                    };
+                    d2d.draw_text(
+                        caption,
+                        d2d_rect(
+                            cx - cell_w as f32 * 0.5,
+                            cell_top + ctx.sf(18.0),
+                            cx + cell_w as f32 * 0.5,
+                            cell_top + ctx.sf(34.0),
+                        ),
+                        ctx.sf(if caption.chars().count() >= 4 {
+                            9.0
+                        } else {
+                            10.5
+                        }),
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        TextAlign::Center,
+                        if is_sel {
+                            sel_ink
+                        } else if label.highlighted {
+                            accent
+                        } else {
+                            ctx.sub_fg
+                        },
+                        false,
+                    );
+                }
+                if !label.badge.is_empty() {
+                    let bx = cx + trailing * ctx.sf(14.0);
+                    d2d.draw_text(
+                        label.badge,
+                        d2d_rect(
+                            bx - ctx.sf(6.0),
+                            cell_top + ctx.sf(2.0),
+                            bx + ctx.sf(6.0),
+                            cell_top + ctx.sf(15.0),
+                        ),
+                        ctx.sf(9.5),
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        TextAlign::Center,
+                        if annotated && is_sel {
+                            sel_ink
+                        } else {
+                            ctx.text_fg
+                        },
+                        false,
+                    );
+                }
                 let marked = (note_cells | marked_cells | ics_cells) & (1u64 << cell) != 0;
                 if marked {
                     let dot_r = ctx.sf(2.0);
-                    let dot_y = cy_px + circle_r - ctx.sf(4.0);
-                    d2d.fill_circle(cx, dot_y, dot_r, fg);
+                    let (dot_x, dot_y) = if annotated {
+                        (cx - trailing * ctx.sf(14.0), cell_top + ctx.sf(9.0))
+                    } else if lunar.is_some() {
+                        (right - ctx.sf(5.0), top + ctx.sf(6.0))
+                    } else {
+                        (cx, bottom - ctx.sf(4.0))
+                    };
+                    d2d.fill_circle(dot_x, dot_y, dot_r, fg);
                 }
             }
-            *y += rows * cell_h - ctx.s(4.0) + ctx.s(10.0);
+            if offset_px != 0 {
+                // SAFETY: balances the clip enclosing the moving day rows.
+                unsafe { d2d.target().PopAxisAlignedClip() };
+            }
+            *y = grid.bounds.bottom - ctx.s(4.0) + ctx.s(10.0);
         }
         CalendarView::Months | CalendarView::Years => {
             let total_h = ctx.s(32.0) + 5 * ctx.s(40.0) - ctx.s(4.0);
@@ -671,7 +919,7 @@ pub(crate) fn paint_team_b_block(
         }
         FlyoutBlock::HeaderBar {
             glyph,
-            glyph_color,
+            glyph_color: _,
             title,
             right_text,
             right_text_color,
@@ -680,15 +928,6 @@ pub(crate) fn paint_team_b_block(
         } => {
             let row_h = ctx.s(if action_id.is_some() { 34.0 } else { 24.0 });
             let row_hf = row_h as f32;
-            let icon_sz = ctx.sf(22.0);
-            let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E823}');
-            // Bare 20 DIP Segoe Fluent glyph, matching HTML `header .row>i{color:var(--tone);font-size:20px}`
-            d2d.draw_glyph(
-                ch,
-                d2d_rect(pad_f, yf, pad_f + icon_sz, yf + row_hf),
-                ctx.sf(20.0),
-                ctx.accent_color(*glyph_color, 1.0),
-            );
             let mut title_right = right_f;
             if let (Some(aid), Some(ag)) = (*action_id, *action_glyph) {
                 let sz = ctx.sf(34.0);
@@ -721,14 +960,12 @@ pub(crate) fn paint_team_b_block(
                 );
                 title_right = right_f - rt_w - ctx.sf(10.0);
             }
-            d2d.draw_text(
+            ctx.draw_flyout_header(
+                d2d,
+                *glyph,
                 title,
-                d2d_rect(pad_f + icon_sz + ctx.sf(10.0), yf, title_right, yf + row_hf),
-                ctx.sf(15.8),
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                TextAlign::Start,
-                ctx.text_fg,
-                false,
+                None,
+                (pad_f, yf, title_right, yf + row_hf),
             );
             *y += header_bar_height_px(action_id.is_some(), ctx.dpi);
             true
@@ -804,7 +1041,16 @@ pub(crate) fn paint_team_b_block(
 
             // Left: split MM:SS + smaller blue ,CC / .CC on matching baseline
             let text_right = cx - dial_r - ctx.sf(10.0);
-            let main_px = ctx.sf(43.0);
+            let max_px = ctx.sf(48.0);
+            let run_w = d2d.measure_text_width(whole, max_px, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)
+                + d2d.measure_text_width(
+                    fraction,
+                    max_px * 0.63,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    true,
+                );
+            let main_px =
+                max_px * ((text_right - pad_f - ctx.sf(2.0)) / run_w.max(1.0)).clamp(0.1, 1.0);
             let frac_px = main_px * 0.63;
             let whole_w =
                 d2d.measure_text_width(whole, main_px, DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
@@ -1054,8 +1300,8 @@ pub(crate) fn paint_team_b_block(
 
         FlyoutBlock::SegmentedTabs { items, disabled } => {
             let well_h = ctx.sf(40.0);
-            let alpha_mul = if *disabled { 0.55 } else { 1.0 };
-            d2d.fill_rrect(pad_f, yf, right_f, yf + well_h, ctx.card_r, ctx.well_bg);
+            let alpha_mul = if *disabled { 0.82 } else { 1.0 };
+            d2d.fill_rrect(pad_f, yf, right_f, yf + well_h, well_h * 0.5, ctx.btn_bg);
             if !items.is_empty() {
                 let inner_l = pad_f + ctx.sf(4.0);
                 let inner_r = right_f - ctx.sf(4.0);
@@ -1073,40 +1319,34 @@ pub(crate) fn paint_team_b_block(
                     };
                     let hot = !*disabled && ctx.is_hot(*id);
                     if *active {
-                        let active_bg = if ctx.is_dark {
-                            d2d_rgba((0x3b, 0x44, 0x51), alpha_mul)
-                        } else {
-                            d2d_rgba((0xff, 0xff, 0xff), alpha_mul)
-                        };
-                        d2d.fill_rrect_bordered(
+                        d2d.fill_rrect(
                             il,
                             tab_t,
                             ir,
                             tab_b,
-                            ctx.pill_r,
-                            active_bg,
-                            D2D1_COLOR_F {
-                                a: ctx.line_col.a * alpha_mul,
-                                ..ctx.line_col
-                            },
-                            1.0,
+                            (tab_b - tab_t) * 0.5,
+                            ctx.accent_color(ctx.palette.accent, 1.0),
                         );
                     } else if hot {
-                        d2d.fill_rrect(il, tab_t, ir, tab_b, ctx.pill_r, ctx.btn_hover_bg);
+                        d2d.fill_rrect(
+                            il,
+                            tab_t,
+                            ir,
+                            tab_b,
+                            (tab_b - tab_t) * 0.5,
+                            ctx.btn_hover_bg,
+                        );
                     }
-                    let fg = if *active {
-                        if ctx.is_dark {
-                            d2d_rgba((0xff, 0xff, 0xff), alpha_mul)
+                    let fg = D2D1_COLOR_F {
+                        a: if *active {
+                            1.0
                         } else {
-                            D2D1_COLOR_F {
-                                a: ctx.text_fg.a * alpha_mul,
-                                ..ctx.text_fg
-                            }
-                        }
-                    } else {
-                        D2D1_COLOR_F {
-                            a: ctx.text_fg.a * alpha_mul,
-                            ..ctx.text_fg
+                            ctx.text_fg.a * alpha_mul
+                        },
+                        ..if *active {
+                            ctx.on_fill_fg(ctx.palette.accent)
+                        } else {
+                            ctx.text_fg
                         }
                     };
                     d2d.draw_text(
@@ -1132,7 +1372,7 @@ pub(crate) fn paint_team_b_block(
         } => {
             let dia = ctx.sf(174.0);
             let outer_r = dia * 0.5;
-            let thickness = ctx.sf(6.96);
+            let thickness = ctx.sf(4.0);
             let ring_r = outer_r - thickness * 0.5;
             let cx = pad_f + content_wf * 0.5;
             let cy = yf + outer_r;
@@ -1159,6 +1399,8 @@ pub(crate) fn paint_team_b_block(
                 ctx.stroke_polyline(d2d, &pts, ctx.accent_color(*accent, 1.0), thickness, false);
             }
 
+            let font = ctx.sf(42.0);
+            let width = d2d.measure_text_width(time_text, font, DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
             d2d.draw_text(
                 time_text,
                 d2d_rect(
@@ -1167,8 +1409,8 @@ pub(crate) fn paint_team_b_block(
                     cx + outer_r,
                     cy + ctx.sf(24.0),
                 ),
-                ctx.sf(28.0),
-                DWRITE_FONT_WEIGHT_MEDIUM,
+                font * (dia * 0.8 / width.max(1.0)).min(1.0),
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 TextAlign::Center,
                 ctx.text_fg,
                 true,
@@ -1274,13 +1516,13 @@ pub(crate) fn paint_team_b_block(
                 yf,
                 right_f,
                 yf + row_h,
-                ctx.pill_r,
+                row_h * 0.5,
                 D2D1_COLOR_F {
-                    a: ctx.well_bg.a * alpha_mul,
+                    a: ctx.btn_bg.a * alpha_mul,
                     ..ctx.well_bg
                 },
                 bd,
-                if active_buf.is_some() { 1.5 } else { 1.0 },
+                if active_buf.is_some() { 1.5 } else { 0.0 },
             );
             let display = match active_buf {
                 Some(buf) => format!("{buf}|"),
@@ -1606,7 +1848,18 @@ pub(crate) fn paint_team_b_block(
             );
 
             let name_l = pad_f + pin_sz + ctx.sf(6.0);
-            if ctx.is_hot(*id) {
+            if *active {
+                ctx.draw_selected_row(
+                    d2d,
+                    (
+                        name_l - ctx.sf(4.0),
+                        yf + ctx.sf(4.0),
+                        right_f,
+                        yf + hf - ctx.sf(4.0),
+                    ),
+                    1.0,
+                );
+            } else if ctx.is_hot(*id) {
                 d2d.fill_rrect(
                     name_l - ctx.sf(4.0),
                     yf + ctx.sf(4.0),
@@ -1623,7 +1876,7 @@ pub(crate) fn paint_team_b_block(
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 TextAlign::Start,
                 if *active {
-                    ctx.accent_color(ctx.amber, 1.0)
+                    ctx.accent_color(ctx.blue, 1.0)
                 } else {
                     ctx.text_fg
                 },
@@ -1946,7 +2199,7 @@ fn paint_period_visual(d2d: &mut DcD2d, ctx: &TeamBPaintCtx<'_>, y: i32, visual:
             percent_text,
             ratio,
             time_text,
-            is_night,
+            is_night: _,
         } => {
             // Top spread: date left, bold percent right
             let spread_h = ctx.sf(22.0);
@@ -1996,11 +2249,7 @@ fn paint_period_visual(d2d: &mut DcD2d, ctx: &TeamBPaintCtx<'_>, y: i32, visual:
             };
             ctx.stroke_polyline(d2d, &track_pts, track_col, stroke_w, false);
 
-            let arc_rgb = if *is_night {
-                (0xd1, 0xc9, 0xff)
-            } else {
-                (0xff, 0xdb, 0x91)
-            };
+            let arc_rgb = ctx.palette.accent;
             let arc_col = ctx.accent_color(arc_rgb, 1.0);
             let clamped = ratio.clamp(0.0, 1.0);
             let end_angle = PI * clamped;
@@ -2211,11 +2460,7 @@ fn paint_period_visual(d2d: &mut DcD2d, ctx: &TeamBPaintCtx<'_>, y: i32, visual:
             let grid_top = wd_top + wd_h + gap;
             let cell_h = ctx.sf(28.0);
             let cell_r = ctx.sf(5.0);
-            let done_bg = if ctx.is_dark {
-                d2d_rgba((0xff, 0xc5, 0x75), 0.15)
-            } else {
-                ctx.accent_color(*accent, 0.16)
-            };
+            let done_bg = ctx.accent_color(*accent, 0.12);
             let future_bg = if ctx.is_dark {
                 d2d_rgba((0xff, 0xff, 0xff), 0.032)
             } else {

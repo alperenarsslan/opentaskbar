@@ -1,4 +1,4 @@
-//! iKBC Holtek wireless keyboards (`1A81:1202` — W200 / W210).
+//! iKBC Holtek wireless keyboards (`1A81:1202`, W200 / W210).
 //!
 //! Implements wire specification §4.18 (1 `implement` entry):
 //! - Strict descriptor gate (shared Holtek PID): `iface 1, 0xFF02:0x0002, Feature == 8 && Input == 0 && Output == 0`.

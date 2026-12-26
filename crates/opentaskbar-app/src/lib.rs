@@ -101,7 +101,7 @@ pub mod testing {
                 .any(|(a, b)| crate::dock::slot_identity_changed(a, b))
     }
 
-    /// (icon_source, rep_hwnd, icon_candidates) of one group member — the
+    /// (icon_source, rep_hwnd, icon_candidates) of one group member, the
     /// fields the dock's change detection compares across ticks.
     pub type GroupMemberIdentity = (String, Option<isize>, Vec<String>);
 
@@ -358,8 +358,8 @@ pub(crate) fn native_flyout_reposition_enabled(
 ///
 /// Taskbar replacement is the consent boundary: flyouts are only moved
 /// while replacement itself is on (`replace_windows_taskbar`, which the
-/// first-run consent dialog writes). A user who declined replacement —
-/// or turns it off — keeps fully native flyout positions even if a stale
+/// first-run consent dialog writes). A user who declined replacement or
+/// turns it off keeps fully native flyout positions even if a stale
 /// stored flyout preference says otherwise.
 #[cfg(windows)]
 pub(crate) fn native_flyout_reposition_enabled_for(
@@ -381,7 +381,8 @@ pub(crate) fn native_flyout_reposition_enabled_for(
 /// leave the window-writer active while the reposition thread is stopped.
 #[cfg(windows)]
 pub(crate) fn apply_native_flyout_reposition(settings: &opentaskbar_core::settings::DockSettings) {
-    let enabled = native_flyout_reposition_enabled(settings);
+    let enabled =
+        taskbar_consent::replacement_enabled() && native_flyout_reposition_enabled(settings);
     opentaskbar_shell::flyout_writer::set_enabled(Some(enabled));
     opentaskbar_shell::flyout_reposition::set_enabled(Some(enabled));
     // The Start/Search fast paths run on the UI thread before the worker is
@@ -398,6 +399,30 @@ fn apply_startup_context(settings: &opentaskbar_core::settings::DockSettings) {
     crate::design::theme::sync_from_settings(settings);
 }
 
+/// Covers a dock's teardown and the watchdog, which keeps the session name for up to 5 s
+/// while it restores the taskbar of a dock that did not exit cleanly.
+#[cfg(windows)]
+const PREVIOUS_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Takes the session name, waiting while it only belongs to a dock that is on its way out.
+/// A dock that is really running owns the command window and ends the wait at once.
+#[cfg(windows)]
+fn acquire_after_previous_exit<T>(
+    acquire: impl Fn() -> Option<T>,
+    dock_running: impl Fn() -> bool,
+    wait: std::time::Duration,
+) -> Option<T> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Some(lock) = acquire() {
+            return Some(lock);
+        }
+        if dock_running() || std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(RESTORE_DOCK_EXIT_POLL);
+    }
+}
 /// How a manual `--restore` left the running dock.
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -639,8 +664,8 @@ pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let launch = startup_options::LaunchOptions::parse(&args);
 
-    // Initialize the shared log before every exit path — worker modes,
-    // `--restore`, Settings and the dock — so a spawned helper or test
+    // Initialize the shared log before every exit path (worker modes,
+    // `--restore`, Settings and the dock), so a spawned helper or test
     // binary always leaves a SessionStart record (pid/parent/args) in the
     // shared file instead of acting invisibly. Later init calls with the
     // same path are silent no-ops.
@@ -815,6 +840,41 @@ pub fn run() {
             design::fonts::release_inter_fonts();
             return;
         }
+        if let Some(preview) = launch.preview.clone() {
+            opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
+            let mut settings =
+                opentaskbar_core::settings::load_from(&opentaskbar_core::paths::settings_path());
+            if let Some(locale) = preview.locale.as_deref() {
+                locale.clone_into(&mut settings.language);
+            }
+            match preview
+                .theme
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("dark") => settings.theme = opentaskbar_core::settings::AppTheme::Dark,
+                Some("light") => settings.theme = opentaskbar_core::settings::AppTheme::Light,
+                _ => {}
+            }
+            opentaskbar_core::i18n::init(Some(&settings.language));
+            design::fonts::apply_settings(&settings);
+            let _ = platform::theme_packs::install_bundled();
+            apply_startup_context(&settings);
+            preview_renderer::install_studio();
+            opentaskbar_settings::run_preview_studio(
+                settings,
+                opentaskbar_settings::PreviewStudioOptions {
+                    surface: preview.surface,
+                    theme: preview.theme,
+                    locale: preview.locale,
+                    scale: preview.scale,
+                    filter: preview.filter,
+                },
+            );
+            design::fonts::release_inter_fonts();
+            return;
+        }
         if args.iter().any(|a| {
             a == ui::settings::SETTINGS_ARG
                 || a == "--settings-widget"
@@ -855,8 +915,18 @@ pub fn run() {
     // zero-byte release/updater leftovers beside the exe (issue #405) and
     // report an in-flight update transaction once here; the shutdown sweep
     // below covers what the background watcher leaves behind.
-    platform::update::cleanup_stray_empty_release_artifacts();
-    platform::update::inspect_update_transaction();
+    // Run the stray-artifact sweep and transaction check off the startup
+    // critical path so directory I/O cannot delay the first dock frame.
+    // Safe Mode skips background release-artifact writes altogether.
+    let _startup_sweep = (!launch.safe_mode).then(|| {
+        std::thread::Builder::new()
+            .name("otb-startup-sweep".to_owned())
+            .spawn(|| {
+                platform::update::cleanup_stray_empty_release_artifacts();
+                platform::update::inspect_update_transaction();
+            })
+            .ok()
+    });
 
     // Never restore Explorer from the hook: it can run on worker threads (no COM apartment) while the
     // dock is still alive, which unregisters a live AppBar and clears the recovery journal. The main
@@ -884,7 +954,11 @@ pub fn run() {
         );
         // Before taking the instance lock, so a launch that does not wait can go first.
         platform::startup_registration::wait_for_startup_apps();
-        let Some(_lock) = platform::startup_registration::acquire_dock(is_startup, &args) else {
+        let Some(_lock) = acquire_after_previous_exit(
+            || platform::startup_registration::acquire_dock(is_startup, &args),
+            || running_dock_pid().is_some(),
+            PREVIOUS_EXIT_WAIT,
+        ) else {
             if launch.safe_mode {
                 opentaskbar_core::log::warn(
                     "Safe Mode: another OpenTaskBar instance is already running. Close it first; --settings and --export-diagnostics still work.",
@@ -986,23 +1060,25 @@ pub fn run() {
         // and covers elevated fullscreen apps whose UIPI block stops the LL hook.
         platform::start_menu_state::on_state_changed(dock::notify_start_menu_state_changed);
         platform::start_menu_state::on_foreground(dock::notify_external_foreground);
-        platform::start_menu_state::install_hook();
-        platform::taskbar_pin_monitor::start_watch();
-        // Only start the WinRT radio poll loop when the Quick Settings widget can
-        // read it; `radio::set_monitor_enabled` toggles it on settings reload.
-        if settings.is_widget_enabled("quicksettings") {
+        // Safe Mode skips taskbar replacement, shell hooks, and read-only pin
+        // watching so troubleshooting launches fewer threads, hooks and handles.
+        // In normal mode, pin watching and the update watcher start inside
+        // `apply_deferred_startup` once the first dock frame is on screen.
+        if !launch.safe_mode {
+            platform::start_menu_state::install_hook();
+        }
+        // Only start the WinRT radio poll loop when widgets are active and the
+        // Quick Settings widget can read it; `radio::set_monitor_enabled` toggles
+        // it on settings reload.
+        if runtime_mode::widgets_enabled() && settings.is_widget_enabled("quicksettings") {
             platform::radio::install_state_monitor();
         }
         let _ = shell_identity_changed();
-        opentaskbar_shell::session::install_shell_hooks(on_shell_change);
-        // Non-blocking background update watcher: checks on startup and periodically,
-        // applying silently via the native updater when AutoUpdate is enabled or
-        // showing an Action Center toast otherwise. Safe Mode starts no updater
-        // so a troubleshooting session cannot be interrupted by an update.
+        if !launch.safe_mode {
+            opentaskbar_shell::session::install_shell_hooks(on_shell_change);
+        }
         if launch.safe_mode {
             opentaskbar_core::log::info("Safe Mode: background update watcher not started.");
-        } else {
-            platform::update::start_background_watcher();
         }
         opentaskbar_core::log::info("Starting OpenTaskBar hybrid dock.");
         let runtime_options = startup_options::DockRuntimeOptions::from_launch(&launch);
@@ -1018,13 +1094,15 @@ pub fn run() {
         dock::end_replacement_for_shutdown();
         // Stop the process-wide singleton workers. Every join is bounded, so a
         // wedged worker is detached instead of delaying shutdown.
-        let worker_stop = std::time::Duration::from_millis(250);
-        platform::update::stop_background_watcher(worker_stop);
-        platform::hud_monitor::shutdown_hud_workers(worker_stop);
-        platform::privacy_dots::shutdown_privacy_worker(worker_stop);
-        platform::jumplist::broker::stop_read_broker(worker_stop);
-        opentaskbar_shell::tracker::stop_snapshot_worker(worker_stop);
-        widgets::custom_widgets::shutdown_watchdog(worker_stop);
+        let worker_deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        let remaining_stop =
+            || worker_deadline.saturating_duration_since(std::time::Instant::now());
+        platform::update::stop_background_watcher(remaining_stop());
+        platform::hud_monitor::shutdown_hud_workers(remaining_stop());
+        platform::privacy_dots::shutdown_privacy_worker(remaining_stop());
+        platform::jumplist::broker::stop_read_broker(remaining_stop());
+        opentaskbar_shell::tracker::stop_snapshot_worker(remaining_stop());
+        widgets::custom_widgets::shutdown_watchdog(remaining_stop());
         // Sweep again at shutdown: the background watcher may have applied
         // (or attempted) an update after the startup scan (issue #405).
         platform::update::cleanup_stray_empty_release_artifacts();
@@ -1033,7 +1111,9 @@ pub fn run() {
             opentaskbar_core::log::error(
                 "Dock panicked on the UI thread; restoring taskbar from journal.",
             );
-            opentaskbar_shell::taskbar::restore_from_journal();
+            if opentaskbar_shell::journal::has_pending() {
+                opentaskbar_shell::taskbar::restore_from_journal();
+            }
         }
         platform::start_menu_state::uninstall_hook();
         platform::taskbar_pin_monitor::stop_watch();
@@ -1116,6 +1196,31 @@ mod native_flyout_default_tests {
             settings.extra.insert(key.to_owned(), false.into());
             assert!(!native_flyout_reposition_enabled_for(&settings, false));
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod startup_order_tests {
+    use super::acquire_after_previous_exit;
+
+    #[test]
+    fn a_launch_waits_for_an_exiting_dock_but_not_for_a_running_one() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        let tries = Cell::new(0);
+        let freed_on_third = || {
+            tries.set(tries.get() + 1);
+            (tries.get() == 3).then_some(())
+        };
+        let long = Duration::from_secs(60);
+        assert!(acquire_after_previous_exit(freed_on_third, || false, long).is_some());
+        assert_eq!(tries.get(), 3);
+
+        tries.set(10);
+        assert!(acquire_after_previous_exit(freed_on_third, || true, long).is_none());
+        assert_eq!(tries.get(), 11);
+        assert!(acquire_after_previous_exit(freed_on_third, || false, Duration::ZERO).is_none());
     }
 }
 

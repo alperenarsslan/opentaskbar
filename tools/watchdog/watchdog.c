@@ -7,6 +7,7 @@
 #include <dwmapi.h>
 #include <UIAutomationClient.h>
 #include <oleauto.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -19,6 +20,8 @@
 #define HEARTBEAT_MISSES_REQUIRED 3
 #define HUNG_CHECKS_REQUIRED 12
 #define FINAL_EXIT_TIMEOUT_MS 12000
+#define SLOW_RECOVERY_ATTEMPTS 60
+#define SLOW_RECOVERY_INTERVAL_MS 5000
 #define TOKEN_CAPACITY 128
 
 // Journal write failures are logged by the Rust side; the watchdog only reads
@@ -148,6 +151,15 @@ static TrayObservation ObserveSecondaryTrays(HWND primary, BOOL show) {
         observation.presented = FALSE;
     }
     return observation;
+}
+
+static BOOL SecondaryTraysRestored(TrayObservation trays, int expected) {
+    if (!trays.presented) return FALSE;
+    if (trays.count >= expected) return TRUE;
+    // A disconnected monitor no longer needs a tray. A failed display query
+    // (zero) is not evidence that a monitor was disconnected.
+    int displays = GetSystemMetrics(SM_CMONITORS);
+    return displays > 0 && trays.count >= displays - 1;
 }
 
 typedef struct {
@@ -433,6 +445,31 @@ static void BroadcastTaskbarCreated(void) {
     if (message) SendNotifyMessageW((HWND)0xFFFF, message, 0, 0);
 }
 
+// Like journal.rs, accept one decimal value with surrounding whitespace.
+// Reading one extra byte distinguishes a 64-byte record from a longer prefix.
+static BOOL ReadTaskbarValue(LPCWSTR path, DWORD maximum, DWORD *value) {
+    FILE *file = _wfopen(path, L"rb");
+    if (!file) return FALSE;
+    unsigned char bytes[65];
+    size_t length = fread(bytes, 1, sizeof(bytes), file);
+    BOOL complete = !ferror(file) && length < sizeof(bytes);
+    fclose(file);
+    if (!complete) return FALSE;
+
+    size_t pos = 0;
+    while (pos < length && isspace(bytes[pos])) pos++;
+    while (pos < length && isspace(bytes[length - 1])) length--;
+    if (pos == length) return FALSE;
+    DWORD parsed = 0;
+    for (; pos < length; pos++) {
+        if (bytes[pos] < '0' || bytes[pos] > '9') return FALSE;
+        parsed = parsed * 10 + (bytes[pos] - '0');
+        if (parsed > maximum) return FALSE;
+    }
+    *value = parsed;
+    return TRUE;
+}
+
 static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     AttachToDefaultDesktop();
 
@@ -446,33 +483,15 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     WCHAR journalPath[WATCHDOG_PATH_CAPACITY] = {0};
     BOOL hasJournal = GetJournalPath(L"taskbar-state.txt", journalPath, WATCHDOG_PATH_CAPACITY);
     DWORD state = 0;
-    BOOL journalLoaded = FALSE;
+    BOOL journalLoaded = hasJournal &&
+        ReadTaskbarValue(journalPath, ABS_AUTOHIDE | ABS_ALWAYSONTOP, &state);
     DWORD content = 0;
-    BOOL contentLoaded = FALSE;
     WCHAR contentPath[WATCHDOG_PATH_CAPACITY] = {0};
     BOOL hasContent = GetJournalPath(L"taskbar-content.txt", contentPath, WATCHDOG_PATH_CAPACITY);
-    if (hasContent) {
-        FILE *cf = _wfopen(contentPath, L"r");
-        unsigned int value = 0;
-        if (cf) {
-            if (fwscanf(cf, L"%u", &value) == 1 && (value & ~15u) == 0) {
-                content = value;
-                contentLoaded = TRUE;
-            }
-            fclose(cf);
-        }
-    }
-    if (hasJournal) {
-        FILE *jf = _wfopen(journalPath, L"r");
-        if (jf) {
-            unsigned int readVal = 0;
-            if (fwscanf(jf, L"%u", &readVal) == 1) {
-                state = (DWORD)readVal & (ABS_AUTOHIDE | ABS_ALWAYSONTOP);
-                journalLoaded = TRUE;
-            }
-            fclose(jf);
-        }
-    }
+    BOOL contentLoaded = hasContent && ReadTaskbarValue(contentPath, 15, &content);
+    // A damaged state file is still a pending recovery. As in taskbar.rs,
+    // require the saved content mask before confirming any pending restore.
+    BOOL pending = journalLoaded || (hasJournal && GetFileAttributesW(journalPath) != INVALID_FILE_ATTRIBUTES);
 
     // 2. Locate primary taskbar
     HWND hPrimary = FindPrimaryTray();
@@ -491,7 +510,8 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
                 DebugLogW(L"Could not delete flyout position recovery journal.");
             }
             DWORD visibleContent = PrimaryContent(hPrimary, content);
-            if (flyoutStatus == FLYOUT_JOURNAL_CLEAN && bandRestored && IsTaskbarPresented(hPrimary) && trays.presented && trays.count >= expectedSecondary &&
+            if ((!pending || contentLoaded) && flyoutStatus == FLYOUT_JOURNAL_CLEAN && bandRestored &&
+                IsTaskbarPresented(hPrimary) && SecondaryTraysRestored(trays, expectedSecondary) &&
                 ContentIsRestored(content, visibleContent))
                 return TRUE;
             return FALSE;
@@ -499,6 +519,10 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
         DebugLogW(L"No taskbar-state journal; restoring the hidden taskbar with default state.");
         state = 0;
     }
+
+    // Older journals have no content mask. Like the Rust restore path, try
+    // Start, the task list and the task band without treating a guess as proof.
+    DWORD reveal = contentLoaded ? content : (1u | 2u | 4u);
 
     // 3. Re-assert state and visibility with retries (defeats transient Explorer re-hides)
     for (int attempt = 0; attempt < 3; attempt++) {
@@ -517,7 +541,7 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
 
         ObserveSecondaryTrays(hPrimary, TRUE);
-        PrimaryContent(hPrimary, content);
+        PrimaryContent(hPrimary, reveal);
 
         if (attempt < 2) Sleep(60);
     }
@@ -525,11 +549,10 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     // 4. Match the Rust path: two CONSECUTIVE presented observations 60 ms
     //    apart. Explorer may re-hide the tray right after we show it; one
     //    positive observation is not enough to delete the only recovery clue.
+    //    Observe children without revealing them. Only retry after a failed check.
     int cleanPasses = 0;
     for (int attempt = 0; attempt < 3; attempt++) {
         TrayObservation trays = ObserveSecondaryTrays(hPrimary, FALSE);
-        int available = GetSystemMetrics(SM_CMONITORS) - 1;
-        int required = expectedSecondary < available ? expectedSecondary : available;
         APPBARDATA query = {0};
         query.cbSize = sizeof(query);
         query.hWnd = hPrimary;
@@ -537,8 +560,8 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
         BOOL stateObserved = TaskbarMessage(hPrimary, ABM_GETSTATE, &query, &observed);
         bandRestored = RestoreTaskbandProperty(hPrimary, dockPid);
         if (stateObserved && bandRestored && hPrimary == FindPrimaryTray() && IsTaskbarPresented(hPrimary) &&
-            trays.presented && trays.count >= required &&
-            ContentIsRestored(content, PrimaryContent(hPrimary, content)) &&
+            SecondaryTraysRestored(trays, expectedSecondary) &&
+            ContentIsRestored(content, PrimaryContent(hPrimary, 0)) &&
             (observed & (ABS_AUTOHIDE | ABS_ALWAYSONTOP)) == state) {
             cleanPasses++;
             if (cleanPasses >= 2) break;
@@ -547,11 +570,11 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
             if (hPrimary != FindPrimaryTray()) return FALSE;
             ShowWindow(hPrimary, SW_SHOW);
             ObserveSecondaryTrays(hPrimary, TRUE);
-            PrimaryContent(hPrimary, content);
+            PrimaryContent(hPrimary, reveal);
         }
         if (attempt < 2) Sleep(60);
     }
-    if (cleanPasses < 2 || flyoutStatus != FLYOUT_JOURNAL_CLEAN || (journalLoaded && !contentLoaded)) return FALSE;
+    if (cleanPasses < 2 || flyoutStatus != FLYOUT_JOURNAL_CLEAN || (pending && !contentLoaded)) return FALSE;
 
     if (hasJournal && DeleteFileW(journalPath) == 0 && GetLastError() != ERROR_FILE_NOT_FOUND) {
         DebugLogW(L"Could not delete taskbar-state recovery journal.");
@@ -568,22 +591,45 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     return TRUE;
 }
 
+// The dock uses the existence of this named object as its single-instance
+// gate. While it is held, a new dock cannot take over a taskbar that this
+// watchdog is restoring for an older session.
+static HANDLE AcquireRecoveryLease(void) {
+    HANDLE lease = CreateMutexW(NULL, FALSE, L"Local\\OpenTaskbar.SingleInstance");
+    if (!lease) {
+        DebugLogW(L"Could not acquire the recovery lease.");
+    } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(lease);
+        lease = NULL;
+        DebugLogW(L"Another dock owns the session; leaving recovery to it.");
+    }
+    return lease;
+}
+
+static BOOL PrimaryTrayIsHidden(void) {
+    HWND tray = FindPrimaryTray();
+    if (!tray || !IsWindowVisible(tray)) return TRUE;
+    if (IsTaskbarPresented(tray)) return FALSE;
+
+    // A WS_VISIBLE tray can be cloaked or parked outside every monitor. Auto-hide
+    // can do that intentionally. Extend recovery only for the exact single-byte
+    // states written by journal.rs with auto-hide off (0 or ABS_ALWAYSONTOP).
+    WCHAR path[WATCHDOG_PATH_CAPACITY];
+    if (!GetJournalPath(L"taskbar-state.txt", path, WATCHDOG_PATH_CAPACITY)) return FALSE;
+    FILE *journal = _wfopen(path, L"rb");
+    if (!journal) return FALSE;
+    int state = fgetc(journal);
+    BOOL retry = (state == '0' || state == '0' + ABS_ALWAYSONTOP) &&
+        fgetc(journal) == EOF && !ferror(journal);
+    fclose(journal);
+    return retry;
+}
+
 // Explorer may be absent while it restarts. Keep the journal and retry for a
 // bounded interval, rediscovering the shell on every attempt.
 static void RecoverNativeTaskbars(DWORD dockPid, int expectedSecondary) {
-    // The dock uses the existence of this named object as its single-instance
-    // gate. Keep it alive throughout recovery so a new dock cannot take over
-    // while this watchdog is restoring an older session.
-    HANDLE recoveryLease = CreateMutexW(NULL, FALSE, L"Local\\OpenTaskbar.SingleInstance");
-    if (!recoveryLease) {
-        DebugLogW(L"Could not acquire the recovery lease.");
-        return;
-    }
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        CloseHandle(recoveryLease);
-        DebugLogW(L"Another dock owns the session; leaving recovery to it.");
-        return;
-    }
+    HANDLE recoveryLease = AcquireRecoveryLease();
+    if (!recoveryLease) return;
     for (int attempt = 0; attempt < 20; attempt++) {
         if (RestoreNativeTaskbars(dockPid, expectedSecondary)) {
             CloseHandle(recoveryLease);
@@ -592,6 +638,23 @@ static void RecoverNativeTaskbars(DWORD dockPid, int expectedSecondary) {
         if (attempt < 19) Sleep(250);
     }
     CloseHandle(recoveryLease);
+
+    // A hung Explorer refuses every quick attempt, and nobody else would show
+    // the taskbar once it answers again. Keep trying at a slow pace, but only
+    // while the taskbar is hidden, and let a new dock start between attempts.
+    for (int attempt = 0; attempt < SLOW_RECOVERY_ATTEMPTS && PrimaryTrayIsHidden(); attempt++) {
+        Sleep(SLOW_RECOVERY_INTERVAL_MS);
+        recoveryLease = AcquireRecoveryLease();
+        if (!recoveryLease) return;
+        // Explorer may have recovered while the lease was released.
+        if (!PrimaryTrayIsHidden()) {
+            CloseHandle(recoveryLease);
+            break;
+        }
+        BOOL restored = RestoreNativeTaskbars(dockPid, expectedSecondary);
+        CloseHandle(recoveryLease);
+        if (restored) return;
+    }
     DebugLogW(L"Taskbar recovery was not verified; retaining the recovery journal.");
 }
 

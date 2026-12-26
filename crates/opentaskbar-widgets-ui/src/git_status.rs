@@ -217,7 +217,7 @@ impl WidgetRuntime {
                 right: Some(GalleryText::new(status_summary, 14.0, true, status_ink)),
                 height: 30.4,
             });
-        } else {
+        } else if display.changed_files.is_some() {
             items.push(GalleryItem::Message(status_summary));
         }
         if let (Some(ahead), Some(behind)) = (display.ahead, display.behind) {

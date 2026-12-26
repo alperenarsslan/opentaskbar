@@ -107,7 +107,7 @@ impl AppTrafficTracker {
         for (&(pid, received, sent), curr_id) in samples.iter().zip(identities) {
             let (app, delta) = if let Some(previous) = self.processes.remove(&pid) {
                 // A counter that went down belongs to a restarted monitor: all of it is new.
-                // Also check if the exe_path changed for this PID — if so, treat it as a
+                // Also check if the exe_path changed for this PID, if so, treat it as a
                 // new application so traffic does not persist toward the old binary.
                 let exe_changed = previous
                     .exe_path

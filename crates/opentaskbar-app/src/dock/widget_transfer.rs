@@ -154,14 +154,20 @@ pub(crate) fn unregister_surface(hwnd: usize) {
     }
 }
 
+fn hit_visible_bounds(entry: &RegisteredSurface, point: POINT) -> bool {
+    let Some((left, top, right, bottom)) = entry.visible_bounds else {
+        return false;
+    };
+    point.x >= left && point.x < right && point.y >= top && point.y < bottom
+}
+
 /// Resolves the topmost registered surface containing a physical screen point.
 /// Registration order is used as the tie breaker because islands and Docks can
 /// overlap while a hidden or auto-hiding surface is transitioning.
 pub(crate) fn target_at(point: POINT) -> Option<WidgetTransferTarget> {
     REGISTERED_SURFACES.with(|surfaces| {
         surfaces.borrow().iter().rev().find_map(|entry| {
-            let (left, top, right, bottom) = entry.visible_bounds?;
-            if point.x < left || point.x >= right || point.y < top || point.y >= bottom {
+            if !hit_visible_bounds(entry, point) {
                 return None;
             }
             let rect = window_rect(entry.hwnd)?;
@@ -710,4 +716,33 @@ pub(crate) fn apply_drop(
         );
     }
     true
+}
+
+#[cfg(test)]
+mod hidden_island_drop_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_island_resting_bounds_accept_widget_drops_inside_and_reject_outside() {
+        let island = RegisteredSurface {
+            surface: WidgetTransferSurface::Island,
+            hwnd: 42,
+            display_key: "DISPLAY1".to_owned(),
+            // Resting rect registered even while the island is hidden/animating.
+            visible_bounds: Some((500, 0, 820, 44)),
+        };
+        assert!(hit_visible_bounds(&island, POINT { x: 640, y: 20 }));
+        assert!(!hit_visible_bounds(&island, POINT { x: 499, y: 20 }));
+        assert!(!hit_visible_bounds(&island, POINT { x: 640, y: 44 }));
+        assert!(hit_visible_bounds(&island, POINT { x: 500, y: 0 }));
+
+        let hidden_no_bounds = RegisteredSurface {
+            visible_bounds: None,
+            ..island
+        };
+        assert!(!hit_visible_bounds(
+            &hidden_no_bounds,
+            POINT { x: 640, y: 20 }
+        ));
+    }
 }

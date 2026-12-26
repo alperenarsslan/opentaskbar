@@ -1212,6 +1212,28 @@ pub fn commit_prayer_result(
 /// Spawns the single background transaction. The shared cooldown is checked by the
 /// caller through [`PrayerRuntime::accept_manual_refresh`]. `on_notify` is called
 /// when the refresh finishes (or fails to spawn) so an open live flyout can repaint.
+/// Releases the claimed transaction slot when the worker leaves without a
+/// commit, so a panic between claim and commit keeps the widget refreshable.
+/// The drop only touches a slot this generation still owns: after a selection
+/// change a newer transaction lives under a different generation.
+struct PrayerFlightGuard {
+    state: Arc<Mutex<PrayerRuntime>>,
+    generation: u64,
+}
+
+impl Drop for PrayerFlightGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.generation == self.generation && guard.in_flight {
+            guard.in_flight = false;
+            guard.flight_kind = PrayerFlightKind::Auto;
+        }
+    }
+}
+
 pub fn request_prayer_refresh_with<F>(
     state: &Arc<Mutex<PrayerRuntime>>,
     key: PrayerRefreshKey,
@@ -1230,6 +1252,10 @@ pub fn request_prayer_refresh_with<F>(
             let state = Arc::clone(state);
             let on_notify = Arc::clone(&on_notify);
             move || {
+                let _flight = PrayerFlightGuard {
+                    state: Arc::clone(&state),
+                    generation,
+                };
                 let mut force = manual;
                 loop {
                     let snapshot = {

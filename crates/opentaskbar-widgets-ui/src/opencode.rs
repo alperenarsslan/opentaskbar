@@ -88,34 +88,13 @@ pub fn opencode_effective_focus_period(settings: &DockSettings) -> OpenCodeFocus
 pub fn apply_opencode_focus_period(settings: &mut DockSettings, period: OpenCodeFocusPeriod) {
     let period = period.resolved();
     settings.opencode_focus_period = period;
-    if let Some(rings) = settings
-        .extra
-        .get_mut("AiUsageRingOverrides")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        rings.retain(|k, _| {
-            !opentaskbar_core::dynamic_island::same_widget_id(k, "aiusage_opencode")
-        });
-        if rings.is_empty() {
-            settings.extra.remove("AiUsageRingOverrides");
-        }
-    }
     let global_pinned = matches!(
         settings.ai_usage_ring,
         AiUsageRing::Session | AiUsageRing::Weekly
     );
-    if period == OpenCodeFocusPeriod::Highest && global_pinned {
-        let entry = settings
-            .extra
-            .entry("AiUsageRingOverrides".to_owned())
-            .or_insert_with(|| serde_json::json!({}));
-        if !entry.is_object() {
-            *entry = serde_json::json!({});
-        }
-        if let Some(map) = entry.as_object_mut() {
-            map.insert("aiusage_opencode".to_owned(), serde_json::json!("Highest"));
-        }
-    }
+    let ring =
+        (period == OpenCodeFocusPeriod::Highest && global_pinned).then_some(AiUsageRing::Highest);
+    crate::catalog_ops::set_ai_usage_ring_override(settings, "aiusage_opencode", ring);
 }
 
 /// Computes the dock chip width in DIPs for the OpenCode appearance and mode.
@@ -147,7 +126,7 @@ pub const fn opencode_width_dips(
             if compact {
                 118.0
             } else if show_reset {
-                238.0
+                262.0
             } else {
                 216.0
             }
@@ -234,7 +213,7 @@ pub fn build_opencode_chip_spec_at(
                 let used = w.used.clamp(0.0, 1.0);
                 let (text, col) = opencode_readout(appearance, used, threshold, pal);
                 (
-                    lbl.to_owned(),
+                    crate::ai_period_label(lbl),
                     text,
                     Some(used),
                     col,
@@ -242,11 +221,11 @@ pub fn build_opencode_chip_spec_at(
                 )
             } else {
                 (
-                    lbl.to_owned(),
-                    "—".to_owned(),
+                    crate::ai_period_label(lbl),
+                    "–".to_owned(),
                     None,
                     pal.text_secondary,
-                    "—".to_owned(),
+                    "–".to_owned(),
                 )
             }
         })
@@ -271,10 +250,10 @@ pub fn sample_opencode_columns(
     threshold: u8,
     pal: &Palette,
 ) -> Vec<OpenCodeColumn> {
-    const SAMPLES: [(&str, f32, &str); 3] = [
-        ("5h", 0.82, "1h 42m"),
-        ("7d", 0.54, "4d 11h"),
-        ("30d", 0.31, "18d"),
+    const SAMPLES: [(&str, f32, i64); 3] = [
+        ("5h", 0.82, 102 * 60),
+        ("7d", 0.54, 107 * 3600),
+        ("30d", 0.31, 18 * 86400),
     ];
     let order_labels = order_labels_for_focus(focus);
     let mut cols: Vec<OpenCodeColumn> = order_labels
@@ -286,7 +265,13 @@ pub fn sample_opencode_columns(
                 .find(|(id, _, _)| *id == lbl)
                 .unwrap_or(SAMPLES[0]);
             let (text, color) = opencode_readout(appearance, used, threshold, pal);
-            (lbl.to_owned(), text, Some(used), color, reset.to_owned())
+            (
+                crate::ai_period_label(lbl),
+                text,
+                Some(used),
+                color,
+                telemetry::countdown_from_unix(reset, 0).unwrap_or_default(),
+            )
         })
         .collect();
     sort_columns_for_focus(&mut cols, focus);
@@ -342,7 +327,7 @@ mod tests {
         assert!(show_reset);
         assert!(!compact);
         assert_eq!(columns.len(), 3);
-        assert_eq!(columns[0].0, "5h");
+        assert_eq!(columns[0].0, crate::ai_period_label("5h"));
         assert_eq!(opencode_width_dips(appearance, compact, show_reset), 216.0);
     }
 
@@ -399,7 +384,11 @@ mod tests {
             else {
                 panic!("expected AiOpenCode");
             };
-            assert_eq!(columns[0].0, expected_first, "focus={focus:?}");
+            assert_eq!(
+                columns[0].0,
+                crate::ai_period_label(expected_first),
+                "focus={focus:?}"
+            );
         }
     }
 
@@ -427,11 +416,70 @@ mod tests {
         else {
             panic!("expected AiOpenCode");
         };
-        let session = columns.iter().find(|c| c.0 == "5h").expect("5h column");
+        let session = columns
+            .iter()
+            .find(|c| c.0 == crate::ai_period_label("5h"))
+            .expect("5h column");
         assert_eq!(session.4, snap.windows[0].live_reset_text(now_secs));
         assert_ne!(session.4, "stale");
-        let weekly = columns.iter().find(|c| c.0 == "7d").expect("7d column");
+        let weekly = columns
+            .iter()
+            .find(|c| c.0 == crate::ai_period_label("7d"))
+            .expect("7d column");
         assert_eq!(weekly.4, "4d 11h");
+    }
+
+    fn island_for_snapshot(mut snap: telemetry::AiUsageSnapshot) -> crate::IslandDetailSpec {
+        let mut runtime = crate::WidgetRuntime::default();
+        let meta = telemetry::ai_provider_meta("aiusage_opencode").unwrap();
+        snap.has_cred = true;
+        runtime
+            .ai_usage
+            .lock()
+            .unwrap()
+            .providers
+            .insert(meta.id.to_owned(), snap);
+        runtime.build_ai_island_detail(meta, &DockSettings::default())
+    }
+
+    #[test]
+    fn island_refreshes_expired_resets_and_preserves_text_only_windows() {
+        use opentaskbar_core::i18n as loc;
+
+        let mut snap = sample_snapshot();
+        snap.windows[0].reset_unix_ms = Some(1_000);
+        snap.windows[2].reset_text = "–".to_owned();
+        let island = island_for_snapshot(snap);
+        assert_eq!(
+            island.rows[0].value,
+            format!("{} · {}", format_percent(18), loc::t(loc::Key::Expired))
+        );
+        assert_eq!(
+            island.rows[1].value,
+            format!("{} · 4d 11h", format_percent(46))
+        );
+        assert_eq!(island.rows[2].value, format_percent(69));
+    }
+
+    #[test]
+    fn island_localizes_the_leading_period_and_window_labels() {
+        let mut snap = sample_snapshot();
+        snap.windows[1].used = 0.89;
+        snap.windows.push(telemetry::AiWindowData {
+            label: "custom".to_owned(),
+            used: 0.1,
+            ..Default::default()
+        });
+        let island = island_for_snapshot(snap);
+        assert_eq!(
+            island.headline,
+            format!("{} · {}", crate::ai_period_label("7d"), format_percent(11))
+        );
+        let labels: Vec<_> = island.rows.iter().map(|row| row.label.as_ref()).collect();
+        assert_eq!(
+            labels,
+            ["7d", "5h", "30d", "custom"].map(crate::ai_period_label)
+        );
     }
 
     #[test]
@@ -445,12 +493,12 @@ mod tests {
             panic!("expected AiOpenCode");
         };
         assert_eq!(columns.len(), 3);
-        assert_eq!(columns[0].0, "7d");
+        assert_eq!(columns[0].0, crate::ai_period_label("7d"));
         let missing = columns.last().expect("missing column");
-        assert_eq!(missing.0, "5h");
+        assert_eq!(missing.0, crate::ai_period_label("5h"));
         assert!(missing.2.is_none());
-        assert_eq!(missing.1, "—");
-        assert_eq!(missing.4, "—");
+        assert_eq!(missing.1, "–");
+        assert_eq!(missing.4, "–");
 
         let empty = telemetry::AiUsageSnapshot::default();
         let WidgetChipSpec::AiOpenCode { columns, .. } =
@@ -458,7 +506,7 @@ mod tests {
         else {
             panic!("expected AiOpenCode");
         };
-        assert!(columns.iter().all(|c| c.2.is_none() && c.1 == "—"));
+        assert!(columns.iter().all(|c| c.2.is_none() && c.1 == "–"));
     }
 
     #[test]
@@ -503,6 +551,35 @@ mod tests {
             opencode_effective_focus_period(&plain),
             OpenCodeFocusPeriod::Highest
         );
+    }
+
+    #[test]
+    fn choosing_highest_updates_the_active_legacy_ring_map() {
+        for global in [AiUsageRing::Session, AiUsageRing::Highest] {
+            let mut settings = DockSettings {
+                ai_usage_ring: global,
+                ..Default::default()
+            };
+            settings.extra.insert(
+                "ai_usage_ring_overrides".into(),
+                serde_json::json!({"opencode": "Weekly", "AiUsageClaude": "Weekly"}),
+            );
+            assert_eq!(
+                opencode_effective_focus_period(&settings),
+                OpenCodeFocusPeriod::Weekly
+            );
+            apply_opencode_focus_period(&mut settings, OpenCodeFocusPeriod::Highest);
+            assert_eq!(
+                opencode_effective_focus_period(&settings),
+                OpenCodeFocusPeriod::Highest
+            );
+            assert_eq!(
+                resolved_ai_usage_ring(&settings, "aiusage_claude"),
+                AiUsageRing::Weekly
+            );
+            assert_eq!(settings.ai_usage_ring, global);
+            assert!(!settings.extra.contains_key("AiUsageRingOverrides"));
+        }
     }
 
     #[test]

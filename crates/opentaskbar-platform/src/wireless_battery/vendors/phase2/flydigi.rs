@@ -1,4 +1,4 @@
-//! Flydigi wireless controllers — Direct V2 HID (`5A A5`) ONLY.
+//! Flydigi wireless controllers, Direct V2 HID (`5A A5`) ONLY.
 //!
 //! Implements wire specification §5.3 (HID path only; Space Station named pipe `\\.\pipe\fcs.sock`
 //! is intentionally excluded):

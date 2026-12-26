@@ -7,25 +7,18 @@ use opentaskbar_core::i18n::StrTranslationExt as _;
 pub use opentaskbar_ui::chip_spec::format_percent;
 
 /// Compact count for narrow widget chips.
-pub(super) fn compact_count(value: u64) -> String {
-    for (divisor, key) in [
-        (1_000_000_000, "DeveloperCountB"),
-        (1_000_000, "DeveloperCountM"),
-        (1_000, "DeveloperCountK"),
-    ] {
-        if value >= divisor {
-            let tenths = (value / (divisor / 100) + 5) / 10;
-            let whole = tenths / 10;
-            let digit = tenths % 10;
-            let number = if digit == 0 {
-                whole.to_string()
-            } else {
-                loc::t(loc::Key::DeveloperDecimal.args(&[&whole.to_string(), &digit.to_string()]))
-            };
-            return loc::t(key.arg(&number));
-        }
+pub fn compact_count(value: u64) -> String {
+    telemetry::format_social_compact_count_for_locale(value, loc::language())
+}
+
+/// Translate provider period identifiers only at the presentation boundary.
+pub fn ai_period_label(id: &str) -> String {
+    match id {
+        "5h" => loc::t(loc::Key::AiUsageSessionShort).to_owned(),
+        "7d" => loc::t("PeriodDaysValue".count(7)),
+        "30d" => loc::t("PeriodDaysValue".count(30)),
+        _ => id.to_owned(),
     }
-    value.to_string()
 }
 
 /// Returns `true` when `weekday` is empty or already present inside `date` (e.g.
@@ -55,10 +48,7 @@ pub fn day_progress_percent_text(ratio: f32) -> String {
 }
 
 pub fn network_speed_text(value: Option<u64>) -> String {
-    value.map_or_else(
-        || loc::t(loc::Key::SystemDataUnavailable).to_owned(),
-        telemetry::format_speed,
-    )
+    network_speed_text_with(value, opentaskbar_core::settings::NetSpeedUnit::Bytes, true)
 }
 
 pub fn network_speed_text_with(
@@ -66,11 +56,26 @@ pub fn network_speed_text_with(
     unit: opentaskbar_core::settings::NetSpeedUnit,
     decimals: bool,
 ) -> String {
+    let Some(bps) = value else {
+        return loc::t(loc::Key::SystemDataUnavailable).to_owned();
+    };
     let bits = unit.resolved() == opentaskbar_core::settings::NetSpeedUnit::Bits;
-    value.map_or_else(
-        || loc::t(loc::Key::SystemDataUnavailable).to_owned(),
-        |bps| telemetry::format_speed_with(bps, bits, decimals),
-    )
+    let speed = telemetry::format_speed_with(bps, bits, decimals);
+    let Some((number, unit)) = speed.split_once(' ') else {
+        return speed;
+    };
+    let number = number.split_once('.').map_or_else(
+        || number.to_owned(),
+        |(whole, fraction)| loc::t(loc::Key::DeveloperDecimal.args(&[whole, fraction])),
+    );
+    if let Some(bytes) = unit.strip_suffix("/s") {
+        format!(
+            "{number} {bytes}/{}",
+            loc::t(loc::Key::StatsAxisSecondsShort.arg("")).trim()
+        )
+    } else {
+        format!("{number} {unit}")
+    }
 }
 
 pub fn network_total_text(value: Option<u64>, current_sample: bool) -> String {

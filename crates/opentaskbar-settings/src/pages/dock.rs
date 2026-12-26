@@ -709,6 +709,23 @@ impl SettingsView {
                         ),
                         SettingRowLayout::Inline,
                     ),
+                    self.setting_row(
+                        Some("RevealDockOnAttention"),
+                        t,
+                        Some("\u{EA8F}"),
+                        loc::t(loc::Key::RevealDockOnAttention),
+                        None,
+                        self.bool_switch(
+                            "sw-attention-reveal",
+                            t,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.reveal_dock_on_attention,
+                                field: |s| &mut s.reveal_dock_on_attention,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
                 ],
             ),
             setting_section(loc::t(loc::Key::SectionInteractions), {
@@ -943,6 +960,23 @@ impl SettingsView {
                                     this.settings.group_tab_scale = next;
                                     this.live_save(cx);
                                 }
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("AppVolumeControl"),
+                        t,
+                        Some("\u{E767}"),
+                        loc::t(loc::Key::AppVolumeControl),
+                        None,
+                        self.bool_switch(
+                            "sw-app-volume",
+                            t,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.app_volume_control,
+                                field: |s| &mut s.app_volume_control,
                             },
                             cx,
                         ),

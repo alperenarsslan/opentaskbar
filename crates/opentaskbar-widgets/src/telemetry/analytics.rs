@@ -930,7 +930,7 @@ where
 /// Cheap, decrypt-free identity stamp of the stored DPAPI secret file:
 /// modification time (second + sub-second) and byte length. Saving a rotated
 /// token rewrites the file, so its stamp changes even though `has_key` stays
-/// `true` — exactly the rotation a boolean fingerprint cannot see. Resetting
+/// `true`, exactly the rotation a boolean fingerprint cannot see. Resetting
 /// the file mtime would need deliberate tampering with a user-owned secret
 /// file, which is outside the threat model here.
 fn analytics_secret_stamp(secret_key: &str) -> String {
@@ -1047,8 +1047,8 @@ fn analytics_completion_is_current(
         })
 }
 
-/// Releases the analytics single-flight claim on worker exit — including
-/// panic unwind — but only when the claim still belongs to this fetch's
+/// Releases the analytics single-flight claim on worker exit, including
+/// panic unwind, but only when the claim still belongs to this fetch's
 /// generation, so a stale worker can never clear a newer worker's claim or
 /// its `loading` flag.
 struct AnalyticsFlightGuard {
@@ -1117,7 +1117,7 @@ where
             // Token rotation / site change: invalidate the old entry and bump
             // the generation so a fetch started under the old configuration
             // drops its result on completion instead of writing it under the
-            // new credential. The in-flight claim itself is preserved below —
+            // new credential. The in-flight claim itself is preserved below:
             // the running worker owns releasing it.
             guard.providers.remove(id);
             guard.bump_generation(id);

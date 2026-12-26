@@ -6,7 +6,7 @@
   identity (enabling UserNotificationListener parity with the Store build)
   without changing how the app is installed or updated. The Publisher
   value below MUST be replaced with the certificate subject used to sign
-  the sparse package — see register-sparse.ps1. Background and limits:
+  the sparse package; see register-sparse.ps1. Background and limits:
   tmp/store-audit/FINAL-READINESS-REPORT.md (sparse package section).
 -->
 <Package
@@ -20,7 +20,7 @@
   <Identity
     Name="Alicanztrk.OpenTaskbar.Sparse"
     Publisher="CN=REPLACE-WITH-SPARSE-SIGNING-CERTIFICATE-SUBJECT"
-    Version="0.3.6.0"
+    Version="0.3.7.0"
     ProcessorArchitecture="x64" />
 
   <Properties>

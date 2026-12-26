@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — Un dock pour Windows, comme celui de macOS." width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: Un dock pour Windows, comme celui de macOS." width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar remplace la barre des tâches Windows par une rangée flottante d’icônes d’applications. Survolez une icône, elle grandit ; cliquez, l’application s’ouvre. Il fonctionne sur Windows 10 et 11 et est aussi disponible sur le Microsoft Store. Utilisez le programme d’installation MSI pour le placer dans le dossier de votre choix, ou lancez simplement l’EXE portable — aucune option n’exige de droits administrateur.
+OpenTaskbar remplace la barre des tâches Windows par une rangée flottante d’icônes d’applications. Survolez une icône, elle grandit ; cliquez, l’application s’ouvre. Il fonctionne sur Windows 10 et 11 et est aussi disponible sur le Microsoft Store. Utilisez le programme d’installation MSI pour le placer dans le dossier de votre choix, ou lancez simplement l’EXE portable, aucune option n’exige de droits administrateur.
 
 ## Ce que vous pouvez faire avec
 
@@ -31,7 +31,7 @@ OpenTaskbar remplace la barre des tâches Windows par une rangée flottante d’
 - **Gardez vos applications à portée de main.** Glissez une application sur le dock pour l’épingler. Déplacez les icônes, groupez les applications liées ou créez une pile de dossiers. Glissez une icône hors du dock pour la désépingler.
 - **Accédez aux contrôles Windows.** Démarrer, Rechercher, Vue des tâches et la Corbeille ont leurs propres boutons. Donnez leurs propres couleurs aux icônes Démarrer, Rechercher et Vue des tâches, ou laissez-les suivre votre thème. La Corbeille a la même taille que vos icônes d’applications et grossit et s’anime comme elles. Cliquez avec le bouton droit sur une application pour voir sa Jump List Windows (tâches épinglées et fichiers récents).
 - **Masquez-le quand vous voulez.** Choisissez de le garder toujours visible, de le masquer quand une fenêtre le couvre, ou de le masquer jusqu’à ce que la souris atteigne son bord. Il s’efface aussi devant les jeux et vidéos plein écran.
-- **Faites-le à votre image.** Déplacez-le en bas, à gauche ou à droite de votre écran ; changez sa taille, ses coins et sa transparence ; choisissez l’un des douze thèmes de couleur ou ajoutez le vôtre. Rendez le dock bien plus petit ou plus grand, dimensionnez ses icônes séparément et rapprochez-les — voir [Personnalisez votre dock](#personnalisez-votre-dock). Vous pouvez même changer les icônes des applications — voir [Thèmes](docs/guides/themes.md).
+- **Faites-le à votre image.** Déplacez-le en bas, à gauche ou à droite de votre écran ; changez sa taille, ses coins et sa transparence ; choisissez l’un des douze thèmes de couleur ou ajoutez le vôtre. Rendez le dock bien plus petit ou plus grand, dimensionnez ses icônes séparément et rapprochez-les, voir [Personnalisez votre dock](#personnalisez-votre-dock). Vous pouvez même changer les icônes des applications, voir [Thèmes](docs/guides/themes.md).
 - **Animez vos icônes.** Réglez l’ampleur de l’agrandissement des icônes et choisissez ce qui se passe quand vous pointez, ouvrez, restaurez ou fermez une application, ou quand elle demande votre attention.
 - **Voyez ce qui compte d’un coup d’œil.** 62 widgets intégrés figurent au catalogue (65 au total, y compris les aides réservées au dock Folder Stacks et App Groups et l’action du shell Afficher le bureau), dont l’horloge et la date, la météo, la progression du jour, le chronomètre, le compte à rebours, les statistiques système, la vitesse réseau, la batterie, la batterie Bluetooth, le stockage, neuf fournisseurs de quotas IA, les médias, l’audio, les réglages rapides, la disposition du clavier, la concentration et la capture d’écran. Vous pouvez aussi [ajouter des widgets personnalisés](docs/guides/custom-widgets.md), chargés dynamiquement. Activez **Utilisation IA compacte** pour réduire chaque quota IA à son logo et au reste de la limite de 5 heures ; pointez dessus pour l’étendre. **Média compact** fait de même pour le widget média : il se réduit à la pochette et à une onde sonore qui suit la musique, et s’ouvre sur le titre, l’artiste et le temps restant.
 - **Utilisez tout votre écran.** Avec le dock en bas, les fenêtres maximisées s’arrêtent juste au-dessus de lui, même s’il est plus court que la barre des tâches Windows, et le suivent quand vous le redimensionnez.
@@ -89,7 +89,7 @@ La fenêtre Paramètres elle-même a un aspect plat et neutre : petits coins, co
 1. Allez sur [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) et téléchargez le programme d’installation MSI : [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (la plupart des PC) ou [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (Windows 32 bits).
 2. Double-cliquez dessus et choisissez le dossier voulu sur la page **Destination Folder**. Il s’installe pour votre seul utilisateur, ajoute un raccourci au menu Démarrer et se désinstalle depuis Paramètres → Applications. Aucun droit administrateur ni logiciel supplémentaire n’est requis.
 
-Vous préférez ne rien installer ? Téléchargez plutôt [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (ou la version x86) et double-cliquez dessus — il s’exécute depuis l’endroit où vous le placez. Le build portable vérifie lui-même les nouvelles versions. Les versions incluent aussi un ZIP portable, un package MSIX prêt pour le Store et `checksums.txt` (SHA-256) pour la vérification.
+Vous préférez ne rien installer ? Téléchargez plutôt [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (ou la version x86) et double-cliquez dessus, il s’exécute depuis l’endroit où vous le placez. Le build portable vérifie lui-même les nouvelles versions. Les versions incluent aussi un ZIP portable, un package MSIX prêt pour le Store et `checksums.txt` (SHA-256) pour la vérification.
 
 Il vous faut Windows 10 (version 2004 ou plus récente) ou Windows 11. Voir [Installation](docs/guides/installing.md) pour les transformations de langue, le déploiement silencieux et les notes des gestionnaires de paquets. Voir [Distribution et disponibilité](docs/guides/distribution.md) pour tous les canaux officiels et l’état des catalogues tiers.
 
@@ -97,12 +97,12 @@ Pour changer la langue ou l’apparence, ouvrez **Paramètres → Apparence**. I
 
 ## Confidentialité et licence
 
-OpenTaskbar ne collecte rien sur vous. Le build portable vérifie les mises à jour par défaut ; désactivez cette vérification dans les Paramètres si vous ne la voulez pas. Sinon, il ne se connecte que lorsque vous activez une fonction qui l’exige, comme la météo, et vos identifiants restent sur votre ordinateur. Voir [PRIVACY.md](PRIVACY.md). C’est gratuit sous licence MIT — voir [LICENSE](LICENSE).
+OpenTaskbar ne collecte rien sur vous. Le build portable vérifie les mises à jour par défaut ; désactivez cette vérification dans les Paramètres si vous ne la voulez pas. Sinon, il ne se connecte que lorsque vous activez une fonction qui l’exige, comme la météo, et vos identifiants restent sur votre ordinateur. Voir [PRIVACY.md](PRIVACY.md). C’est gratuit sous licence MIT, voir [LICENSE](LICENSE).
 
 <details>
 <summary><strong>Détails techniques (pour les développeurs)</strong></summary>
 
-Version **v0.3.6-stable** (canal stable ; les versions de développement utilisent `vX.Y.Z-<SHA Git HEAD de 8 caractères>`). La racine du dépôt est un workspace Cargo ; exécutez toutes les commandes ci-dessous depuis là.
+Version **v0.3.8-stable** (canal stable ; les versions de développement utilisent `vX.Y.Z-<SHA Git HEAD de 8 caractères>`). La racine du dépôt est un workspace Cargo ; exécutez toutes les commandes ci-dessous depuis là.
 
 ### Compiler et vérifier
 

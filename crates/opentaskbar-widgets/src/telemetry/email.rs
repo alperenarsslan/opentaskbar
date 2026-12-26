@@ -115,7 +115,9 @@ pub struct EmailAccountSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmailActivitySnapshot {
-    pub accounts: Vec<EmailAccountSnapshot>,
+    /// Shared with every display copy built from the cache, so a chip pass
+    /// clones only the refcount instead of every account's address/state.
+    pub accounts: Arc<[EmailAccountSnapshot]>,
     pub retrieved_at_unix: u64,
 }
 
@@ -168,13 +170,22 @@ impl Default for EmailActivityCache {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct EmailCredentialVault {
     client_id: String,
     accounts: Vec<EmailAccountCredential>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+impl std::fmt::Debug for EmailCredentialVault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailCredentialVault")
+            .field("client_id", &self.client_id)
+            .field("accounts", &self.accounts)
+            .finish()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct EmailAccountCredential {
     id: String,
     address: String,
@@ -183,21 +194,55 @@ struct EmailAccountCredential {
     expires_at_unix: u64,
 }
 
+impl std::fmt::Debug for EmailAccountCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailAccountCredential")
+            .field("id", &self.id)
+            .field("address", &self.address)
+            .field("access_token", &REDACTED_TOKEN)
+            .field("refresh_token", &REDACTED_TOKEN)
+            .field("expires_at_unix", &self.expires_at_unix)
+            .finish()
+    }
+}
+
+/// Placeholder a credential `Debug` prints in place of a token, so a stray
+/// `{:?}` or tracing call never leaks an OAuth token into a log.
+const REDACTED_TOKEN: &str = "<redacted>";
+
 /// Gmail credentials live in their own DPAPI secret. Only the refresh token is
 /// stored; access tokens are held in a process-wide memory cache, so no
 /// short-lived token idles in the vault. `address` may be empty until the first
 /// successful profile fetch backfills it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct GmailCredentialVault {
     accounts: Vec<GmailAccountCredential>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+impl std::fmt::Debug for GmailCredentialVault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GmailCredentialVault")
+            .field("accounts", &self.accounts)
+            .finish()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct GmailAccountCredential {
     #[serde(default)]
     address: String,
     refresh_token: String,
     client_id: String,
+}
+
+impl std::fmt::Debug for GmailAccountCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GmailAccountCredential")
+            .field("address", &self.address)
+            .field("refresh_token", &REDACTED_TOKEN)
+            .field("client_id", &self.client_id)
+            .finish()
+    }
 }
 
 /// Process-wide cache of minted Gmail access tokens, keyed by client id and refresh
@@ -348,7 +393,7 @@ fn refresh_email_activity_with<F, S>(
     let google_client_id =
         opentaskbar_core::settings::normalized_google_client_id(request.google_client_id)
             .unwrap_or_default();
-    // With neither provider id configured there is nothing to poll — unless a
+    // With neither provider id configured there is nothing to poll, unless a
     // Gmail vault exists, in which case its per-account client ids still apply
     // (an Outlook-only user keeps the exact previous ClientIdMissing state).
     if client_id.is_empty() && google_client_id.is_empty() && !gmail_credentials_present() {
@@ -709,59 +754,6 @@ pub fn connected_email_accounts(
     Ok(accounts)
 }
 
-/// Disconnects the account at a combined display index (Outlook accounts first,
-/// then Gmail — the snapshot order behind `email:<idx>` pages). Returns false
-/// when no account exists at that index. Used by dock edit-mode removal so
-/// dropping one per-account chip never disables the whole Email widget.
-pub fn disconnect_email_account_at_index(
-    index: usize,
-    client_id: &str,
-    google_client_id: &str,
-) -> bool {
-    let outlook_count = read_email_vault()
-        .ok()
-        .flatten()
-        .filter(|vault| {
-            opentaskbar_core::settings::normalized_microsoft_client_id(&vault.client_id)
-                .is_some_and(|id| id == client_id.trim())
-        })
-        .map_or(0, |vault| vault.accounts.len());
-    if index < outlook_count {
-        let Ok(Some(mut vault)) = read_email_vault() else {
-            return false;
-        };
-        if index >= vault.accounts.len() {
-            return false;
-        }
-        vault.accounts.remove(index);
-        return if vault.accounts.is_empty() {
-            clear_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET)
-        } else {
-            write_email_vault(&vault).is_ok()
-        };
-    }
-    let gmail_index = index - outlook_count;
-    let Ok(Some(mut vault)) = read_gmail_vault() else {
-        return false;
-    };
-    let matching: Vec<usize> = vault
-        .accounts
-        .iter()
-        .enumerate()
-        .filter(|(_, account)| account.client_id == google_client_id.trim())
-        .map(|(position, _)| position)
-        .collect();
-    let Some(&position) = matching.get(gmail_index) else {
-        return false;
-    };
-    vault.accounts.remove(position);
-    if vault.accounts.is_empty() {
-        clear_dpapi_secret(GMAIL_CREDENTIALS_SECRET)
-    } else {
-        write_gmail_vault(&vault).is_ok()
-    }
-}
-
 fn fetch_email_snapshot(
     client_id: String,
     google_client_id: String,
@@ -770,12 +762,21 @@ fn fetch_email_snapshot(
     let now_unix = unix_now_secs();
     let mut accounts: Vec<EmailAccountSnapshot> = Vec::new();
     let mut client_changed = false;
-    let gmail_vault_peek = read_gmail_vault().map_err(|_| EmailFetchError::Failed)?;
+    // Each vault is read independently: a corrupt or unreadable vault skips its
+    // own provider instead of failing the whole widget, so a working Gmail
+    // account survives a broken Outlook vault (and vice versa). A vault error
+    // only surfaces as `Failed` when nothing loaded at all.
+    let gmail_read = read_gmail_vault();
+    let gmail_vault_failed = gmail_read.is_err();
+    let gmail_vault_peek = gmail_read.unwrap_or(None);
     let has_gmail_accounts = gmail_vault_peek
         .as_ref()
         .is_some_and(|vault| !vault.accounts.is_empty());
     // Outlook accounts first (unchanged behaviour when no Gmail is connected).
-    if let Some(mut vault) = read_email_vault().map_err(|_| EmailFetchError::Failed)? {
+    let outlook_read = read_email_vault();
+    let outlook_vault_failed = outlook_read.is_err();
+    let outlook_vault = outlook_read.unwrap_or(None);
+    if let Some(mut vault) = outlook_vault {
         if vault.client_id != client_id {
             if !has_gmail_accounts {
                 return Err(EmailFetchError::ClientIdChanged);
@@ -887,14 +888,18 @@ fn fetch_email_snapshot(
         }
     }
     if accounts.is_empty() {
-        return Err(if client_changed {
+        return Err(if outlook_vault_failed || gmail_vault_failed {
+            // A vault could not be read and no provider loaded: report the
+            // failure rather than claiming nothing is connected.
+            EmailFetchError::Failed
+        } else if client_changed {
             EmailFetchError::ClientIdChanged
         } else {
             EmailFetchError::NotConnected
         });
     }
     Ok(EmailActivitySnapshot {
-        accounts,
+        accounts: accounts.into(),
         retrieved_at_unix: now_unix,
     })
 }
@@ -1222,6 +1227,10 @@ fn write_gmail_vault(vault: &GmailCredentialVault) -> Result<(), ()> {
 mod tests {
     use super::*;
 
+    /// Serialises the vault tests: they share the two global DPAPI secret keys,
+    /// so running them in parallel would let one test clear another's setup.
+    static VAULT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn inbox_response_requires_a_valid_unread_count_and_keeps_zero() {
         assert_eq!(
@@ -1337,8 +1346,8 @@ mod tests {
             state,
             stale: false,
         };
-        let snapshot = |accounts| EmailActivitySnapshot {
-            accounts,
+        let snapshot = |accounts: Vec<EmailAccountSnapshot>| EmailActivitySnapshot {
+            accounts: accounts.into(),
             retrieved_at_unix: 0,
         };
         assert_eq!(
@@ -1378,7 +1387,8 @@ mod tests {
                     state: EmailAccountState::Available,
                     stale: false,
                 },
-            ],
+            ]
+            .into(),
             retrieved_at_unix: 0,
         };
         assert_eq!(snapshot.total_unread(), Some(4));
@@ -1390,7 +1400,8 @@ mod tests {
                 unread_count: Some(8),
                 state: EmailAccountState::AuthenticationRequired,
                 stale: true,
-            }],
+            }]
+            .into(),
             retrieved_at_unix: 0,
         };
         assert_eq!(stale_only.total_unread(), None);
@@ -1411,7 +1422,8 @@ mod tests {
                     state: EmailAccountState::AuthenticationRequired,
                     stale: true,
                 },
-            ],
+            ]
+            .into(),
             retrieved_at_unix: 0,
         };
         assert_eq!(mixed.total_unread(), Some(2));
@@ -1489,5 +1501,84 @@ mod tests {
                 .cached(&("client".to_owned(), "refresh".to_owned()), 1_000)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_corrupt_outlook_vault_does_not_hide_gmail_accounts() {
+        // Regression: an unreadable Outlook vault used to fail the whole widget
+        // through `?`, dropping the working Gmail accounts with it.
+        let _serial = VAULT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET);
+        clear_dpapi_secret(GMAIL_CREDENTIALS_SECRET);
+        let gmail = GmailCredentialVault {
+            accounts: vec![GmailAccountCredential {
+                address: "user@gmail.com".to_owned(),
+                refresh_token: "refresh".to_owned(),
+                client_id: "test.apps.googleusercontent.com".to_owned(),
+            }],
+        };
+        assert!(write_gmail_vault(&gmail).is_ok());
+        // The Outlook secret exists but does not parse, so its vault read fails.
+        assert!(save_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET, "{ not json"));
+
+        // An empty Google client id sends every Gmail account to auth-required,
+        // so the fetch performs no network and stays deterministic.
+        let snapshot = fetch_email_snapshot("outlook-client".to_owned(), String::new(), None)
+            .expect("a working Gmail account survives a corrupt Outlook vault");
+        assert_eq!(snapshot.accounts.len(), 1);
+        assert_eq!(snapshot.accounts[0].address, "user@gmail.com");
+        assert_eq!(snapshot.accounts[0].provider, EmailProvider::Gmail);
+
+        clear_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET);
+        clear_dpapi_secret(GMAIL_CREDENTIALS_SECRET);
+    }
+
+    #[test]
+    fn two_unreadable_vaults_report_a_failure_not_an_empty_connection() {
+        // When neither vault can be read and nothing loads, the widget must say
+        // "failed" rather than "not connected".
+        let _serial = VAULT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET);
+        clear_dpapi_secret(GMAIL_CREDENTIALS_SECRET);
+        assert!(save_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET, "{ broken"));
+        assert!(save_dpapi_secret(GMAIL_CREDENTIALS_SECRET, "{ broken"));
+
+        let error = fetch_email_snapshot("outlook-client".to_owned(), String::new(), None)
+            .expect_err("two unreadable vaults are a failure");
+        assert_eq!(error, EmailFetchError::Failed);
+
+        clear_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET);
+        clear_dpapi_secret(GMAIL_CREDENTIALS_SECRET);
+    }
+
+    #[test]
+    fn credential_debug_redacts_tokens() {
+        // The credential structs hold OAuth tokens; a derived `Debug` would print
+        // them, so the manual impl redacts every token field.
+        let credential = EmailAccountCredential {
+            id: "id".to_owned(),
+            address: "user@outlook.com".to_owned(),
+            access_token: "secret-access".to_owned(),
+            refresh_token: "secret-refresh".to_owned(),
+            expires_at_unix: 42,
+        };
+        let rendered = format!("{credential:?}");
+        assert!(rendered.contains("user@outlook.com"));
+        assert!(!rendered.contains("secret-access"));
+        assert!(!rendered.contains("secret-refresh"));
+        assert!(rendered.contains(REDACTED_TOKEN));
+
+        let gmail = GmailAccountCredential {
+            address: "user@gmail.com".to_owned(),
+            refresh_token: "gmail-refresh".to_owned(),
+            client_id: "test.apps.googleusercontent.com".to_owned(),
+        };
+        let rendered = format!("{gmail:?}");
+        assert!(!rendered.contains("gmail-refresh"));
+        assert!(rendered.contains(REDACTED_TOKEN));
     }
 }

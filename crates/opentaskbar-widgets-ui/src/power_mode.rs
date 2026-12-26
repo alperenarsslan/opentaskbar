@@ -314,7 +314,7 @@ impl PowerModeController {
         } else if snap.available {
             loc::t(short_mode_key(active_mode)).to_owned()
         } else {
-            "—".to_owned()
+            "–".to_owned()
         };
         let active_mode_full = if snap.available {
             loc::t(full_mode_key(active_mode)).to_owned()
@@ -345,7 +345,7 @@ impl PowerModeController {
         let full_label_arc: Arc<str> = if snap.available {
             active_mode_full.as_str().into()
         } else {
-            "—".into()
+            "–".into()
         };
         let plan_label_arc: Option<Arc<str>> = active_plan_name.map(Into::into);
         let source_label_arc: Arc<str> = source_label.as_str().into();
@@ -464,7 +464,6 @@ pub fn build_power_mode_flyout(
 ) -> FlyoutSpec {
     let viewed = session.effective_source(snap);
     let active_mode = snap.mode_for_source(viewed);
-    let in_use = loc::t("PowerModeInUse").to_owned();
 
     let modes: Vec<PowerModeRow> = PowerMode::ALL
         .iter()
@@ -533,7 +532,11 @@ pub fn build_power_mode_flyout(
             std::cmp::Reverse(session.settings.uses.get(&id).copied().unwrap_or_default()),
         )
     });
-    let limit = session.settings.pins.len().max(4);
+    let limit = if snap.overlay_supported {
+        session.settings.pins.len()
+    } else {
+        session.settings.pins.len().max(4)
+    };
     let action = |id: u32, key: &str| {
         let label = loc::t(key).to_owned();
         PowerModeRow {
@@ -591,7 +594,6 @@ pub fn build_power_mode_flyout(
         empty_plans_label: loc::t("PowerModeNoPlans").to_owned(),
         more_settings_id: ACTION_MORE_SETTINGS,
         more_settings_label: loc::t("PowerModeMoreSettings").to_owned(),
-        in_use_label: in_use,
     };
 
     FlyoutSpec {
@@ -925,7 +927,7 @@ mod tests {
             panic!()
         };
         let ids: Vec<_> = panel.plans.iter().map(|p| p.id).collect();
-        assert_eq!(ids, [102, 100, 103, 101, ACTION_EXPAND, ACTION_SWITCH]);
+        assert_eq!(ids, [102, 100, ACTION_EXPAND, ACTION_SWITCH]);
         let LiveOutcome::Update(expanded) = handle_power_mode_flyout_event(
             &mut ctrl,
             &mut session,
@@ -1001,14 +1003,19 @@ mod tests {
     fn desktop_hides_battery_section_and_only_shows_existing_plans() {
         let desktop_backend = MockPowerBackend::desktop_with_ultimate();
         let mut desktop_ctrl = PowerModeController::new(desktop_backend);
-        let session = PowerModeFlyoutSession::default();
+        let mut session = PowerModeFlyoutSession::default();
+        let collapsed = build_power_mode_flyout(desktop_ctrl.ensure_snapshot(), &session);
+        assert!(
+            matches!(&collapsed.blocks[0], FlyoutBlock::PowerModePanel(p) if p.plans.len() == 1 && p.plans[0].id == ACTION_EXPAND)
+        );
+        session.expanded = true;
         let spec = build_power_mode_flyout(desktop_ctrl.ensure_snapshot(), &session);
         let FlyoutBlock::PowerModePanel(panel) = &spec.blocks[0] else {
             panic!("expected PowerModePanel");
         };
         assert!(!panel.has_battery);
         assert!(!panel.viewing_battery);
-        assert_eq!(panel.plans.len(), 3);
+        assert_eq!(panel.plans.len(), 4);
         assert!(
             panel
                 .plans

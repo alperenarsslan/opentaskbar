@@ -24,7 +24,7 @@ use opentaskbar_core::settings::DockSettings;
 
 use super::catalog_ops::setting_bool;
 
-/// `DockWidget.ShrinkPriority` — lower values shrink first when the dock overflows.
+/// `DockWidget.ShrinkPriority`, lower values shrink first when the dock overflows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ShrinkPriority {
     First = 0,
@@ -1604,15 +1604,15 @@ pub fn brightness_width_dips(show_percent: bool) -> f32 {
     if show_percent { 136.0 } else { 48.0 }
 }
 
-/// Dynamic Period Progress chip width (`112` bar + percentage, `76` bar only, `52` percentage only).
+/// Dynamic Period Progress chip width (`152` bar + percentage, `116` bar only, `92` percentage only).
 #[must_use]
 pub const fn period_progress_width_dips(
     mode: opentaskbar_core::settings::PeriodProgressChipMode,
 ) -> f32 {
     match mode {
-        opentaskbar_core::settings::PeriodProgressChipMode::Both => 112.0,
-        opentaskbar_core::settings::PeriodProgressChipMode::Bar => 76.0,
-        opentaskbar_core::settings::PeriodProgressChipMode::Percent => 52.0,
+        opentaskbar_core::settings::PeriodProgressChipMode::Both => 152.0,
+        opentaskbar_core::settings::PeriodProgressChipMode::Bar => 116.0,
+        opentaskbar_core::settings::PeriodProgressChipMode::Percent => 92.0,
     }
 }
 

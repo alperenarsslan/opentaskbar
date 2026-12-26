@@ -404,6 +404,91 @@ fn error_display_and_monitor_support_flag() {
     );
 }
 
+#[test]
+fn wmi_brightness_retry_refreshes_stale_instance_name() {
+    use std::cell::{Cell, RefCell};
+
+    // A first-write success never refreshes and writes exactly once.
+    let writes: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let refreshes = Cell::new(0);
+    let result = set_wmi_brightness_with_retry(
+        "old",
+        40,
+        |name, level| {
+            writes.borrow_mut().push(name.to_owned());
+            assert_eq!(level, 40);
+            Ok(())
+        },
+        || {
+            refreshes.set(refreshes.get() + 1);
+            Some("new".to_owned())
+        },
+    );
+    assert!(result.is_ok());
+    assert_eq!(*writes.borrow(), vec!["old".to_owned()]);
+    assert_eq!(refreshes.get(), 0);
+
+    // A stale instance name fails the first write; the refresh yields a fresh
+    // name and the retry succeeds, so the join is recovered.
+    let writes: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let refreshes = Cell::new(0);
+    let result = set_wmi_brightness_with_retry(
+        "stale",
+        55,
+        |name, _level| {
+            writes.borrow_mut().push(name.to_owned());
+            if name == "stale" {
+                Err(BrightnessError::IoFailed("WBEM_E_NOT_FOUND".to_owned()))
+            } else {
+                Ok(())
+            }
+        },
+        || {
+            refreshes.set(refreshes.get() + 1);
+            Some("fresh".to_owned())
+        },
+    );
+    assert!(result.is_ok());
+    assert_eq!(
+        *writes.borrow(),
+        vec!["stale".to_owned(), "fresh".to_owned()]
+    );
+    assert_eq!(refreshes.get(), 1);
+
+    // When the display no longer maps to an instance, the original error is
+    // preserved and no retry is attempted.
+    let writes: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let refreshes = Cell::new(0);
+    let result = set_wmi_brightness_with_retry(
+        "gone",
+        10,
+        |name, _level| {
+            writes.borrow_mut().push(name.to_owned());
+            Err(BrightnessError::IoFailed("WBEM_E_NOT_FOUND".to_owned()))
+        },
+        || {
+            refreshes.set(refreshes.get() + 1);
+            None
+        },
+    );
+    assert_eq!(
+        result,
+        Err(BrightnessError::IoFailed("WBEM_E_NOT_FOUND".to_owned()))
+    );
+    assert_eq!(*writes.borrow(), vec!["gone".to_owned()]);
+    assert_eq!(refreshes.get(), 1);
+
+    // When the refresh yields a name but the retry still fails, the retry's
+    // error is the one surfaced.
+    let result = set_wmi_brightness_with_retry(
+        "a",
+        1,
+        |name, _level| Err(BrightnessError::IoFailed(format!("fail:{name}"))),
+        || Some("b".to_owned()),
+    );
+    assert_eq!(result, Err(BrightnessError::IoFailed("fail:b".to_owned())));
+}
+
 // ---------------------------------------------------------------------------
 // BrightnessController tests (hardware-free via MockBrightnessBackend)
 // ---------------------------------------------------------------------------

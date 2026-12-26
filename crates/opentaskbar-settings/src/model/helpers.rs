@@ -476,6 +476,7 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "WheelVolumeEnabled" => "SettingDescWheelVolume",
         "FocusMode" => "FocusModeDescription",
         "RevealDockOnWinKey" => "RevealDockOnWinKeyDescription",
+        "RevealDockOnAttention" => "RevealDockOnAttentionDescription",
         "CurrentDesktopOnly" => "CurrentDesktopOnlyDescription",
         "ShowStartButton" => "SettingDescShowStartButton",
         "ShowSearchButton" => "SettingDescShowSearchButton",
@@ -489,13 +490,17 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "GroupWindowTabs" => "GroupWindowTabsDescription",
         "GroupTabScale" => "GroupTabScaleDescription",
         "MiddleClickAction" => "SettingDescMiddleClickAction",
+        "AppVolumeControl" => "SettingDescAppVolumeControl",
         "Theme" => "SettingDescTheme",
         "DockCornerRadius" => "DockCornerRadiusDescription",
         "GlassBlurLabel" => "SettingDescGlassBlur",
         "GlassSaturationLabel" => "SettingDescGlassSaturation",
         "GlassEdgeGlowLabel" => "SettingDescGlassEdgeGlow",
         "GlassReadabilityLabel" => "SettingDescGlassReadability",
+        "SmartGlass" => "SettingDescSmartGlass",
+        "AppearanceShare" => "SettingDescAppearanceShare",
         "GlassPointerLightLabel" => "SettingDescGlassPointerLight",
+        "GlassMaterialLabel" => "SettingDescGlassMaterial",
         "SurfaceDock" => "SettingDescSurfaceDock",
         "SurfaceMenu" => "SettingDescSurfaceMenu",
         "SurfaceWidget" => "SettingDescSurfaceWidget",
@@ -504,11 +509,14 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "SurfaceOpacityLabel:Menu" => "SettingDescSurfaceOpacityMenu",
         "SurfaceOpacityLabel:Widget" => "SettingDescSurfaceOpacityWidget",
         "SurfaceOpacityLabel:Settings" => "SettingDescSurfaceOpacitySettings",
+        "IconStyle" => "SettingDescIconStyle",
+        "AppIconStyles" => "SettingDescAppIconStyles",
         "ThemeBrushPicker" => "SettingDescThemeBrushPicker",
         "Animations" => "AnimationsDescription",
         "Magnification" => "MagnificationDescription",
         "FisheyeIntensity" => "SettingDescFisheyeIntensity",
         "AnimationFps" => "SettingDescAnimationFps",
+        "MicroAnimations" => "SettingDescMicroAnimations",
         "WidgetDensityOverrideClock"
         | "WidgetDensityOverrideWeather"
         | "WidgetDensityOverrideStats" => "SettingDescWidgetDensity",
@@ -519,6 +527,29 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "ClockDateLayout" => "SettingDescClockDateLayout",
         "ClockDateFormat" => "SettingDescClockDateFormat",
         "ClockAppearance" => "SettingDescClockAppearance",
+        "ClockSecondHand" => "SettingDescClockSecondHand",
+        "ClockFontFamily" => "SettingDescClockFontFamily",
+        "UiFontFamily" => "SettingDescUiFontFamily",
+        "WeatherHourlyForecast" => "SettingDescWeatherHourlyForecast",
+        "WeatherRainCountdown" => "SettingDescWeatherRainCountdown",
+        "StatsMiniGraphs" => "SettingDescStatsMiniGraphs",
+        "StatsTemperatureCard" => "SettingDescStatsTemperatureCard",
+        "NetSpeedDailyUsage" => "SettingDescNetSpeedDailyUsage",
+        "NetSpeedLatencyCheck" => "SettingDescNetSpeedLatencyCheck",
+        "NetSpeedLatencyTarget" => "SettingDescNetSpeedLatencyTarget",
+        "WirelessBatteryPartsSummary" => "SettingDescWirelessBatteryPartsSummary",
+        "MediaCoverProgress" => "SettingDescMediaCoverProgress",
+        "AiUsageForecast" => "SettingDescAiUsageForecast",
+        "AiUsageComparison" => "SettingDescAiUsageComparison",
+        "CryptoCandles" => "SettingDescCryptoCandles",
+        "FinancePriceAlerts" | "FinancePriceAlerts:Stock" => "SettingDescFinancePriceAlerts",
+        "GitHubContributionCalendar" => "SettingDescGitHubContributionCalendar",
+        "ScreenTimeGoalRingDetails" => "SettingDescScreenTimeGoalRingDetails",
+        "ScreenTimeMostUsedApp" => "SettingDescScreenTimeMostUsedApp",
+        "FocusStreak" => "SettingDescFocusStreak",
+        "FocusDailySessions" => "SettingDescFocusDailySessions",
+        "StorageDiskHealth" => "SettingDescStorageDiskHealth",
+        "StorageLiveThroughput" => "SettingDescStorageLiveThroughput",
         "PowerModeAppearance" => "SettingDescPowerModeAppearance",
         "PowerModeLabelMode" => "SettingDescPowerModeLabelMode",
         "PowerModeColorEmphasis" => "SettingDescPowerModeColorEmphasis",
@@ -1034,7 +1065,8 @@ pub struct SettingsView {
         Option<std::time::SystemTime>,
         Vec<crate::pages::themes::ThemeCardSpec>,
     )>,
-    pub(crate) last_glass_sync: Option<(SpatialGlassConfig, u32, u32, u32)>,
+    /// Look, size, scale and live backdrop state of the last glass sync.
+    pub(crate) last_glass_sync: Option<(SpatialGlassConfig, u32, u32, u32, bool)>,
     pub(crate) system_is_dark: bool,
     pub(crate) theme_studio_open: bool,
     pub(crate) theme_studio_focus: FocusHandle,
@@ -1083,7 +1115,7 @@ pub struct SettingsView {
     pub custom_theme_name_selection: Range<usize>,
     pub custom_theme_name_focus: FocusHandle,
     /// Per-provider API key/token and widget input buffers & focus handles (secrets are masked
-    /// in UI and never persisted to settings.json — written only to Windows DPAPI and cleared).
+    /// in UI and never persisted to settings.json; written only to Windows DPAPI and cleared).
     pub widget_input_buffers: HashMap<&'static str, String>,
     pub widget_input_selections: HashMap<&'static str, Range<usize>>,
     pub widget_input_focus: HashMap<&'static str, FocusHandle>,
@@ -1099,6 +1131,7 @@ pub struct SettingsView {
     pub github_activity_secret_focus: FocusHandle,
     pub github_activity_key_status: Option<String>,
     pub github_activity_repository_status: Option<String>,
+    pub(crate) insight_status: Option<(&'static str, String)>,
     pub email_accounts: Vec<widgets::telemetry::EmailConnectedAccount>,
     pub email_credentials_present: bool,
     pub email_client_id_changed: bool,
@@ -1152,10 +1185,16 @@ pub struct SettingsView {
     /// Cached cross-process AI provider refresh timestamps (non-secret), used to resolve
     /// the live account-row robot icon state without hitting disk on every render.
     pub ai_refresh_records: HashMap<String, widgets::telemetry::AiProviderRefreshRecord>,
+    pub(crate) holiday_reports: Vec<(
+        opentaskbar_core::settings::HolidayRegion,
+        widgets::telemetry::holidays::Report,
+    )>,
+    pub(crate) holiday_busy: bool,
     /// Periodic live-refresh watcher active only while the AI Accounts page is visible.
     pub(crate) ai_state_poll_task: Option<gpui::Task<()>>,
     pub settings: DockSettings,
     pub(crate) widget_previews: Option<std::rc::Rc<WidgetPreviews>>,
+    pub(crate) icon_previews: std::cell::RefCell<Option<crate::icon_previews::IconPreviews>>,
     pub widget_runtime: widgets::WidgetRuntime,
     /// Localized error message from the last failed custom-widget management action (open/edit/remove),
     /// paired with the widget's manifest hash so stale errors are pruned on external removal/recreation.
@@ -1196,6 +1235,7 @@ pub struct SettingsView {
     /// recoverable original with defaults, so writes stay blocked until the user
     /// explicitly discards it with "Start clean".
     pub settings_unreadable: Option<opentaskbar_core::settings::UnreadableSettings>,
+    pub(crate) font_downloads: FontDownloads,
     /// Cached installed Windows font families for the in-app searchable font dropdown.
     pub installed_fonts: Vec<String>,
     pub font_picker: SearchableDropdownState,
@@ -1204,9 +1244,14 @@ pub struct SettingsView {
     pub recording_generation: u64,
     pub hotkey_error: Option<(HotkeySlot, String)>,
     pub theme_status: String,
+    pub(crate) appearance_share: crate::pages::themes::AppearanceShare,
     /// True while the native "discard unsaved changes?" dialog for a close
     /// request is open, so repeated X / Alt+F4 requests cannot stack dialogs.
     pub(crate) close_confirm_pending: bool,
+    /// When true, this window was opened from Preview Studio and must not
+    /// write `settings.json`, touch DPAPI secrets, register as the real
+    /// Settings single-instance window, or start background telemetry.
+    pub(crate) isolated_preview: bool,
     /// Generation guard and task for a held +/- stepper. No timer exists while idle.
     pub stepper_repeat_generation: u64,
     pub stepper_repeat_task: Option<gpui::Task<()>>,
@@ -1334,6 +1379,7 @@ pub enum BrushPickerTarget {
     BorderSurface(usize),
     ShellButton(opentaskbar_ui::chip_spec::ShellButton),
     DynamicIslandBackground,
+    WidgetGlass,
 }
 
 /// Locale key naming the colour setting of a Start, Search or Task View icon.
@@ -1374,30 +1420,30 @@ pub(crate) fn widget_placement_choices(
                 mon.settings_id()
             )),
             format!(
-                "{dock} — {}",
+                "{dock}: {}",
                 monitor_option_label(index, mon, friendly_names)
             ),
         ));
     }
     choices.extend([(
         Some(settings::DYNAMIC_ISLAND_ALL_DISPLAYS.to_owned()),
-        format!("{island} — {all_displays}"),
+        format!("{island}: {all_displays}"),
     )]);
     for (index, mon) in monitors.iter().enumerate() {
         choices.push((
             Some(mon.settings_id().to_owned()),
             format!(
-                "{island} — {}",
+                "{island}: {}",
                 monitor_option_label(index, mon, friendly_names)
             ),
         ));
     }
-    choices.push((Some("both".to_owned()), format!("{both} — {all_displays}")));
+    choices.push((Some("both".to_owned()), format!("{both}: {all_displays}")));
     for (index, mon) in monitors.iter().enumerate() {
         choices.push((
             Some(format!("both:{}", mon.settings_id())),
             format!(
-                "{both} — {}",
+                "{both}: {}",
                 monitor_option_label(index, mon, friendly_names)
             ),
         ));
@@ -1616,12 +1662,12 @@ pub(crate) fn unavailable_widget_placement_label(current: &str) -> String {
     };
     if device.starts_with("monitor-") {
         format!(
-            "{scope} — {}",
+            "{scope}: {}",
             loc::t(loc::Key::DynamicIslandDisplayDisconnected)
         )
     } else {
         format!(
-            "{scope} — {device} ({})",
+            "{scope}: {device} ({})",
             loc::t(loc::Key::DynamicIslandDisplayDisconnected)
         )
     }

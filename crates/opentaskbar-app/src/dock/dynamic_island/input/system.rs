@@ -129,17 +129,26 @@ impl DynamicIslandWindow {
         true
     }
 
-    /// Slider track of the expanded System & Controls card under the pointer.
-    pub(crate) fn hit_system_slider(&self, mx: f32, my: f32) -> Option<(SystemSlider, DipRect)> {
+    /// Hover/action index of the expanded System card slider under the pointer.
+    pub(crate) fn hit_system_slider_action(&self, mx: f32, my: f32) -> Option<usize> {
         if !self.island.expanded || self.current_presentation() != Presentation::Full {
             return None;
         }
-        let layout = self.detail_layout.as_ref()?.system.as_ref()?;
-        layout.sliders.iter().find_map(|slider| {
-            let t = slider.track;
-            rect_contains((t.0 - 4.0, t.1 - 4.0, t.2 + 4.0, t.3 + 4.0), mx, my)
-                .then_some((slider.kind, t))
-        })
+        let layout = self.detail_layout.as_ref()?;
+        let system = layout.system.as_ref()?;
+        system_slider_action_index(layout.buttons.len(), &system.sliders, mx, my)
+    }
+
+    /// Slider track of the expanded System & Controls card under the pointer.
+    pub(crate) fn hit_system_slider(&self, mx: f32, my: f32) -> Option<(SystemSlider, DipRect)> {
+        let action = self.hit_system_slider_action(mx, my)?;
+        let layout = self.detail_layout.as_ref()?;
+        let slider = layout
+            .system
+            .as_ref()?
+            .sliders
+            .get(action.checked_sub(layout.buttons.len())?)?;
+        Some((slider.kind, slider.track))
     }
 
     /// Compact Quick Settings capsule control under the pointer, with tracks in

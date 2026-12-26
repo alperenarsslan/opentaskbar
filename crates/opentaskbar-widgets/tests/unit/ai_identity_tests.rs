@@ -280,6 +280,48 @@ fn merge_ai_snapshot_never_carries_readings_across_credentials() {
 }
 
 #[test]
+fn opencode_go_in_the_cli_data_dir_takes_priority_over_legacy_auth() {
+    let home = temp_home_with("opencode-go");
+    let cli = home.join(".local/share/opencode");
+    let legacy = home.join(".opencode");
+    let xdg = home.join("xdg");
+    std::fs::create_dir_all(&cli).unwrap();
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("auth.json"), r#"{"token":"fixture-legacy"}"#).unwrap();
+    std::fs::write(
+        cli.join("auth.json"),
+        r#"{"opencode-go":{"type":"api","key":"fixture-go"}}"#,
+    )
+    .unwrap();
+    let read = || opencode_token_from_files(Some(&home), None, None);
+    assert_eq!(read().as_deref(), Some("fixture-go"));
+
+    std::fs::write(
+        legacy.join("auth.json"),
+        r#"{"opencode-go":{"type":"api","key":"fixture-older-go"}}"#,
+    )
+    .unwrap();
+    assert_eq!(read().as_deref(), Some("fixture-go"));
+
+    std::fs::create_dir_all(xdg.join("opencode")).unwrap();
+    std::fs::write(xdg.join("opencode/auth.json"), r#"{"token":"fixture-xdg"}"#).unwrap();
+    assert_eq!(
+        opencode_token_from_files(Some(&home), None, Some(&xdg)).as_deref(),
+        Some("fixture-xdg")
+    );
+
+    std::fs::write(
+        cli.join("auth.json"),
+        r#"{"opencode-go":{"type":"oauth","access":"fixture-expired","expires":1},"opencode":{"key":"fixture-generic"}}"#,
+    )
+    .unwrap();
+    assert_eq!(read().as_deref(), Some("fixture-older-go"));
+    std::fs::remove_file(cli.join("auth.json")).unwrap();
+    assert_eq!(read().as_deref(), Some("fixture-older-go"));
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
 fn opencode_go_credentials_prefer_the_provider_entry_and_skip_expired_oauth() {
     let credentials = serde_json::json!({
         "opencode-go": {"type": "api", "key": "fixture-go"},

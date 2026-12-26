@@ -404,7 +404,7 @@ fn social_chip_widths_stay_compact_and_within_bounds() {
     assert_eq!(widget_descriptor("social_x").unwrap().width_dips, 124.0);
 
     // Single-column bounds: 96.0..=128.0 DIP.
-    assert_eq!(social_chip_width_dips("", "—", false), 96.0);
+    assert_eq!(social_chip_width_dips("", "–", false), 96.0);
     assert_eq!(social_chip_width_dips("@x", "42", false), 96.0);
     let mid_single = social_chip_width_dips("@denizplays", "48,2B", false);
     assert!((96.0..=128.0).contains(&mid_single));
@@ -414,7 +414,7 @@ fn social_chip_widths_stay_compact_and_within_bounds() {
     );
 
     // Dual-column bounds: 104.0..=136.0 DIP (never the legacy 196.0 DIP).
-    assert_eq!(social_chip_width_dips("", "—  |  —", true), 104.0);
+    assert_eq!(social_chip_width_dips("", "–  |  –", true), 104.0);
     assert_eq!(social_chip_width_dips("@x", "12  |  48", true), 104.0);
     let mid_dual = social_chip_width_dips("@arda.dev", "312  |  18,9B", true);
     assert!((104.0..=136.0).contains(&mid_dual));

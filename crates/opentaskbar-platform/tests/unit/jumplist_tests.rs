@@ -57,7 +57,7 @@ fn entries_and_groups_preserve_titles_and_separators() {
 
 #[test]
 fn wide_strings_round_trip_including_non_ascii() {
-    let original = "Özel Görevler — özel pencere";
+    let original = "Özel Görevler, özel pencere";
     let encoded = wide(original);
     assert_eq!(encoded.last(), Some(&0));
     assert_eq!(from_wide(encoded.as_ptr()), original);

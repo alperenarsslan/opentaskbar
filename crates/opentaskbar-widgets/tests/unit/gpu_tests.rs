@@ -48,3 +48,20 @@ fn busiest_engine_node_ignores_invalid_and_nonpositive_groups() {
     ];
     assert_eq!(busiest_engine_node(&items), None);
 }
+
+#[test]
+fn pdh_gpu_init_retries_after_a_transient_failure() {
+    let failed_at = Instant::now();
+    assert!(!gpu_pdh_init_due(Some(failed_at), failed_at));
+    assert!(!gpu_pdh_init_due(
+        Some(failed_at),
+        (failed_at + GPU_PDH_RETRY_BACKOFF)
+            .checked_sub(Duration::from_millis(1))
+            .expect("backoff exceeds 1 ms")
+    ));
+    assert!(gpu_pdh_init_due(
+        Some(failed_at),
+        failed_at + GPU_PDH_RETRY_BACKOFF
+    ));
+    assert!(gpu_pdh_init_due(None, failed_at));
+}

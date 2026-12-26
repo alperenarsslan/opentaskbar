@@ -232,7 +232,7 @@ pub fn catalog(
         }
     };
 
-    // Animations — master card. The FPS slider is the single frame-rate
+    // Animations, master card. The FPS slider is the single frame-rate
     // authority (`animation_fps`); the old DisplayCare cap dropdown is gone.
     add(
         SettingsPage::Themes,
@@ -254,13 +254,18 @@ pub fn catalog(
                 "genie window minimize restore transition",
             ),
             (
+                "MicroAnimations",
+                "",
+                "micro animations menu open close fade notification badge",
+            ),
+            (
                 "AnimResetAll",
                 "",
                 "animation effect mouse-over launch bounce restore attention press close reset",
             ),
         ],
     );
-    // Animations — the Alt+Tab rows close the master card.
+    // Animations, the Alt+Tab rows close the master card.
     add(
         SettingsPage::Themes,
         "Animations",
@@ -283,7 +288,7 @@ pub fn catalog(
             ),
         ],
     );
-    // Animations — magnification card (switch, dock growth, fisheye preset,
+    // Animations, magnification card (switch, dock growth, fisheye preset,
     // then the tuning sliders the card actually renders).
     add(
         SettingsPage::Themes,
@@ -413,7 +418,7 @@ pub fn catalog(
         ));
     }
     add(SettingsPage::Themes, "AnimVanishSection", &vanish_items);
-    // Dock — position & alignment, size & scale, and spacing. Conditional
+    // Dock, position & alignment, size & scale, and spacing. Conditional
     // rows mirror `pages/dock.rs`: width/height value steppers exist only
     // for explicit sizes, and the top gap only on side docks without fill
     // height. The start-widget index exists only for an in-widgets start
@@ -505,7 +510,7 @@ pub fn catalog(
             &[("StartWidgetIndex", "", "start widget index position order")],
         );
     }
-    // Dock — behavior
+    // Dock, behavior
     add(
         SettingsPage::Dock,
         "SectionBehavior",
@@ -526,6 +531,11 @@ pub fn catalog(
                 "RevealDockOnWinKey",
                 "",
                 "windows key reveal show hotkey fullscreen",
+            ),
+            (
+                "RevealDockOnAttention",
+                "",
+                "attention flash notification message reveal auto-hide",
             ),
             (
                 "PreviewsEnabled",
@@ -606,7 +616,7 @@ pub fn catalog(
             ),
         ],
     );
-    // Dock — interactions (row_ids must stay identical to `setting_row` ids in `ui/settings.rs`)
+    // Dock, interactions (row_ids must stay identical to `setting_row` ids in `ui/settings.rs`)
     add(
         SettingsPage::Dock,
         "SectionInteractions",
@@ -656,6 +666,11 @@ pub fn catalog(
                 "SettingShowDesktopAllMonitors",
                 "",
                 "show desktop all screens monitors this screen only",
+            ),
+            (
+                "AppVolumeControl",
+                "",
+                "app volume mute sound audio dock icon ctrl wheel",
             ),
             (
                 "MiddleClickAction",
@@ -833,7 +848,7 @@ pub fn catalog(
             ),
         ],
     );
-    // Widgets — inline card settings
+    // Widgets, inline card settings
     const WIDGET_SETTINGS: &[(&str, &str, &str, &str, &str)] = &[
         (
             "dayprogress",
@@ -897,6 +912,55 @@ pub fn catalog(
             "WidgetClock",
             "",
             "clock seconds time",
+        ),
+        (
+            "clock",
+            "CalendarRegion",
+            "WidgetClock",
+            "",
+            "calendar holiday region china hong kong",
+        ),
+        (
+            "clock",
+            "CalendarFestivals",
+            "WidgetClock",
+            "",
+            "calendar festivals holidays observances",
+        ),
+        (
+            "clock",
+            "CalendarLunar",
+            "WidgetClock",
+            "",
+            "calendar chinese lunar date",
+        ),
+        (
+            "clock",
+            "CalendarTerms",
+            "WidgetClock",
+            "",
+            "calendar solar terms",
+        ),
+        (
+            "clock",
+            "CalendarSchedule",
+            "WidgetClock",
+            "",
+            "calendar days off makeup workdays",
+        ),
+        (
+            "clock",
+            "CalendarAutoUpdate",
+            "WidgetClock",
+            "",
+            "calendar holidays automatic updates",
+        ),
+        (
+            "clock",
+            "CalendarData",
+            "WidgetClock",
+            "",
+            "calendar holidays data check updates",
         ),
         (
             "clock",
@@ -1437,6 +1501,167 @@ pub fn catalog(
             "",
             "github activity review alerts pull requests",
         ),
+        (
+            "clock",
+            "ClockSecondHand",
+            "WidgetClock",
+            "",
+            "clock analog second hand sweep tick",
+        ),
+        (
+            "clock",
+            "ClockFontFamily",
+            "WidgetClock",
+            "",
+            "clock font family typeface custom",
+        ),
+        (
+            "weather",
+            "WeatherHourlyForecast",
+            "WidgetWeather",
+            "",
+            "weather hourly forecast next hours details",
+        ),
+        (
+            "weather",
+            "WeatherRainCountdown",
+            "WidgetWeather",
+            "",
+            "weather rain countdown precipitation start stop",
+        ),
+        (
+            "stats",
+            "StatsMiniGraphs",
+            "StatsSettingsHeading",
+            "",
+            "stats cpu gpu memory mini graphs sparkline live",
+        ),
+        (
+            "stats",
+            "StatsTemperatureCard",
+            "StatsSettingsHeading",
+            "",
+            "stats temperature card gpu thermal degrees",
+        ),
+        (
+            "netspeed",
+            "NetSpeedDailyUsage",
+            "WidgetNetSpeed",
+            "",
+            "net speed network daily data usage download upload totals",
+        ),
+        (
+            "netspeed",
+            "NetSpeedLatencyCheck",
+            "WidgetNetSpeed",
+            "",
+            "net speed network latency ping connection check ms",
+        ),
+        (
+            "netspeed",
+            "NetSpeedLatencyTarget",
+            "WidgetNetSpeed",
+            "",
+            "net speed network latency ping address target host ipv4 router",
+        ),
+        (
+            "bluetoothbattery",
+            "WirelessBatteryPartsSummary",
+            "WidgetBluetoothBattery",
+            "",
+            "wireless bluetooth battery left right case earbuds parts summary time",
+        ),
+        (
+            "media",
+            "MediaCoverProgress",
+            "WidgetMedia",
+            "",
+            "media cover artwork progress bar tint color music",
+        ),
+        (
+            "aiusage_claude",
+            "AiUsageForecast",
+            "WidgetAiUsage",
+            "",
+            "ai usage quota forecast estimate remaining run out",
+        ),
+        (
+            "aiusage_claude",
+            "AiUsageComparison",
+            "WidgetAiUsage",
+            "",
+            "ai usage compare providers remaining quota widgets",
+        ),
+        (
+            "crypto",
+            "CryptoCandles",
+            "WidgetCrypto",
+            "",
+            "crypto candlestick chart ohlc candles bitcoin",
+        ),
+        (
+            "crypto",
+            "FinancePriceAlerts",
+            "WidgetCrypto",
+            "",
+            "crypto finance price alerts notify limit threshold",
+        ),
+        (
+            "stockmarket",
+            "FinancePriceAlerts",
+            "WidgetStockMarket",
+            "FinancePriceAlerts:Stock",
+            "stock share finance price alerts notify limit threshold",
+        ),
+        (
+            "githubactivity",
+            "GitHubContributionCalendar",
+            "WidgetGitHubActivity",
+            "",
+            "github contribution calendar heatmap activity history",
+        ),
+        (
+            "screentime",
+            "ScreenTimeGoalRingDetails",
+            "WidgetScreenTime",
+            "",
+            "screen time daily goal ring details progress",
+        ),
+        (
+            "screentime",
+            "ScreenTimeMostUsedApp",
+            "WidgetScreenTime",
+            "",
+            "screen time most used top app highlight",
+        ),
+        (
+            "focus",
+            "FocusStreak",
+            "WidgetFocus",
+            "",
+            "focus pomodoro streak days consecutive sessions",
+        ),
+        (
+            "focus",
+            "FocusDailySessions",
+            "WidgetFocus",
+            "",
+            "focus pomodoro daily sessions history finished",
+        ),
+        (
+            "storage",
+            "StorageDiskHealth",
+            "WidgetStorage",
+            "",
+            "storage disk drive smart health status",
+        ),
+        (
+            "storage",
+            "StorageLiveThroughput",
+            "WidgetStorage",
+            "",
+            "storage disk drive live read write throughput speed",
+        ),
     ];
     if !settings.widget_density_per_widget() {
         add(
@@ -1463,9 +1688,19 @@ pub fn catalog(
                 "",
                 "shrink priority overflow compact bias",
             ),
+            (
+                "WidgetPresetsTitle",
+                "",
+                "preset profile gaming work minimal streamer developer undo",
+            ),
+            (
+                "WidgetGroupsTitle",
+                "",
+                "rotate group carousel take turns interval stack",
+            ),
         ],
     );
-    // Themes — each block's section is the rendered card's title key.
+    // Themes, each block's section is the rendered card's title key.
     add(
         SettingsPage::Themes,
         "ThemePack",
@@ -1473,6 +1708,15 @@ pub fn catalog(
             "ThemePack",
             "",
             "theme pack gallery presets catppuccin gruvbox nord prism solarized tokyo night",
+        )],
+    );
+    add(
+        SettingsPage::Themes,
+        "AppearanceShareSection",
+        &[(
+            "AppearanceShare",
+            "",
+            "share look theme export import file undo preview",
         )],
     );
     add(
@@ -1510,6 +1754,11 @@ pub fn catalog(
         "SectionTheme",
         &[
             (
+                "GlassMaterialLabel",
+                "",
+                "dock glass material clear lens refraction frost cam berrak mercek buzlu",
+            ),
+            (
                 "GlassBlurLabel",
                 "",
                 "glass blur bulaniklik clear crystal frost",
@@ -1528,6 +1777,11 @@ pub fn catalog(
                 "GlassReadabilityLabel",
                 "",
                 "glass readability contrast text bright backdrop okunurluk kontrast",
+            ),
+            (
+                "SmartGlass",
+                "",
+                "smart glass adaptive readability contrast text background akilli cam",
             ),
             (
                 "GlassPointerLightLabel",
@@ -1593,6 +1847,22 @@ pub fn catalog(
     );
     add(
         SettingsPage::Themes,
+        "SectionIconAppearance",
+        &[
+            (
+                "IconStyleLabel",
+                "IconStyle",
+                "icon style look monochrome frosted liquid glass neon round squircle minimal line",
+            ),
+            (
+                "AppIconStylesLabel",
+                "AppIconStyles",
+                "per app icon style override reset single app look",
+            ),
+        ],
+    );
+    add(
+        SettingsPage::Themes,
         "SectionShellButtonColors",
         &[
             (
@@ -1612,7 +1882,11 @@ pub fn catalog(
         SettingsPage::Themes,
         "ThemeSectionTypography",
         &[
-            ("UiFontFamily", "", "font family typeface ui"),
+            (
+                "UiFontFamily",
+                "",
+                "font family typeface ui google fonts download",
+            ),
             ("UiFontSize", "", "font size text pixels ui"),
         ],
     );
@@ -1905,7 +2179,7 @@ fn search_entries<'a>(
 
     let mut haystack = String::with_capacity(128);
     let mut expanded = String::new();
-    let lang = loc::language();
+    let translations = keywords::Translations::new(loc::language());
     let mut results = Vec::new();
     for entry in entries {
         if widgets_only && entry.page != SettingsPage::Widgets {
@@ -1926,9 +2200,7 @@ fn search_entries<'a>(
         // Localized synonyms for the frequent English keyword terms, so a
         // query in the active language also matches synonym-only terms.
         expanded.clear();
-        for token in entry.keywords.split_whitespace() {
-            keywords::expand_token(lang, token, &mut expanded);
-        }
+        translations.append(&entry.keywords, &mut expanded);
         if !expanded.is_empty() {
             haystack.push(' ');
             normalize_into(&expanded, &mut haystack);
@@ -1944,6 +2216,12 @@ fn search_entries<'a>(
 }
 
 fn normalize_into(value: &str, out: &mut String) {
+    if value.is_ascii() {
+        let start = out.len();
+        out.push_str(value);
+        out[start..].make_ascii_lowercase();
+        return;
+    }
     for ch in value.chars() {
         match ch {
             'ı' | 'İ' | 'I' => out.push('i'),

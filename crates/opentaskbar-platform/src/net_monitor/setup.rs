@@ -201,8 +201,8 @@ fn record_owner(mut owners: Vec<String>, me: &str) -> Vec<String> {
 ///
 /// Before overwriting anything, the previous helper copy and owner file are
 /// copied to backup names (a failed backup aborts the install before the
-/// previous files are touched). On failure the backups are restored —
-/// keeping a previously working installation working — or, on a fresh
+/// previous files are touched). On failure the backups are restored,
+/// keeping a previously working installation working, or, on a fresh
 /// install, the files this install created are removed. Backups are
 /// discarded on success.
 struct InstallRollback {

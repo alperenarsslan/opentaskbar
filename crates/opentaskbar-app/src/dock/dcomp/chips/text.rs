@@ -119,6 +119,25 @@ fn bare_dock_uses_frosted_pills_and_invalidates_the_glass_surface_key() {
     );
 }
 
+/// Fills a chip card with the colour and opacity the user chose for that widget. One
+/// solid fill inside the rim: the backdrop itself stays the Dock's, so a tinted chip adds
+/// no blur pass and no extra visual.
+pub(crate) unsafe fn draw_chip_glass(
+    dc: &ID2D1RenderTarget,
+    card: &D2D1_ROUNDED_RECT,
+    glass: ChipGlass,
+    interaction: WidgetInteraction,
+) -> Result<()> {
+    let (r, g, b) = glass.rgb;
+    // SAFETY: the caller supplies the live D2D context for the chip surface.
+    unsafe {
+        let fill =
+            dc.CreateSolidColorBrush(&color_rgba(r, g, b, glass.alpha(interaction)), None)?;
+        dc.FillRoundedRectangle(card, &fill);
+    }
+    Ok(())
+}
+
 /// Shared widget card material used by every dock widget so all cards read as one family:
 /// a frosted-glass surface (vertical fill gradient) and, while the user's widget border is
 /// enabled, a 1px rim that is brightest at the top edge. Hover and press raise fill and rim
@@ -154,7 +173,7 @@ pub unsafe fn draw_chip_card(
     // (white mode + Solid + full opacity still rendered a nearly invisible
     // 6% white wash while the Quick Settings flyout, drawn through the
     // surface materials, was correctly opaque). The Solid branch below
-    // handles it. `Bare` (Dynamic Island) is exempt on purpose — island
+    // handles it. `Bare` (Dynamic Island) is exempt on purpose, island
     // widgets keep their own per-widget designs and backgrounds.
     let solid_surface = matches!(
         style.surface.background,

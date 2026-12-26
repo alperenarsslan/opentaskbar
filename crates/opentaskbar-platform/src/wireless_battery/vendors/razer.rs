@@ -226,13 +226,13 @@ pub fn razer_parse_hyperspeed_slots(raw: &[u8]) -> Option<[RazerHyperspeedSlot; 
 pub enum RazerReplyOutcome {
     /// Validated `Status::Success (0x02)` reply carrying `payload[9]`.
     Ok(u8),
-    /// Device is busy (`0x01`) — retry the query.
+    /// Device is busy (`0x01`), retry the query.
     Busy,
-    /// Wireless peripheral timed out / asleep (`0x04`) — stop retrying.
+    /// Wireless peripheral timed out / asleep (`0x04`), stop retrying.
     Offline,
-    /// Command unsupported (`0x05`) or failed (`0x03`) — stop retrying this TID.
+    /// Command unsupported (`0x05`) or failed (`0x03`), stop retrying this TID.
     Unsupported,
-    /// Unrelated packet (e.g. interleaved Synapse/Chroma frame) or corrupt CRC — retry.
+    /// Unrelated packet (e.g. interleaved Synapse/Chroma frame) or corrupt CRC, retry.
     Foreign,
 }
 

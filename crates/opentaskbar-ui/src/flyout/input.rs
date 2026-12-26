@@ -2,7 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 #![allow(clippy::cast_lossless, clippy::verbose_bit_mask)]
-use super::model::{is_tray_manage_view, remap_flyout_target};
+use super::model::remap_flyout_target;
 use crate::flyout::*;
 use crate::touch::win32::DecodedTouch;
 use crate::touch::{TouchEvent, TouchGesture};
@@ -60,8 +60,145 @@ fn advance_slider(
     (next != current, next != f32::from(hot))
 }
 
+/// Minimum interval between consecutive non-seek slider dispatches during
+/// pointer dragging so high-polling-rate mice (1000–4000 Hz) never flood
+/// synchronous audio/brightness COM backends.
+const SLIDER_DRAG_MIN_INTERVAL: Duration = Duration::from_millis(12);
+const SEEK_DRAG_MIN_INTERVAL: Duration = Duration::from_millis(16);
+/// Exponential decay speed (1/s) for smooth flyout wheel scrolling.
+const SMOOTH_SCROLL_LAMBDA: f32 = 18.0;
+
+#[must_use]
+fn slider_quantized_step(ratio: f32) -> i32 {
+    (ratio.clamp(0.0, 1.0) * 100.0).round() as i32
+}
+
+#[must_use]
+fn should_dispatch_slider_drag(
+    last: Option<(u32, i32, Instant)>,
+    id: u32,
+    ratio: f32,
+    is_seek: bool,
+    now: Instant,
+) -> bool {
+    let Some((prev_id, prev_step, prev_at)) = last else {
+        return true;
+    };
+    if prev_id != id {
+        return true;
+    }
+    let min_interval = if is_seek {
+        SEEK_DRAG_MIN_INTERVAL
+    } else {
+        SLIDER_DRAG_MIN_INTERVAL
+    };
+    if now.saturating_duration_since(prev_at) < min_interval {
+        return false;
+    }
+    if is_seek {
+        true
+    } else {
+        slider_quantized_step(ratio) != prev_step
+    }
+}
+
+#[must_use]
+fn should_flush_slider_on_release(last: Option<(u32, i32, Instant)>, id: u32, ratio: f32) -> bool {
+    last.is_some_and(|(prev_id, prev_step, _)| {
+        prev_id == id && prev_step != slider_quantized_step(ratio)
+    })
+}
+
+#[must_use]
+fn scroll_wheel_base(scroll_anim: bool, current_px: i32, target_px: f32) -> i32 {
+    if scroll_anim {
+        target_px.round() as i32
+    } else {
+        current_px
+    }
+}
+
+#[must_use]
+pub(super) fn step_smooth_scroll(pos: &mut f32, target: f32, dt_secs: f32) -> (i32, bool) {
+    let diff = target - *pos;
+    if diff.abs() < 0.5 {
+        *pos = target;
+        return (target.round() as i32, false);
+    }
+    let alpha = 1.0 - (-dt_secs.clamp(0.001, 0.05) * SMOOTH_SCROLL_LAMBDA).exp();
+    *pos += diff * alpha;
+    if (target - *pos).abs() < 0.5 {
+        *pos = target;
+        (target.round() as i32, false)
+    } else {
+        (pos.round() as i32, true)
+    }
+}
+
 fn animation_idle(opening_or_closing: bool, hover: bool, height: bool) -> bool {
     !opening_or_closing && !hover && !height
+}
+
+#[test]
+fn slider_drag_throttle_coalesces_high_frequency_and_unchanged_steps() {
+    let t0 = Instant::now();
+    assert!(should_dispatch_slider_drag(None, 2, 0.50, false, t0));
+    let last = Some((2, slider_quantized_step(0.50), t0));
+    // Sub-interval move is coalesced even if the step changed.
+    assert!(!should_dispatch_slider_drag(
+        last,
+        2,
+        0.55,
+        false,
+        t0 + Duration::from_millis(4),
+    ));
+    // Same rounded percentage after interval is still skipped.
+    assert!(!should_dispatch_slider_drag(
+        last,
+        2,
+        0.504,
+        false,
+        t0 + Duration::from_millis(20),
+    ));
+    // New rounded percentage after interval dispatches.
+    assert!(should_dispatch_slider_drag(
+        last,
+        2,
+        0.52,
+        false,
+        t0 + Duration::from_millis(16),
+    ));
+    // Seek sliders dispatch after their interval regardless of 1% rounding.
+    assert!(should_dispatch_slider_drag(
+        last,
+        2,
+        0.502,
+        true,
+        t0 + Duration::from_millis(20),
+    ));
+    // Releasing after a coalesced sub-interval move flushes the final value for any slider id.
+    assert!(should_flush_slider_on_release(last, 2, 0.55));
+    assert!(!should_flush_slider_on_release(last, 2, 0.502));
+    assert!(!should_flush_slider_on_release(last, 9, 0.55));
+}
+
+#[test]
+fn smooth_scroll_converges_monotonically_and_settles() {
+    let mut pos = 0.0;
+    let target = 108.0;
+    let mut active = true;
+    let mut steps = 0;
+    while active && steps < 120 {
+        let (px, still_moving) = step_smooth_scroll(&mut pos, target, 0.016);
+        assert!((0..=108).contains(&px));
+        active = still_moving;
+        steps += 1;
+    }
+    assert!(!active);
+    assert_eq!(pos, target);
+    // While animating, subsequent wheel notches accumulate onto the target, not intermediate pos.
+    assert_eq!(scroll_wheel_base(true, 42, 108.0), 108);
+    assert_eq!(scroll_wheel_base(false, 42, 108.0), 42);
 }
 
 #[test]
@@ -245,18 +382,13 @@ pub fn secondary_anchor_point() -> (i32, i32) {
 }
 
 /// Keyboard focus in a tray flyout after its spec changed from `previous` to
-/// `next`: the same icon or button wherever it moved, nothing when it is gone,
-/// and the first target of the other view after a keyboard-driven view switch.
+/// `next`: the same icon wherever it moved, nothing when it is gone.
 pub(crate) fn tray_focus_after_update(
     previous: &FlyoutSpec,
     next: &FlyoutSpec,
     focused: Option<u32>,
     targets: &[HitTarget],
-    keyboard: bool,
 ) -> Option<usize> {
-    if is_tray_manage_view(previous) != is_tray_manage_view(next) {
-        return (keyboard && !targets.is_empty()).then_some(0);
-    }
     let id = remap_flyout_target(previous, next, focused?)?;
     targets.iter().position(|target| target.id == id)
 }
@@ -355,15 +487,6 @@ pub fn wheel_slider_dispatch(
 }
 
 impl FlyoutState<'_> {
-    /// Resting thumb radius used for hit-testing (see `thumb_geometry`).
-    fn slider_hit_radius_px(&self) -> f32 {
-        if is_gallery_panel(&self.spec) {
-            PANEL_THUMB_RADIUS_DIPS * self.dpi
-        } else {
-            hover_radius_px(self.dpi)
-        }
-    }
-
     /// Pointer x → slider ratio using the same thumb inset and direction policy as the painter.
     fn slider_ratio(&self, x: i32, rect: RECT) -> f32 {
         let is_seek = self.dragging_slider.is_some_and(|(_, _, seek)| seek);
@@ -376,7 +499,11 @@ impl FlyoutState<'_> {
         slider_ratio_at_with_policy(
             (x - rect.left) as f32,
             width,
-            self.slider_hit_radius_px(),
+            if is_seek {
+                hover_radius_px(self.dpi)
+            } else {
+                PANEL_THUMB_RADIUS_DIPS * self.dpi
+            },
             policy,
         )
     }
@@ -894,6 +1021,177 @@ impl FlyoutState<'_> {
         }
     }
 
+    pub(crate) fn scroll_vertical_to(&mut self, target: i32) {
+        if self.keyboard_navigation {
+            self.hovered_id = None;
+        }
+        if !FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed) {
+            self.scroll_y = target;
+            self.scroll_pos_y = target as f32;
+            self.scroll_target_y = target as f32;
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+            return;
+        }
+        if !self.scroll_anim {
+            self.scroll_pos_y = self.scroll_y as f32;
+        }
+        self.scroll_target_y = target as f32;
+        self.arm_scroll_animation();
+    }
+
+    pub(crate) fn scroll_process_to(&mut self, target: i32) {
+        if !FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed) {
+            self.process_scroll_y = target;
+            self.process_scroll_pos_y = target as f32;
+            self.process_scroll_target_y = target as f32;
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+            return;
+        }
+        if !self.scroll_anim {
+            self.process_scroll_pos_y = self.process_scroll_y as f32;
+        }
+        self.process_scroll_target_y = target as f32;
+        self.arm_scroll_animation();
+    }
+
+    pub(crate) fn scroll_strip_to(&mut self, target: i32, pt: POINT) {
+        if !FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed) {
+            self.strip_scroll_x = target;
+            self.strip_scroll_pos_x = target as f32;
+            self.strip_scroll_target_x = target as f32;
+            if self.keyboard_navigation {
+                self.hovered_id = self.hit_at(pt.x, pt.y).map(|t| t.id);
+            }
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+            return;
+        }
+        if !self.scroll_anim {
+            self.strip_scroll_pos_x = self.strip_scroll_x as f32;
+        }
+        self.strip_scroll_target_x = target as f32;
+        if self.keyboard_navigation {
+            self.hovered_id = self.hit_at(pt.x, pt.y).map(|t| t.id);
+        }
+        self.arm_scroll_animation();
+    }
+
+    fn day_grid(&self) -> Option<calendar::DayGrid> {
+        calendar::DayGrid::for_clock(&self.spec, self.content_top_px, self.width_px, self.dpi)
+    }
+
+    fn calendar_grid_at(&self, x: i32, y: i32) -> Option<calendar::DayGrid> {
+        if y < self.content_top_px || y >= self.content_top_px + self.viewport_h_px {
+            return None;
+        }
+        self.day_grid()
+            .filter(|grid| grid.contains(x, y + self.scroll_at(y)))
+    }
+
+    fn scroll_calendar(&mut self, x: i32, y: i32, delta: i32) -> bool {
+        if self.closing || self.on_live.is_none() {
+            return false;
+        }
+        let Some(grid) = self.calendar_grid_at(x, y) else {
+            return false;
+        };
+        self.calendar_scroll.wheel(grid.weeks, delta);
+        self.settle_calendar();
+        true
+    }
+
+    fn settle_calendar(&mut self) {
+        if self.calendar_scroll.moving() {
+            self.hovered_id = None;
+            self.keyboard_index = None;
+            if decorative_motion_enabled() {
+                self.arm_scroll_animation();
+            } else if self.step_calendar_scroll(None) {
+                // SAFETY: invalidate the live flyout on its owner thread.
+                unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            }
+        }
+    }
+
+    fn step_calendar_scroll(&mut self, dt: Option<f32>) -> bool {
+        if !self.calendar_scroll.moving() {
+            return false;
+        }
+        let Some(grid) = self.day_grid().filter(|_| !self.closing) else {
+            self.calendar_scroll = calendar::CalendarScroll::default();
+            return false;
+        };
+        let before = self.calendar_scroll.offset();
+        let next = self.calendar_scroll.step(grid, dt);
+        if next != grid.weeks {
+            self.dispatch_live(LiveEvent::CalendarScroll(next));
+        }
+        if let Some((x, y)) = self.hover_pt {
+            self.hovered_id = self.hit_at(x as i32, y as i32).map(|target| target.id);
+        }
+        before != self.calendar_scroll.offset() || next != grid.weeks
+    }
+
+    fn arm_scroll_animation(&mut self) {
+        let now = Instant::now();
+        if !self.scroll_anim {
+            self.scroll_anim = true;
+            self.scroll_frame = now.checked_sub(Duration::from_millis(8)).unwrap_or(now);
+            self.step_scroll_animation(now);
+            if self.scroll_anim
+                && !self.animating
+                && unsafe { SetTimer(self.hwnd, TIMER_ANIM, flyout_anim_interval_ms(), None) } == 0
+            {
+                self.scroll_y = self.scroll_target_y.round() as i32;
+                self.scroll_pos_y = self.scroll_target_y;
+                self.process_scroll_y = self.process_scroll_target_y.round() as i32;
+                self.process_scroll_pos_y = self.process_scroll_target_y;
+                self.strip_scroll_x = self.strip_scroll_target_x.round() as i32;
+                self.strip_scroll_pos_x = self.strip_scroll_target_x;
+                self.step_calendar_scroll(None);
+                self.scroll_anim = false;
+                unsafe {
+                    InvalidateRect(self.hwnd, std::ptr::null(), 0);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn step_scroll_animation(&mut self, now: Instant) {
+        let dt = now
+            .saturating_duration_since(self.scroll_frame)
+            .as_secs_f32()
+            .max(0.001);
+        self.scroll_frame = now;
+        let (next_y, moving_y) =
+            step_smooth_scroll(&mut self.scroll_pos_y, self.scroll_target_y, dt);
+        let (next_py, moving_py) = step_smooth_scroll(
+            &mut self.process_scroll_pos_y,
+            self.process_scroll_target_y,
+            dt,
+        );
+        let (next_sx, moving_sx) =
+            step_smooth_scroll(&mut self.strip_scroll_pos_x, self.strip_scroll_target_x, dt);
+        let changed = self.step_calendar_scroll(Some(dt))
+            || next_y != self.scroll_y
+            || next_py != self.process_scroll_y
+            || next_sx != self.strip_scroll_x;
+        self.scroll_y = next_y;
+        self.process_scroll_y = next_py;
+        self.strip_scroll_x = next_sx;
+        self.scroll_anim = moving_y || moving_py || moving_sx || self.calendar_scroll.moving();
+        if changed {
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+        }
+    }
+
     pub(crate) fn apply_live_spec(&mut self, next: FlyoutSpec) {
         if self
             .revealed_password
@@ -903,12 +1201,6 @@ impl FlyoutState<'_> {
             self.revealed_password = None;
         }
         self.tray_click.remap_rows(&self.spec, &next);
-        let view_switched = is_tray_manage_view(&self.spec) != is_tray_manage_view(&next);
-        if view_switched {
-            // A view switch puts other targets under the same ids.
-            self.hovered_id = None;
-            self.scroll_y = 0;
-        }
         if let Some((editing, _)) = &self.editing {
             for block in &next.blocks {
                 let next_value = match block {
@@ -987,13 +1279,7 @@ impl FlyoutState<'_> {
         );
         let new_height_px = panel_height_px(&next, ct + ch + pad, self.dpi).min(available_h);
         let keyboard_index = if self.tag == "tray" {
-            tray_focus_after_update(
-                &self.spec,
-                &next,
-                focused.map(|target| target.id),
-                &targets,
-                self.tray_ui.is_keyboard(),
-            )
+            tray_focus_after_update(&self.spec, &next, focused.map(|target| target.id), &targets)
         } else {
             focused.and_then(|old| matching_target_index(&targets, old))
         };
@@ -1045,7 +1331,10 @@ impl FlyoutState<'_> {
         self.strip_viewport = strip_vp;
         self.strip_content_w_px = strip_w;
         self.process_bounds = process_table_bounds(&self.spec, width_px, self.dpi);
-        self.process_scroll_y = self.process_scroll_y.clamp(0, self.max_process_scroll());
+        let max_ps = self.max_process_scroll();
+        self.process_scroll_y = self.process_scroll_y.clamp(0, max_ps);
+        self.process_scroll_pos_y = self.process_scroll_pos_y.clamp(0.0, max_ps as f32);
+        self.process_scroll_target_y = self.process_scroll_target_y.clamp(0.0, max_ps as f32);
         self.targets = targets;
         self.keyboard_index = keyboard_index;
         if let Some(panel) = power_mode_panel(&self.spec) {
@@ -1087,14 +1376,17 @@ impl FlyoutState<'_> {
         } else {
             self.height_anim = None;
         }
-        self.scroll_y = self.scroll_y.clamp(0, self.max_scroll());
-        self.strip_scroll_x = self.strip_scroll_x.clamp(0, self.max_strip_scroll_x());
+        let max_s = self.max_scroll();
+        self.scroll_y = self.scroll_y.clamp(0, max_s);
+        self.scroll_pos_y = self.scroll_pos_y.clamp(0.0, max_s as f32);
+        self.scroll_target_y = self.scroll_target_y.clamp(0.0, max_s as f32);
+        let max_sx = self.max_strip_scroll_x();
+        self.strip_scroll_x = self.strip_scroll_x.clamp(0, max_sx);
+        self.strip_scroll_pos_x = self.strip_scroll_pos_x.clamp(0.0, max_sx as f32);
+        self.strip_scroll_target_x = self.strip_scroll_target_x.clamp(0.0, max_sx as f32);
         if accessible::mirrors_targets(&self.tag, &self.spec) {
             // Elements must match the new targets before focus is announced.
             self.sync_accessible();
-            if view_switched {
-                self.focus_target(self.keyboard_index);
-            }
         }
         if self.tick_enabled {
             // A running stopwatch switches the live cadence to 100 ms so its
@@ -1120,6 +1412,8 @@ impl FlyoutState<'_> {
         }
         if wb_view_switched {
             self.scroll_y = 0;
+            self.scroll_pos_y = 0.0;
+            self.scroll_target_y = 0.0;
         }
         unsafe {
             InvalidateRect(self.hwnd, std::ptr::null(), 0);
@@ -1127,6 +1421,21 @@ impl FlyoutState<'_> {
     }
 
     pub(crate) fn dispatch_live(&mut self, event: LiveEvent) -> bool {
+        if matches!(event, LiveEvent::Click(1..=6))
+            && let Some(grid) = self.day_grid()
+        {
+            // Today, month arrows and drill-up supersede any pending wheel input.
+            let offset = self.calendar_scroll.offset();
+            self.calendar_scroll = calendar::CalendarScroll::default();
+            if offset != 0 {
+                let nearest = grid.weeks.nearest(offset, grid.row_h);
+                if nearest.month() != grid.weeks.month() && !matches!(event, LiveEvent::Click(6)) {
+                    self.dispatch_live(LiveEvent::CalendarScroll(nearest));
+                }
+                // SAFETY: Today can return an identical spec while a row is still sliding.
+                unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            }
+        }
         let is_tick = matches!(event, LiveEvent::Update);
         let is_closing = matches!(event, LiveEvent::Closing);
         let outcome = if let Some(cb) = self.on_live.as_deref_mut() {
@@ -1669,6 +1978,7 @@ impl FlyoutState<'_> {
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
             );
         }
+        super::render::apply_win10_round_region(self.hwnd, width_px, height_px, self.dpi);
         if let Some(ref mut glass) = self.spatial_glass {
             // During a height animation the capsule is resized every frame; rebuild
             // the glass surfaces only on the final frame (the dock does the same).
@@ -1816,6 +2126,11 @@ impl FlyoutState<'_> {
     }
 
     pub(crate) fn hit_at(&self, x: i32, y: i32) -> Option<HitTarget> {
+        if self.calendar_scroll.offset() != 0
+            && let Some(grid) = self.calendar_grid_at(x, y)
+        {
+            return grid.hit(x, y + self.scroll_at(y), self.calendar_scroll.offset());
+        }
         if let Some(anim) = &self.power_mode_anim
             && y >= self.content_top_px
             && y < self.content_top_px + self.viewport_h_px
@@ -1858,7 +2173,6 @@ impl FlyoutState<'_> {
         (self.tag == "tray"
             && self.on_live.is_some()
             && self.spec.blocks.iter().any(|block| match block {
-                FlyoutBlock::AppRow { id, .. } => *id == hit.id,
                 FlyoutBlock::TrayIconGrid(cells) => cells.iter().any(|c| c.id == hit.id),
                 _ => false,
             }))
@@ -1989,6 +2303,8 @@ impl FlyoutState<'_> {
                 self.sync_dismiss_timer();
                 self.sync_hover_animation();
                 let ratio = self.slider_ratio(x, target.rect);
+                self.last_slider_dispatch =
+                    Some((target.id, slider_quantized_step(ratio), Instant::now()));
                 let event = if target.is_seek {
                     LiveEvent::SeekStart {
                         id: target.id,
@@ -2047,12 +2363,16 @@ impl FlyoutState<'_> {
         }
         if let Some((sid, rect, seek)) = self.dragging_slider {
             let ratio = self.slider_ratio(x, rect);
-            let event = if seek {
-                LiveEvent::Seek { id: sid, ratio }
-            } else {
-                LiveEvent::Slider { id: sid, ratio }
-            };
-            self.dispatch_live(event);
+            let now = Instant::now();
+            if should_dispatch_slider_drag(self.last_slider_dispatch, sid, ratio, seek, now) {
+                self.last_slider_dispatch = Some((sid, slider_quantized_step(ratio), now));
+                let event = if seek {
+                    LiveEvent::Seek { id: sid, ratio }
+                } else {
+                    LiveEvent::Slider { id: sid, ratio }
+                };
+                self.dispatch_live(event);
+            }
             return;
         }
         if self.tag == "tray" {
@@ -2138,6 +2458,7 @@ impl FlyoutState<'_> {
             return;
         }
         if let Some((id, rect, is_seek)) = self.dragging_slider.take() {
+            let last_dispatched = self.last_slider_dispatch.take();
             let ratio = self.slider_ratio(x, rect);
             self.sync_dismiss_timer();
             self.sync_hover_animation();
@@ -2151,7 +2472,9 @@ impl FlyoutState<'_> {
                     ratio: Some(ratio),
                 });
             } else {
-                if let Some(last) = release_sample(&self.spec, id, ratio) {
+                if should_flush_slider_on_release(last_dispatched, id, ratio) {
+                    self.dispatch_live(LiveEvent::Slider { id, ratio });
+                } else if let Some(last) = release_sample(&self.spec, id, ratio) {
                     self.dispatch_live(last);
                 }
                 self.dispatch_live(LiveEvent::SliderEnd { id });
@@ -2217,7 +2540,7 @@ impl FlyoutState<'_> {
             }
             return;
         }
-        if let Some(id) = hit.map(|target| target.menu_id) {
+        if let Some(id) = hit.map(|target| target.id) {
             if let Some(cb) = self.on_secondary.as_deref_mut() {
                 self.suppress_blur = true;
                 // SAFETY: KillTimer on this thread's flyout HWND.
@@ -2265,6 +2588,44 @@ impl FlyoutState<'_> {
         let DecodedTouch { event, at, .. } = decoded;
         let gesture = self.touch.feed(event, at);
         let dpi = self.dpi;
+        if let TouchEvent::Down { x, y, .. } = event
+            && self.touch.contact_count() == 1
+            && self.on_live.is_some()
+            && self
+                .calendar_grid_at((x * dpi) as i32, (y * dpi) as i32)
+                .is_some()
+        {
+            // Defer the click until a tap is recognized. A swipe must not submit a note.
+            self.calendar_scroll.touch_y = Some(y);
+            return;
+        }
+        if let Some(previous) = self.calendar_scroll.touch_y {
+            match gesture {
+                Some(TouchGesture::DragBegan { y, .. } | TouchGesture::DragMoved { y, .. }) => {
+                    self.calendar_scroll.touch_y = Some(y);
+                    self.pan_calendar(y - previous);
+                }
+                Some(TouchGesture::PanMoved { dy, .. }) => self.pan_calendar(dy),
+                _ if matches!(event, TouchEvent::Up { .. }) => {
+                    self.calendar_scroll.touch_y = None;
+                    match gesture {
+                        Some(TouchGesture::Tap { x, y }) => {
+                            self.handle_lbutton_down((x * dpi) as i32, (y * dpi) as i32);
+                            self.handle_lbutton_up((x * dpi) as i32, (y * dpi) as i32);
+                        }
+                        Some(
+                            TouchGesture::LongPress { x, y } | TouchGesture::TwoFingerTap { x, y },
+                        ) => {
+                            self.handle_rbutton_up((x * dpi) as i32, (y * dpi) as i32);
+                        }
+                        _ => {}
+                    }
+                    self.settle_calendar();
+                }
+                _ => {}
+            }
+            return;
+        }
         match event {
             TouchEvent::Down { x, y, .. } => {
                 if self.touch.contact_count() == 1 {
@@ -2295,10 +2656,24 @@ impl FlyoutState<'_> {
         }
     }
 
+    fn pan_calendar(&mut self, dy: f32) {
+        if let Some(grid) = self.day_grid() {
+            self.hovered_id = None;
+            self.keyboard_index = None;
+            let next = self.calendar_scroll.pan(grid, dy);
+            if next != grid.weeks {
+                self.dispatch_live(LiveEvent::CalendarScroll(next));
+            }
+            // SAFETY: touch input is handled on this flyout's UI thread.
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+        }
+    }
+
     /// Drops single-finger drag state when a second finger turns the gesture
     /// into a pan, so the drag cannot linger through the gesture.
     fn cancel_single_finger_drag(&mut self) {
         if self.dragging_slider.take().is_some() || self.cancel_row_drag() {
+            self.last_slider_dispatch = None;
             // SAFETY: ReleaseCapture + InvalidateRect on this thread's HWND.
             unsafe {
                 let _ = ReleaseCapture();
@@ -2354,18 +2729,7 @@ impl FlyoutState<'_> {
         };
         let content_w = self.width_px - 2 * (flyout_pad_dips(&self.spec) * self.dpi).round() as i32;
         let cols = tray_grid_metrics_px(cells, content_w, self.dpi).cols;
-        let stacked = matches!(
-            self.targets.get(cells..),
-            Some([first, second]) if first.rect.top != second.rect.top
-        );
-        let Some(index) = tray_grid_key_target(
-            key,
-            self.keyboard_index,
-            cells,
-            cols,
-            self.targets.len(),
-            stacked,
-        ) else {
+        let Some(index) = tray_grid_key_target(key, self.keyboard_index, cells, cols) else {
             return false;
         };
         self.focus_target(Some(index));
@@ -2646,6 +3010,9 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 });
                 return 0;
             }
+            if state.scroll_calendar(pt.x, pt.y, i32::from(delta)) {
+                return 0;
+            }
             if state
                 .strip_viewport
                 .is_some_and(|vp| pt_in_rect(&vp, pt.x, pt.y + state.scroll_at(pt.y)))
@@ -2653,16 +3020,14 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 let max_sx = state.max_strip_scroll_x();
                 if max_sx > 0 {
                     let step = (48.0 * state.dpi).round() as i32;
-                    let next =
-                        next_strip_scroll_x(state.strip_scroll_x, max_sx, delta, step, false);
-                    if next != state.strip_scroll_x {
-                        state.strip_scroll_x = next;
-                        if state.keyboard_navigation {
-                            state.hovered_id = state.hit_at(pt.x, pt.y).map(|t| t.id);
-                        }
-                        unsafe {
-                            InvalidateRect(hwnd, std::ptr::null(), 0);
-                        }
+                    let base = scroll_wheel_base(
+                        state.scroll_anim,
+                        state.strip_scroll_x,
+                        state.strip_scroll_target_x,
+                    );
+                    let next = next_strip_scroll_x(base, max_sx, delta, step, false);
+                    if next != base || next != state.strip_scroll_x {
+                        state.scroll_strip_to(next, pt);
                     }
                     return 0;
                 }
@@ -2674,32 +3039,25 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 && pt_in_rect(&bounds.viewport, pt.x, pt.y + state.scroll_at(pt.y))
             {
                 let step = (PROCESS_TABLE_ROW_HEIGHT_DIPS * state.dpi).round() as i32 * 3;
-                let next = next_process_scroll_y(
+                let base = scroll_wheel_base(
+                    state.scroll_anim,
                     state.process_scroll_y,
-                    bounds.max_scroll_px(),
-                    delta,
-                    step,
+                    state.process_scroll_target_y,
                 );
-                if next != state.process_scroll_y {
-                    state.process_scroll_y = next;
-                    unsafe {
-                        InvalidateRect(hwnd, std::ptr::null(), 0);
-                    }
+                let next = next_process_scroll_y(base, bounds.max_scroll_px(), delta, step);
+                if next != base || next != state.process_scroll_y {
+                    state.scroll_process_to(next);
                 }
                 return 0;
             }
             let max_s = state.max_scroll();
             if max_s > 0 {
                 let step = (36.0 * state.dpi).round() as i32;
-                let next = (state.scroll_y - (i32::from(delta) * step) / 120).clamp(0, max_s);
-                if next != state.scroll_y {
-                    state.scroll_y = next;
-                    if state.keyboard_navigation {
-                        state.hovered_id = None;
-                    }
-                    unsafe {
-                        InvalidateRect(hwnd, std::ptr::null(), 0);
-                    }
+                let base =
+                    scroll_wheel_base(state.scroll_anim, state.scroll_y, state.scroll_target_y);
+                let next = (base - (i32::from(delta) * step) / 120).clamp(0, max_s);
+                if next != base || next != state.scroll_y {
+                    state.scroll_vertical_to(next);
                 }
             }
             0
@@ -2723,15 +3081,14 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 let max_sx = state.max_strip_scroll_x();
                 if max_sx > 0 {
                     let step = (48.0 * state.dpi).round() as i32;
-                    let next = next_strip_scroll_x(state.strip_scroll_x, max_sx, delta, step, true);
-                    if next != state.strip_scroll_x {
-                        state.strip_scroll_x = next;
-                        if state.keyboard_navigation {
-                            state.hovered_id = state.hit_at(pt.x, pt.y).map(|t| t.id);
-                        }
-                        unsafe {
-                            InvalidateRect(hwnd, std::ptr::null(), 0);
-                        }
+                    let base = scroll_wheel_base(
+                        state.scroll_anim,
+                        state.strip_scroll_x,
+                        state.strip_scroll_target_x,
+                    );
+                    let next = next_strip_scroll_x(base, max_sx, delta, step, true);
+                    if next != base || next != state.strip_scroll_x {
+                        state.scroll_strip_to(next, pt);
                     }
                 }
             }
@@ -2744,6 +3101,9 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             }
             if state.hover_anim {
                 state.step_hover_animation(now, false);
+            }
+            if state.scroll_anim {
+                state.step_scroll_animation(now);
             }
             if state.height_anim.is_some() {
                 state.step_height_animation();
@@ -2767,7 +3127,8 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 state.animating,
                 state.hover_anim,
                 state.height_anim.is_some(),
-            ) && !state.screen_time_anim_active()
+            ) && !state.scroll_anim
+                && !state.screen_time_anim_active()
                 && !state.power_mode_anim_active()
                 && !state.wireless_battery_anim_active()
             {
@@ -2919,6 +3280,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 }
             }
             if let Some((id, _, is_seek)) = state.dragging_slider.take() {
+                state.last_slider_dispatch = None;
                 state.sync_dismiss_timer();
                 state.sync_hover_animation();
                 if is_seek {

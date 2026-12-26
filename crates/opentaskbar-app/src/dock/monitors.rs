@@ -378,7 +378,7 @@ pub fn select_anchor_for_owner(
 
 /// Picks the button rect of the dock on an *explicit* monitor handle, for one
 /// flyout kind. Used by the Win-key hook, which snapshots the foreground
-/// monitor at keydown — before any Start window exists to derive it from.
+/// monitor at keydown, before any Start window exists to derive it from.
 /// Falls back to the first valid dock of that kind. Pure like
 /// [`select_anchor_for`].
 #[cfg(test)]
@@ -484,16 +484,39 @@ pub fn retain_dock(anchors: &mut Vec<AnchorEntry>, destroyed: usize) {
     anchors.retain(|(owner, _, _)| *owner != destroyed);
 }
 
+/// Upper bound for published `(dock HWND, FlyoutKind)` shell-button anchors.
+/// Even a large multi-monitor setup uses 3 entries per dock; capping keeps the
+/// global registry bounded if a destroyed dock ever skips `retain_dock`.
+pub const MAX_SHELL_BUTTON_ANCHORS: usize = 64;
+
+fn upsert_shell_button_anchor(
+    anchors: &mut Vec<AnchorEntry>,
+    hwnd: usize,
+    kind: FlyoutKind,
+    anchor: (i32, i32, i32, i32),
+) -> bool {
+    if let Some(entry) = anchors
+        .iter_mut()
+        .find(|(owner, k, _)| *owner == hwnd && *k == kind)
+    {
+        entry.2 = anchor;
+        return false;
+    }
+    let evicted = anchors.len() >= MAX_SHELL_BUTTON_ANCHORS;
+    if evicted {
+        anchors.remove(0);
+    }
+    anchors.push((hwnd, kind, anchor));
+    evicted
+}
+
 pub fn publish_shell_button_anchor(hwnd: usize, kind: FlyoutKind, anchor: (i32, i32, i32, i32)) {
-    if let Ok(mut anchors) = SHELL_BUTTON_ANCHORS.lock() {
-        if let Some(entry) = anchors
-            .iter_mut()
-            .find(|(owner, k, _)| *owner == hwnd && *k == kind)
-        {
-            entry.2 = anchor;
-        } else {
-            anchors.push((hwnd, kind, anchor));
-        }
+    if let Ok(mut anchors) = SHELL_BUTTON_ANCHORS.lock()
+        && upsert_shell_button_anchor(&mut anchors, hwnd, kind, anchor)
+    {
+        opentaskbar_core::log::warn(
+            "SHELL_BUTTON_ANCHORS exceeded its cap; dropped the oldest anchor entry.",
+        );
     }
 }
 
@@ -512,5 +535,43 @@ pub fn flyout_kind_from_code(code: usize) -> FlyoutKind {
         1 => FlyoutKind::Search,
         2 => FlyoutKind::ControlCenter,
         _ => FlyoutKind::Start,
+    }
+}
+
+#[cfg(test)]
+mod anchor_bounds_tests {
+    use super::*;
+
+    #[test]
+    fn shell_button_anchors_update_in_place_and_stay_bounded() {
+        let mut anchors = Vec::new();
+        for idx in 0..MAX_SHELL_BUTTON_ANCHORS {
+            assert!(!upsert_shell_button_anchor(
+                &mut anchors,
+                idx + 1,
+                FlyoutKind::Start,
+                (0, 0, 40, 40),
+            ));
+        }
+        assert!(!upsert_shell_button_anchor(
+            &mut anchors,
+            1,
+            FlyoutKind::Start,
+            (10, 10, 50, 50),
+        ));
+        assert_eq!(anchors.len(), MAX_SHELL_BUTTON_ANCHORS);
+        assert_eq!(anchors[0].2, (10, 10, 50, 50));
+        assert!(upsert_shell_button_anchor(
+            &mut anchors,
+            MAX_SHELL_BUTTON_ANCHORS + 1,
+            FlyoutKind::Start,
+            (20, 20, 60, 60),
+        ));
+        assert_eq!(anchors.len(), MAX_SHELL_BUTTON_ANCHORS);
+        assert_eq!(anchors[0].0, 2);
+        assert_eq!(
+            anchors.last().map(|entry| entry.0),
+            Some(MAX_SHELL_BUTTON_ANCHORS + 1)
+        );
     }
 }

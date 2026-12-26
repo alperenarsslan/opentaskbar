@@ -19,7 +19,7 @@
       and set the manifest Publisher to that subject before registering,
       when using a real build. For the shipped repo state the manifest
       contains a documented placeholder; registration will fail loudly
-      until Publisher matches your certificate subject (by design — the
+      until Publisher matches your certificate subject (by design: the
       app must never half-register a mismatched identity).
     - Registration is per user: Add-AppxPackage -Register
       -ExternalLocation <folder containing AppxManifest.xml>

@@ -39,7 +39,9 @@ use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
-use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetLogicalDrives};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW,
 };
@@ -79,6 +81,7 @@ mod ai_key_format;
 mod analytics;
 mod app_traffic;
 mod audio;
+mod audio_cache;
 mod bluetooth;
 /// Shared lifecycle status for live-fetched widget symbol catalogs (zero hardcoded fallbacks).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,6 +101,7 @@ mod email;
 mod git_status;
 mod github_activity;
 mod gpu;
+pub mod holidays;
 mod http;
 mod kick;
 mod markets;
@@ -113,7 +117,7 @@ mod stock_market;
 mod storage_cleanup;
 mod twitch;
 mod weather;
-mod worker_pool;
+pub mod worker_pool;
 mod worldclock;
 
 pub use self::ai::*;
@@ -121,6 +125,7 @@ pub use self::ai_key_format::*;
 pub use self::analytics::*;
 pub use self::app_traffic::*;
 pub use self::audio::*;
+pub use self::audio_cache::*;
 pub use self::bluetooth::*;
 pub use self::crypto::*;
 pub use self::currency::*;

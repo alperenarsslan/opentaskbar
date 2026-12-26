@@ -254,6 +254,30 @@ fn show_desktop_strip_and_edge_trigger_follow_edge() {
 }
 
 #[test]
+fn edge_reveal_excludes_the_first_pixel_of_an_adjacent_monitor() {
+    let primary = monitor();
+    let left = MonitorInfo {
+        left: -1920,
+        right: 0,
+        ..monitor()
+    };
+    let above = MonitorInfo {
+        top: -1080,
+        bottom: 0,
+        ..monitor()
+    };
+    for dpi in [1.0, 1.5, 2.0] {
+        assert!(is_at_edge_trigger(DockEdge::Right, &left, -1, 500, dpi));
+        assert!(!is_at_edge_trigger(DockEdge::Right, &left, 0, 500, dpi));
+        assert!(is_at_edge_trigger(DockEdge::Left, &primary, 0, 500, dpi));
+        assert!(is_at_edge_trigger(DockEdge::Bottom, &above, 900, -1, dpi));
+        assert!(!is_at_edge_trigger(DockEdge::Bottom, &above, 900, 0, dpi));
+        assert!(!is_at_edge_trigger(DockEdge::Bottom, &left, 0, 1079, dpi));
+        assert!(!is_at_edge_trigger(DockEdge::Left, &primary, 0, 1080, dpi));
+    }
+}
+
+#[test]
 fn side_dock_height_clamps_to_available_space() {
     let h = side_dock_height_dips(5, 38.0, 12.0, true, 900.0);
     assert!(h > 38.0 * 5.0);
@@ -303,7 +327,7 @@ fn reconcile_pointer_recovers_a_swallowed_mouse_leave() {
 #[test]
 fn win_slot_latch_suppresses_only_the_held_digit() {
     let bit = win_slot_latch_bit;
-    assert_eq!(bit(u32::from(b'D')), 0, "non-digits never latch");
+    assert_eq!(bit(u32::from(b'D')), 0, "Win+D has its own latch");
     assert_eq!(bit(0x31), 1 << 1);
     let mut latch = 0u16;
     assert!(!win_slot_is_repeat(latch, 0x31));
@@ -319,6 +343,23 @@ fn win_slot_latch_suppresses_only_the_held_digit() {
     latch &= !bit(0x31);
     assert!(!win_slot_is_repeat(latch, 0x31));
     assert!(win_slot_is_repeat(latch, 0x32));
+}
+
+#[test]
+fn win_b_latches_until_release_independently_of_slot_digits() {
+    let b = u32::from(b'B');
+    let mut latch = win_slot_latch_bit(b);
+    assert!(win_slot_is_repeat(latch, b));
+    for digit in 0x30..=0x39 {
+        assert!(!win_slot_is_repeat(latch, digit));
+        latch |= win_slot_latch_bit(digit);
+    }
+    latch &= !win_slot_latch_bit(0x31);
+    assert!(win_slot_is_repeat(latch, b));
+    latch &= !win_slot_latch_bit(b);
+    assert!(!win_slot_is_repeat(latch, b));
+    assert!(win_slot_is_repeat(latch, 0x30));
+    assert!(win_slot_is_repeat(latch, 0x39));
 }
 
 #[test]
@@ -447,10 +488,12 @@ fn win_tap_buffered_key_decision_table() {
             is_win,
             is_key_down,
             injected,
+            time: 40,
             context: WinTapContext {
                 swallow_eligible,
                 debounce_allowed,
                 monitor: 7,
+                system_down: false,
             },
         };
 
@@ -466,6 +509,7 @@ fn win_tap_buffered_key_decision_table() {
             vk_code: LWIN,
             monitor: 7,
             combo_seen: false,
+            last_seen: 40,
         })
     );
     assert_eq!(
@@ -599,9 +643,85 @@ fn win_tap_buffered_key_decision_table() {
 }
 
 #[test]
+fn a_win_keyup_is_never_swallowed_once_the_system_saw_the_keydown() {
+    // A hook call past its time limit does not swallow: the system took the
+    // down. Swallowing the up as well would leave Win held for every app.
+    let event = |is_key_down, time, system_down| WinTapEvent {
+        vk_code: 0x5B,
+        is_win: true,
+        is_key_down,
+        injected: false,
+        time,
+        context: WinTapContext {
+            swallow_eligible: is_key_down,
+            debounce_allowed: true,
+            monitor: 7,
+            system_down,
+        },
+    };
+    for (system_down, answer) in [
+        (true, WinTapAction::Pass),
+        (false, WinTapAction::SwallowUpToggle),
+    ] {
+        let mut state = None;
+        assert_eq!(
+            win_tap_decide(&mut state, event(true, 0, false)),
+            WinTapAction::SwallowDown
+        );
+        assert_eq!(
+            win_tap_decide(&mut state, event(false, 90, system_down)),
+            answer
+        );
+        assert_eq!(state, None);
+    }
+}
+
+#[test]
+fn a_silent_buffered_win_press_counts_as_lost() {
+    let press = |combo_seen, last_seen| BufferedWinKey {
+        vk_code: 0x5B,
+        monitor: 7,
+        combo_seen,
+        last_seen,
+    };
+    // Repeats prove that the key is held, also with slow accessibility rates.
+    assert!(!win_press_lost(press(false, 1_000), false, 3_000));
+    assert!(win_press_lost(press(false, 1_000), false, 4_001));
+    // A held chord stops repeating: only the system state can end it, and the
+    // replayed down needs a moment to arrive there.
+    assert!(!win_press_lost(press(true, 1_000), true, 600_000));
+    assert!(!win_press_lost(press(true, 1_000), false, 1_500));
+    assert!(win_press_lost(press(true, 1_000), false, 2_001));
+    // The tick wraps, and an event may carry an older time than the last one.
+    assert!(!win_press_lost(press(false, u32::MAX - 100), false, 100));
+    assert!(!win_press_lost(press(false, 1_000), false, 990));
+
+    // Auto-repeat renews the press.
+    let mut state = Some(press(false, 1_000));
+    let repeat = WinTapEvent {
+        vk_code: 0x5B,
+        is_win: true,
+        is_key_down: true,
+        injected: false,
+        time: 5_000,
+        context: WinTapContext {
+            swallow_eligible: false,
+            debounce_allowed: false,
+            monitor: 0,
+            system_down: false,
+        },
+    };
+    assert_eq!(
+        win_tap_decide(&mut state, repeat),
+        WinTapAction::SwallowDown
+    );
+    assert_eq!(state, Some(press(false, 5_000)));
+}
+
+#[test]
 fn win_key_reveal_gate_decision_table() {
-    // Fullscreen apps suppress the dock in every AutoHideMode — including the
-    // default Disabled — so the Win-key reveal must stay available there too.
+    // Fullscreen apps suppress the dock in every AutoHideMode, including the
+    // default Disabled, so the Win-key reveal must stay available there too.
     assert!(win_key_reveal_enabled(true, AutoHideMode::Always));
     assert!(win_key_reveal_enabled(true, AutoHideMode::Smart));
     assert!(win_key_reveal_enabled(true, AutoHideMode::Disabled));
@@ -1323,6 +1443,54 @@ fn move_visible_item_keeps_hidden_items_in_place() {
 }
 
 #[test]
+fn newly_opened_app_is_saved_beside_its_neighbor_not_behind_a_hidden_widget() {
+    // Media is hidden while no music plays; a newly opened game shows up
+    // after the other apps and the user drags something to save the order.
+    let saved = ["app:a", "app:b", "widget:media", "widget:clock"].map(str::to_owned);
+    let shown = ["app:a", "app:b", "app:game", "widget:clock"].map(str::to_owned);
+    let order = move_visible_item(&saved, &shown, "app:a", 2);
+    assert_eq!(
+        order,
+        ["app:b", "app:a", "app:game", "widget:media", "widget:clock"]
+    );
+    // When music starts, the game stays among the apps.
+    let cell = |index, token: &str, x: f32| ContentCell {
+        item: if token.starts_with("widget:") {
+            ContentItem::Widget(index)
+        } else {
+            ContentItem::App(index)
+        },
+        token: token.to_owned(),
+        rect: (x, 0.0, x + 10.0, 10.0),
+        axis: DockAxis::Horizontal,
+    };
+    let cells = vec![
+        cell(0, "app:a", 0.0),
+        cell(1, "app:b", 10.0),
+        cell(2, "app:game", 20.0),
+        cell(0, "widget:media", 30.0),
+        cell(1, "widget:clock", 40.0),
+    ];
+    let placed: Vec<_> = ordered_content_cells(cells, &order)
+        .into_iter()
+        .map(|cell| cell.token)
+        .collect();
+    assert_eq!(
+        placed,
+        ["app:b", "app:a", "app:game", "widget:media", "widget:clock"]
+    );
+
+    // A new item that leads the strip goes before the first visible item.
+    let order = move_visible_item(
+        &["widget:hidden".to_owned(), "app:a".to_owned()],
+        &["app:new".to_owned(), "app:a".to_owned()],
+        "app:a",
+        1,
+    );
+    assert_eq!(order, ["widget:hidden", "app:new", "app:a"]);
+}
+
+#[test]
 fn quoted_arguments_follow_windows_argv_rules() {
     let args = [
         "C:\\Program Files\\App.exe".to_owned(),
@@ -1656,7 +1824,16 @@ fn notification_badges_saturate_at_99() {
 
 #[test]
 fn cursor_point_survives_lparam_round_trip() {
-    for &(x, y) in &[(0, 0), (120, 40), (-1920, 1080), (3839, -12)] {
+    for &(x, y) in &[
+        (0, 0),
+        (120, 40),
+        (-1920, 1080),
+        (3839, -12),
+        (-32768, 32767),
+        (32767, -32768),
+        #[cfg(target_pointer_width = "64")]
+        (i32::MAX, i32::MIN),
+    ] {
         assert_eq!(unpack_cursor_point(pack_cursor_point(x, y)), (x, y));
     }
 }
@@ -2262,6 +2439,161 @@ fn order_tokens_match_pin_and_running_identities_without_merging_distinct_aumids
 }
 
 #[test]
+fn order_tokens_survive_versioned_install_folders() {
+    for (old, new) in [
+        (
+            r"exe:c:\users\u\appdata\local\discord\app-1.0.9271\discord.exe",
+            r"exe:c:\users\u\appdata\local\discord\app-1.0.9275\discord.exe",
+        ),
+        (
+            r"exe:c:\program files\windowsapps\claude_18.19841.1.0_x64__pzs8sxrjxfjjc\app\claude.exe",
+            r"exe:c:\program files\windowsapps\claude_19.39161.4.0_x64__pzs8sxrjxfjjc\app\claude.exe",
+        ),
+        (
+            r"exe:c:\users\u\appdata\local\programs\veyra\versions\2.2.3-21a7b1fb7f62\veyra.exe",
+            r"exe:C:\Users\u\AppData\Local\Programs\Veyra\versions\2.3.0-9c0ffee\veyra.exe",
+        ),
+        // A legacy plain path still matches a running-slot key.
+        (
+            r"c:\apps\tool\app-1.2\tool.exe",
+            r"exe:c:\apps\tool\app-1.3\tool.exe",
+        ),
+    ] {
+        assert!(content_token_matches(old, new), "{old} vs {new}");
+    }
+
+    for (a, b) in [
+        // Different executables in the same versioned folder layout.
+        (
+            r"exe:c:\program files\windowsapps\claude_18.1.0.0_x64__pzs8sxrjxfjjc\app\claude.exe",
+            r"exe:c:\program files\windowsapps\upnote_9.22.9.0_x64__kq65c2wy2rx02\app\claude.exe",
+        ),
+        (
+            r"exe:c:\games\vodka\vodka-launcher.exe",
+            r"exe:c:\games\vodka\vodka.exe",
+        ),
+        // Unversioned sibling installs stay distinct.
+        (
+            r"exe:c:\users\u\obs-portable\bin\64bit\obs64.exe",
+            r"exe:c:\users\u\obs-stream\bin\64bit\obs64.exe",
+        ),
+        (r"exe:c:\apps\tool-1.2.exe", r"exe:c:\apps\tool-1.3.exe"),
+    ] {
+        assert!(!content_token_matches(a, b), "{a} vs {b}");
+    }
+}
+
+#[test]
+fn updated_app_keeps_its_saved_dock_position() {
+    let cell = |index, token: &str, x: f32| ContentCell {
+        item: ContentItem::App(index),
+        token: token.to_owned(),
+        rect: (x, 0.0, x + 10.0, 10.0),
+        axis: DockAxis::Horizontal,
+    };
+    // The user moved the game to the far right while Discord ran 1.0.9271.
+    let saved: Vec<String> = [
+        r"exe:c:\discord\app-1.0.9271\discord.exe",
+        r"exe:c:\notes\notes.exe",
+        r"exe:c:\games\game.exe",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    // After a reboot the game starts first and Discord has updated.
+    let cells = vec![
+        cell(0, r"exe:c:\games\game.exe", 0.0),
+        cell(1, r"exe:c:\discord\app-1.0.9275\discord.exe", 10.0),
+        cell(2, r"exe:c:\notes\notes.exe", 20.0),
+    ];
+    let placed: Vec<_> = ordered_content_cells(cells, &saved)
+        .into_iter()
+        .map(|cell| cell.item)
+        .collect();
+    assert_eq!(
+        placed,
+        [
+            ContentItem::App(1),
+            ContentItem::App(2),
+            ContentItem::App(0)
+        ]
+    );
+}
+
+#[test]
+fn exact_order_token_wins_over_the_latest_version_alias() {
+    let cell = |index, token: &str, x: f32| ContentCell {
+        item: ContentItem::App(index),
+        token: token.to_owned(),
+        rect: (x, 0.0, x + 10.0, 10.0),
+        axis: DockAxis::Horizontal,
+    };
+    let order = |saved: &[&str]| {
+        let saved: Vec<String> = saved.iter().map(|token| (*token).to_owned()).collect();
+        let cells = vec![
+            cell(0, r"exe:c:\a\a.exe", 0.0),
+            cell(1, r"exe:c:\d\app-1.0.3\d.exe", 10.0),
+            cell(2, r"exe:c:\b\b.exe", 20.0),
+        ];
+        ordered_content_cells(cells, &saved)
+            .into_iter()
+            .map(|cell| cell.item)
+            .collect::<Vec<_>>()
+    };
+    // No exact token: the most recently recorded version alias decides.
+    assert_eq!(
+        order(&[
+            r"exe:c:\d\app-1.0.1\d.exe",
+            r"exe:c:\a\a.exe",
+            r"exe:c:\b\b.exe",
+            r"exe:c:\d\app-1.0.2\d.exe",
+        ]),
+        [
+            ContentItem::App(0),
+            ContentItem::App(2),
+            ContentItem::App(1)
+        ]
+    );
+    // The current version's own token takes precedence over older aliases.
+    assert_eq!(
+        order(&[
+            r"exe:c:\a\a.exe",
+            r"exe:c:\d\app-1.0.3\d.exe",
+            r"exe:c:\b\b.exe",
+            r"exe:c:\d\app-1.0.2\d.exe",
+        ]),
+        [
+            ContentItem::App(0),
+            ContentItem::App(1),
+            ContentItem::App(2)
+        ]
+    );
+}
+
+#[test]
+fn saving_the_order_collapses_stale_version_aliases() {
+    let saved: Vec<String> = [
+        r"exe:c:\d\app-1.0.1\d.exe",
+        r"exe:c:\a\a.exe",
+        r"exe:c:\d\app-1.0.2\d.exe",
+        r"exe:c:\closed\closed.exe",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let visible: Vec<String> = [r"exe:c:\a\a.exe", r"exe:c:\d\app-1.0.3\d.exe"]
+        .map(str::to_owned)
+        .to_vec();
+    let next = move_content_token(&saved, &visible, r"exe:c:\d\app-1.0.3\d.exe", 0);
+    assert_eq!(
+        next,
+        [
+            r"exe:c:\d\app-1.0.3\d.exe",
+            r"exe:c:\a\a.exe",
+            r"exe:c:\closed\closed.exe",
+        ]
+    );
+}
+
+#[test]
 fn tray_group_trails_only_behind_every_visible_widget() {
     let widgets = ["widget:Clock", "widget:Audio"].map(str::to_owned);
     let order = |tokens: &[&str]| tokens.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
@@ -2401,15 +2733,15 @@ fn quick_settings_zones_end_with_the_bell_and_the_chevron() {
 
 #[test]
 fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
-    use QuickSettingsModule::{Bluetooth, Ethernet, NightLight, Wifi};
+    use QuickSettingsModule::{Bluetooth, Ethernet, NightLight, Panel, Wifi};
 
     let defaults = default_quick_settings_modules();
     let module_lists: [&[QuickSettingsModule]; 5] = [
         &defaults,
-        &[Ethernet, Bluetooth, NightLight],
-        &[NightLight, Wifi],
-        &[Ethernet],
-        &[],
+        &[Ethernet, Bluetooth, NightLight, Panel],
+        &[NightLight, Wifi, Panel],
+        &[Ethernet, Panel],
+        &[Panel],
     ];
     for modules in module_lists {
         // Normal, compact, automatic overflow compaction and a narrow island chip.
@@ -2417,7 +2749,10 @@ fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
             let zones = quick_settings_layout(modules.iter().copied(), width).zones;
             assert!(zones[0].left > 0.0);
             let last = zones.last().expect("panel chevron");
-            assert_eq!(last.target, QuickSettingsTarget::Panel);
+            assert_eq!(
+                last.target,
+                QuickSettingsTarget::Toggle(QuickSettingsModule::Panel)
+            );
             assert!(last.right < width);
             for (index, zone) in zones.iter().enumerate() {
                 assert!(zone.right > zone.left);
@@ -2466,6 +2801,57 @@ fn the_bell_badge_hides_at_zero_and_caps_at_nine() {
     assert_eq!(unread_badge_label(9).as_deref(), Some("9"));
     assert_eq!(unread_badge_label(10).as_deref(), Some("9+"));
     assert_eq!(unread_badge_label(u32::MAX).as_deref(), Some("9+"));
+}
+
+#[test]
+fn reordered_quick_settings_press_the_button_under_the_pointer() {
+    use QuickSettingsModule::{Bluetooth, NightLight, Panel, Wifi};
+    use QuickSettingsTarget::{Picker, Toggle};
+    use opentaskbar_ui::chip_spec::quick_settings_target;
+
+    let orders = [
+        [Wifi, Bluetooth, NightLight, Panel],
+        [Panel, NightLight, Bluetooth, Wifi],
+        [NightLight, Wifi, Panel, Bluetooth],
+    ];
+    for order in orders {
+        for width in [216.0, 177.12, 80.0] {
+            let zones = quick_settings_layout(order, width).zones;
+            // Drawn left to right without overlap, inside the chip.
+            let mut last = 0.0;
+            for (zone, index) in zones.iter().zip(0..) {
+                assert!(
+                    zone.left >= last && zone.right > zone.left,
+                    "{order:?} {width} {zone:?}"
+                );
+                last = zone.right;
+                let center = quick_settings_click_x(order, index, width);
+                assert_eq!(quick_settings_zone(order, center, width), index);
+                // The click runs the action of that button.
+                assert_eq!(quick_settings_target(order, index), Some(zone.target));
+            }
+            assert!(last < width);
+            assert_eq!(quick_settings_zone(order, -5.0, width), 0);
+            assert_eq!(quick_settings_zone(order, 500.0, width), 5);
+        }
+    }
+    // The arrow that opens a radio's picker stays right behind the radio.
+    let targets: Vec<_> = quick_settings_layout(orders[1], 216.0)
+        .zones
+        .into_iter()
+        .map(|zone| zone.target)
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            Toggle(Panel),
+            Toggle(NightLight),
+            Toggle(Bluetooth),
+            Picker(Bluetooth),
+            Toggle(Wifi),
+            Picker(Wifi)
+        ]
+    );
 }
 
 #[test]

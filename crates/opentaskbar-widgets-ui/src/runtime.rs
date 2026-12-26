@@ -442,6 +442,13 @@ impl WidgetRuntime {
         playing
     }
 
+    /// Cheap title-presence check without cloning the full media snapshot.
+    pub fn has_media_title(&self) -> bool {
+        self.media_session
+            .lock()
+            .is_ok_and(|guard| !guard.title.is_empty())
+    }
+
     /// SMTC snapshot with the extrapolated fractional and integer playback positions applied.
     /// While the user drags the media timeline the pointer-owned position wins, so a 1 Hz
     /// provider refresh can never move the thumb away from the pointer.
@@ -617,12 +624,30 @@ impl WidgetRuntime {
         }
         // Shared focus/break session: crossing a phase boundary plays the Asterisk chime.
         if settings.is_widget_enabled("focus") || self.focus.snapshot().running {
+            let totals = |runtime: &Self| {
+                runtime
+                    .focus
+                    .with(|s| (s.sessions_completed, s.focus_minutes_total))
+                    .unwrap_or_default()
+            };
+            let before = totals(self);
             let event = self.focus.advance(whole_secs, now);
+            let after = totals(self);
             match event {
                 FocusEvent::PhaseEnded(FocusPhase::Focus) | FocusEvent::CycleCompleted => {
                     play_break_chime()
                 }
                 _ => {}
+            }
+            // Only time that ran out here counts; a skipped phase ends elsewhere.
+            let sessions = after.0.saturating_sub(before.0);
+            if sessions > 0 {
+                crate::insights::focus::record_finished_sessions(
+                    self,
+                    settings,
+                    sessions,
+                    after.1.saturating_sub(before.1),
+                );
             }
             self.sync_focus_mirrors();
         }
@@ -927,6 +952,7 @@ impl WidgetRuntime {
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                 );
             }
+            telemetry::clear_recent_github_responses();
             self.github_activity_alert_repository = None;
             self.github_activity_alert_account = None;
             self.github_activity_alert_credential_revision = None;
@@ -946,6 +972,9 @@ impl WidgetRuntime {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) =
                 telemetry::BluetoothBatteryCache::default();
             if let Ok(mut cached) = self.bt_summary_pairs.lock() {
+                *cached = None;
+            }
+            if let Ok(mut cached) = self.bt_chip_devices.lock() {
                 *cached = None;
             }
             self.notified_low_bt = HashSet::new();
@@ -1340,10 +1369,14 @@ impl WidgetRuntime {
         let show_ram = settings.stats_meters & 2 != 0;
         let show_gpu = settings.stats_meters & 16 != 0;
         let show_gpu_temp = settings.stats_meters & 32 != 0;
+        let sample_gpu = show_gpu
+            || show_gpu_temp
+            || settings
+                .insight_enabled(opentaskbar_core::settings::WidgetInsight::StatsTemperature);
         (self.cpu_pct, self.ram_pct) = self.stats.sample();
         telemetry::update_system_uptime_string(&mut self.stats_uptime);
         self.sample_top_processes_async(now);
-        if (show_gpu || show_gpu_temp)
+        if sample_gpu
             && let Some((pct, temp)) =
                 telemetry::sample_gpu_temp_and_engine(&mut self.gpu_engine_name)
         {
@@ -1352,7 +1385,7 @@ impl WidgetRuntime {
             self.stats.push_gpu_history(pct as f32 / 100.0);
             self.gpu_samples = self.gpu_samples.saturating_add(1);
             self.gpu_misses = 0;
-        } else if show_gpu || show_gpu_temp {
+        } else if sample_gpu {
             self.gpu_misses = self.gpu_misses.saturating_add(1);
             if self.gpu_misses >= 5 {
                 self.gpu_samples = 0;
@@ -1401,6 +1434,7 @@ impl WidgetRuntime {
         };
         self.tick(settings);
         self.flyout_samples_widget = None;
+        self.poll_open_insights(open_id, settings);
         let runtime = &*self;
         refresh_all(&|id| runtime.chip_spec(id, settings, is_dark));
     }
@@ -1699,6 +1733,9 @@ impl WidgetRuntime {
         let remote_fetch_paused = self.remote_fetch_paused;
         let allow_decorative_fetch =
             || Self::decorative_fetch_allowed(allow_remote_fetch(), remote_fetch_paused);
+        if self.poll_snapshot_shared && settings.is_widget_enabled("clock") {
+            telemetry::holidays::poll(settings.calendar, false, allow_decorative_fetch);
+        }
         // Single cached read of the expensive chip inputs. Every renderer below (including the
         // 144 Hz animation path) reads this snapshot instead of touching the disk / locale APIs.
         if due.contains(PollSource::Sensors) {
@@ -1740,7 +1777,8 @@ impl WidgetRuntime {
                 || settings.is_widget_enabled("media")
                 || settings.is_widget_enabled("quicksettings"))
         {
-            (self.audio_vol, self.audio_muted) = get_audio_state();
+            let audio = telemetry::audio_snapshot(telemetry::AudioFetch::State, None);
+            (self.audio_vol, self.audio_muted) = audio.audio;
         }
         if due.contains(PollSource::Brightness) && settings.is_widget_enabled("brightness") {
             let mut last_poll = self
@@ -1777,6 +1815,15 @@ impl WidgetRuntime {
             self.net_monitor.sync(
                 now,
                 setting_bool(settings, NET_SPEED_PER_APP_SETTING, false),
+            );
+        }
+        if due.contains(PollSource::Sensors) {
+            self.poll_insights(
+                settings,
+                crate::insights::PollContext {
+                    now,
+                    remote_allowed: allow_decorative_fetch(),
+                },
             );
         }
         if due.contains(PollSource::Weather) && settings.is_widget_enabled("weather") {
@@ -2200,7 +2247,7 @@ impl WidgetRuntime {
         {
             self.last_night_light_check = Some(now);
             self.night_light_on = telemetry::read_night_light().unwrap_or(self.night_light_on);
-            // C4: platform::radio::{state,set} — WinRT Radio control.
+            // C4: platform::radio::{state,set}, WinRT Radio control.
             self.wifi_on = opentaskbar_platform::radio::state("wifi");
             if settings.quick_settings_module_enabled(QuickSettingsModule::Ethernet) {
                 // A failed probe keeps the last known state instead of flickering the chip.
@@ -2421,7 +2468,7 @@ impl WidgetRuntime {
             "media" => opentaskbar_ui::media_style::media_chip_width_dips(
                 opentaskbar_core::settings::MediaChipStyle::Original,
                 settings.media_title_width(),
-                false,
+                true,
             ),
             _ => self.widget_width_dips_with_settings(id, settings),
         }
@@ -2553,12 +2600,12 @@ impl WidgetRuntime {
                                 crate::chips::format_youtube_channel_label(
                                     &settings.youtube_channel_id,
                                 ),
-                                "—".to_owned(),
+                                "–".to_owned(),
                             )
                         },
                         |stats| {
                             let count = if stats.hidden_subscriber_count {
-                                "—".to_owned()
+                                "–".to_owned()
                             } else {
                                 telemetry::format_social_compact_count(stats.subscriber_count)
                             };
@@ -2598,9 +2645,9 @@ impl WidgetRuntime {
                     .map_or_else(
                         || {
                             if platform.has_following() {
-                                "—  |  —".to_owned()
+                                "–  |  –".to_owned()
                             } else {
-                                "—".to_owned()
+                                "–".to_owned()
                             }
                         },
                         |stats| {
@@ -2610,7 +2657,7 @@ impl WidgetRuntime {
                             );
                             if platform.has_following() {
                                 let sec = stats.following.map_or_else(
-                                    || "—".to_owned(),
+                                    || "–".to_owned(),
                                     |c| telemetry::format_social_compact_count_for_locale(c, lang),
                                 );
                                 format!("{sec}  |  {primary}")
@@ -3024,7 +3071,8 @@ impl WidgetRuntime {
     /// across events. Refreshes live audio state first, preserves mute when scrolling down,
     /// auto-unmutes when scrolling up, and invalidates the cached tooltip immediately.
     pub fn adjust_volume_wheel(&mut self, delta: i32, step_pct: u32) -> u32 {
-        (self.audio_vol, self.audio_muted) = get_audio_state();
+        (self.audio_vol, self.audio_muted) =
+            telemetry::audio_snapshot(telemetry::AudioFetch::State, None).audio;
         let next = media_ext::volume_from_wheel_step(
             self.audio_vol,
             delta,
@@ -3032,7 +3080,7 @@ impl WidgetRuntime {
             i32::try_from(step_pct).unwrap_or(1),
         );
         telemetry::set_audio_volume_preserving_mute(next, delta > 0);
-        (self.audio_vol, self.audio_muted) = get_audio_state();
+        (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
         self.tooltip_text = None;
         self.audio_vol
     }
@@ -3059,7 +3107,7 @@ impl WidgetRuntime {
 
     /// Runs a lightweight periodic Screen Time accounting check on the existing
     /// dock tick (at most once every 30 s) to detect idle thresholds, midnight
-    /// rollover, and batched disk flushes — never polling foreground windows.
+    /// rollover, and batched disk flushes, never polling foreground windows.
     fn tick_screen_time(&mut self, settings: &DockSettings, now: Instant) {
         if !settings.screen_time_tracking_enabled() {
             return;
@@ -3074,6 +3122,7 @@ impl WidgetRuntime {
         self.ensure_screen_time_loaded();
         let (today, secs_since_midnight) = opentaskbar_widgets::screen_time::local_now();
         let mut pill_changed = false;
+        let mut pending_flush = None;
         // The tracker accounts across idle gaps itself: even while it is paused for
         // idleness this check is what notices the user's return, so it must run.
         if let Ok(mut guard) = self.screen_time.lock()
@@ -3082,6 +3131,10 @@ impl WidgetRuntime {
         {
             let idle_ms = opentaskbar_platform::screen_time::idle_millis().unwrap_or(0);
             pill_changed = tracker.observe_activity(now, today, secs_since_midnight, idle_ms);
+            pending_flush = tracker.take_due_flush(now);
+        }
+        if let Some(pending) = pending_flush {
+            screen_time::dispatch_background_flush(Arc::clone(&self.screen_time), pending, now);
         }
         if pill_changed {
             self.prefetch_screen_time_icons(today, 3);
@@ -3094,12 +3147,17 @@ impl WidgetRuntime {
     pub fn observe_screen_time_now(&self) {
         let now = Instant::now();
         let (today, secs_since_midnight) = opentaskbar_widgets::screen_time::local_now();
+        let mut pending_flush = None;
         if let Ok(mut guard) = self.screen_time.lock()
             && let Some(tracker) = guard.as_mut()
             && tracker.session_started()
         {
             let idle_ms = opentaskbar_platform::screen_time::idle_millis().unwrap_or(0);
             let _ = tracker.observe_activity(now, today, secs_since_midnight, idle_ms);
+            pending_flush = tracker.take_due_flush(now);
+        }
+        if let Some(pending) = pending_flush {
+            screen_time::dispatch_background_flush(Arc::clone(&self.screen_time), pending, now);
         }
     }
 

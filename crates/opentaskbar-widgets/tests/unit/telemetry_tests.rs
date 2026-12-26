@@ -570,6 +570,49 @@ fn weather_refresh_resets_loading_on_spawn_failure_and_keeps_loading_on_success(
 }
 
 #[test]
+fn a_panicking_batch_worker_clears_the_loading_flags() {
+    // Regression: a panic inside the batch worker used to leave every extra
+    // city stuck in `loading=true`, so later refreshes never rescheduled it.
+    // The guard lives inside the worker, so unwinding it clears the flags.
+    let cache = Arc::new(Mutex::new(WeatherCache::default()));
+    cache.lock().unwrap().loading = true;
+    cache.lock().unwrap().requested_city = "Ankara".to_owned();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = WeatherBatchLoadingGuard(vec![(Arc::clone(&cache), "Ankara".to_owned())]);
+        panic!("weather worker dies mid-batch");
+    }));
+    assert!(outcome.is_err());
+    assert!(
+        !cache.lock().unwrap().loading,
+        "a dead worker must not strand the loading flag"
+    );
+}
+
+#[test]
+fn a_batch_loading_guard_leaves_a_replaced_request_alone() {
+    // A selection change replaces the request key mid-flight; the guard must
+    // not clear a flag that now belongs to the newer request.
+    let cache = Arc::new(Mutex::new(WeatherCache::default()));
+    cache.lock().unwrap().loading = true;
+    cache.lock().unwrap().requested_city = "Istanbul".to_owned();
+    let _guard = WeatherBatchLoadingGuard(vec![(Arc::clone(&cache), "Ankara".to_owned())]);
+    assert!(
+        cache.lock().unwrap().loading,
+        "the newer request keeps its flag"
+    );
+}
+
+#[test]
+fn a_failed_batch_spawn_clears_the_loading_flags() {
+    let cache = Arc::new(Mutex::new(WeatherCache::default()));
+    let entries = [("Ankara".to_owned(), Arc::clone(&cache))];
+    refresh_weather_extra_batch_with_spawner(&entries, |_name, _work| {
+        Err(std::io::Error::other("simulated thread spawn failure"))
+    });
+    assert!(!cache.lock().unwrap().loading);
+}
+
+#[test]
 fn ai_provider_refresh_resets_loading_with_cooldown_on_spawn_failure() {
     let cache = Arc::new(Mutex::new(AiUsageCache::default()));
     let provider = "aiusage_claude";
@@ -862,7 +905,7 @@ fn place_search_lists_each_place_with_the_areas_it_belongs_to() {
     // No city: district seats first, then the search order.
     assert_eq!(
         labels,
-        ["Kadıköy — İstanbul", "Moda — Kadıköy, İstanbul", "Ankara"]
+        ["Kadıköy: İstanbul", "Moda: Kadıköy, İstanbul", "Ankara"]
     );
     assert_eq!(places[1].to_place().latitude, 40.98);
     assert_eq!(parse_place_suggestions("not json", ""), []);
@@ -885,14 +928,14 @@ fn place_search_keeps_only_the_selected_citys_places_when_any_match() {
         .iter()
         .map(PlaceSuggestion::label)
         .collect();
-    assert_eq!(labels, ["Kadıköy — İstanbul"]);
+    assert_eq!(labels, ["Kadıköy: İstanbul"]);
     // No place matches the picked city (its name equals no admin area):
     // keep every place, ranked by seat then population.
     let labels: Vec<String> = parse_place_suggestions(body, "Nowhere")
         .iter()
         .map(PlaceSuggestion::label)
         .collect();
-    assert_eq!(labels, ["Kadıköy — İstanbul"]);
+    assert_eq!(labels, ["Kadıköy: İstanbul"]);
     let elsewhere = r#"{"results":[
         {"name":"Moda","latitude":40.98,"longitude":29.03,"admin1":"İstanbul","admin2":"Kadıköy"},
         {"name":"Bostancı","latitude":40.95,"longitude":29.10,"admin1":"İstanbul","admin2":"Kadıköy"}
@@ -903,7 +946,7 @@ fn place_search_keeps_only_the_selected_citys_places_when_any_match() {
         .collect();
     assert_eq!(
         labels,
-        ["Moda — Kadıköy, İstanbul", "Bostancı — Kadıköy, İstanbul"]
+        ["Moda: Kadıköy, İstanbul", "Bostancı: Kadıköy, İstanbul"]
     );
 }
 
@@ -942,7 +985,7 @@ fn city_district_parsers_read_subareas_and_lookup_payloads() {
         .iter()
         .map(PlaceSuggestion::label)
         .collect();
-    assert_eq!(labels, ["Beşiktaş — İstanbul", "Kadıköy — İstanbul"]);
+    assert_eq!(labels, ["Beşiktaş: İstanbul", "Kadıköy: İstanbul"]);
     assert_eq!(parse_nominatim_districts("not json", "İstanbul"), []);
 }
 
@@ -955,16 +998,16 @@ fn place_labels_drop_the_already_picked_city() {
         longitude: 29.02,
     };
     assert_eq!(kadikoy.label_for_city("İstanbul"), "Kadıköy");
-    assert_eq!(kadikoy.label_for_city("Ankara"), "Kadıköy — İstanbul");
-    assert_eq!(kadikoy.label_for_city(""), "Kadıköy — İstanbul");
+    assert_eq!(kadikoy.label_for_city("Ankara"), "Kadıköy: İstanbul");
+    assert_eq!(kadikoy.label_for_city(""), "Kadıköy: İstanbul");
     let moda = PlaceSuggestion {
         name: "Moda".to_owned(),
         area: "Kadıköy, İstanbul".to_owned(),
         latitude: 40.98,
         longitude: 29.03,
     };
-    assert_eq!(moda.label_for_city("İstanbul"), "Moda — Kadıköy");
-    assert_eq!(moda.label_for_city(""), "Moda — Kadıköy, İstanbul");
+    assert_eq!(moda.label_for_city("İstanbul"), "Moda: Kadıköy");
+    assert_eq!(moda.label_for_city(""), "Moda: Kadıköy, İstanbul");
 }
 
 #[test]
@@ -1301,4 +1344,24 @@ fn a_duplicate_gpu_reading_within_a_second_is_recorded_once() {
     // A changed reading is recorded even within the second.
     sampler.push_gpu_history(0.75);
     assert_eq!(sampler.gpu_history.as_vec(), [0.5, 0.75]);
+}
+
+#[test]
+fn emptying_the_bin_from_the_menu_keeps_the_shell_confirmation() {
+    assert_eq!(EMPTY_BIN_MENU_FLAGS & SHERB_NOCONFIRMATION, 0);
+}
+
+#[test]
+fn sample_drives_skips_network_drives_before_querying_free_space() {
+    const DRIVE_FIXED: u32 = 3;
+    // C: and D: are fixed disks; Z: is a mapped network share; E: is absent.
+    let mask = (1 << 2) | (1 << 3) | (1 << (b'Z' - b'A'));
+    let letters = model::sampleable_drive_letters(mask, |letter| {
+        if letter == 'Z' {
+            model::DRIVE_TYPE_REMOTE
+        } else {
+            DRIVE_FIXED
+        }
+    });
+    assert_eq!(letters, vec!['C', 'D']);
 }

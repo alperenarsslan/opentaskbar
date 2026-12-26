@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — Dok dla Windows, jak na macOS." width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: Dok dla Windows, jak na macOS." width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar zastępuje pasek zadań Windows pływającym rzędem ikon aplikacji. Najedź na ikonę, a urośnie; kliknij, a aplikacja się otworzy. Działa w Windows 10 i 11 i jest dostępny również w Microsoft Store. Użyj instalatora MSI, aby umieścić go w dowolnym folderze, albo po prostu uruchom przenośny EXE — żadna z opcji nie wymaga uprawnień administratora.
+OpenTaskbar zastępuje pasek zadań Windows pływającym rzędem ikon aplikacji. Najedź na ikonę, a urośnie; kliknij, a aplikacja się otworzy. Działa w Windows 10 i 11 i jest dostępny również w Microsoft Store. Użyj instalatora MSI, aby umieścić go w dowolnym folderze, albo po prostu uruchom przenośny EXE, żadna z opcji nie wymaga uprawnień administratora.
 
 ## Co z nim możesz robić
 
@@ -31,7 +31,7 @@ OpenTaskbar zastępuje pasek zadań Windows pływającym rzędem ikon aplikacji.
 - **Trzymaj aplikacje pod ręką.** Przeciągnij aplikację na dok, aby ją przypiąć. Przesuwaj ikony, łącz powiązane aplikacje w grupę lub utwórz stos folderów. Przeciągnij ikonę z doku, aby ją odczepić.
 - **Sięgaj po elementy sterowania Windows.** Start, Szukaj, Widok zadań i Kosz mają własne przyciski. Daj ikonom Start, Szukaj i Widok zadań własne kolory lub zostaw je dopasowane do motywu. Kosz ma ten sam rozmiar co ikony aplikacji i powiększa się oraz animuje jak one. Kliknij aplikację prawym przyciskiem, aby zobaczyć jej listę szybkiego dostępu Windows (przypięte zadania i ostatnie pliki).
 - **Ukrywaj, kiedy chcesz.** Wybierz, czy ma być zawsze widoczny, ukrywać się, gdy okno go zakrywa, czy pojawiać się dopiero po przesunięciu myszy do jego krawędzi. Ustępuje też miejscom pełnoekranowych gier i filmów.
-- **Zrób go swoim.** Przenieś go na dół, lewą lub prawą krawędź ekranu; zmień rozmiar, narożniki i przezroczystość; wybierz jeden z dwunastu motywów kolorystycznych lub dodaj własny. Zrób dok znacznie mniejszy lub większy, wymiaruj jego ikony osobno i zbliż je do siebie — zobacz [Dostosuj swój dok](#dostosuj-swój-dok). Możesz nawet zmienić ikony aplikacji — zobacz [Motywy](docs/guides/themes.md).
+- **Zrób go swoim.** Przenieś go na dół, lewą lub prawą krawędź ekranu; zmień rozmiar, narożniki i przezroczystość; wybierz jeden z dwunastu motywów kolorystycznych lub dodaj własny. Zrób dok znacznie mniejszy lub większy, wymiaruj jego ikony osobno i zbliż je do siebie, zobacz [Dostosuj swój dok](#dostosuj-swój-dok). Możesz nawet zmienić ikony aplikacji, zobacz [Motywy](docs/guides/themes.md).
 - **Animuj ikony.** Dostosuj skalę powiększenia ikon i wybierz, co się dzieje przy wskazaniu, otwarciu, przywracaniu lub zamykaniu aplikacji albo gdy aplikacja wymaga uwagi.
 - **Zobacz przydatne rzeczy jednym spojrzeniem.** W katalogu występuje 62 wbudowane widżety (łącznie 65, w tym pomocnicy tylko dla doku Folder Stacks i App Groups oraz akcja powłoki Pokaż pulpit), w tym zegar i data, pogoda, postęp dnia, stoper, odliczanie, statystyki systemu, prędkość sieci, bateria, bateria Bluetooth, pamięć, dziewięciu dostawców limitów AI, multimedia, dźwięk, szybkie ustawienia, układ klawiatury, skupienie i zrzut ekranu. Możesz też [dodać własne widżety](docs/guides/custom-widgets.md) ładowane dynamicznie. Włącz **Kompaktowe użycie AI**, aby każdy limit AI skurczył się do logo i tego, co zostało z limitu 5 godzin; wskaż go, aby rozwinąć. **Kompaktowe multimedia** robi to samo dla widżetu multimediów: kurczy się do okładki albumu i fali dźwiękowej podążającej za muzyką, a otwiera się do tytułu, wykonawcy i pozostałego czasu.
 - **Wykorzystaj cały ekran.** Z dokiem na dole zmaksymalizowane okna kończą się tuż u jego góry, nawet gdy dok jest krótszy niż pasek zadań Windows, i podążają za nim przy zmianie rozmiaru.
@@ -89,7 +89,7 @@ Samo okno Ustawień ma płaski, neutralny wygląd: małe narożniki, szare kolor
 1. Przejdź na [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) i pobierz instalator MSI: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (większość PC) lub [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (Windows 32-bitowy).
 2. Kliknij dwukrotnie i wybierz dowolny folder na stronie **Destination Folder**. Instaluje się tylko dla Twojego użytkownika, dodaje skrót w menu Start i można go usunąć z Ustawienia → Aplikacje. Nie wymaga uprawnień administratora ani dodatkowego oprogramowania.
 
-Wolisz nic nie instalować? Pobierz [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (lub wersję x86) i kliknij dwukrotnie — działa tam, gdzie go umieścisz. Wersja przenośna sama sprawdza nowe wersje. Wydania zawierają też przenośny ZIP, gotowy do Store pakiet MSIX oraz `checksums.txt` (SHA-256) do weryfikacji.
+Wolisz nic nie instalować? Pobierz [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (lub wersję x86) i kliknij dwukrotnie, działa tam, gdzie go umieścisz. Wersja przenośna sama sprawdza nowe wersje. Wydania zawierają też przenośny ZIP, gotowy do Store pakiet MSIX oraz `checksums.txt` (SHA-256) do weryfikacji.
 
 Potrzebujesz Windows 10 (wersja 2004 lub nowsza) albo Windows 11. Zobacz [Instalacja](docs/guides/installing.md), aby poznać transformacje językowe, ciche wdrażanie i uwagi dotyczące menedżerów pakietów. Wszystkie oficjalne kanały i status katalogów firm trzecich znajdziesz w [Dystrybucja i dostępność](docs/guides/distribution.md).
 
@@ -97,12 +97,12 @@ Aby zmienić język lub wygląd, otwórz **Ustawienia → Wygląd**. Dostępnych
 
 ## Prywatność i licencja
 
-OpenTaskbar nie zbiera o Tobie żadnych informacji. Wersja przenośna domyślnie sprawdza aktualizacje; wyłącz to w Ustawieniach, jeśli nie chcesz sprawdzania. W przeciwnym razie łączy się z internetem tylko, gdy włączysz funkcję, która tego wymaga, np. pogodę, a Twoje dane uwierzytelniające pozostają na Twoim komputerze. Zobacz [PRIVACY.md](PRIVACY.md). Jest darmowy na licencji MIT — zobacz [LICENSE](LICENSE).
+OpenTaskbar nie zbiera o Tobie żadnych informacji. Wersja przenośna domyślnie sprawdza aktualizacje; wyłącz to w Ustawieniach, jeśli nie chcesz sprawdzania. W przeciwnym razie łączy się z internetem tylko, gdy włączysz funkcję, która tego wymaga, np. pogodę, a Twoje dane uwierzytelniające pozostają na Twoim komputerze. Zobacz [PRIVACY.md](PRIVACY.md). Jest darmowy na licencji MIT, zobacz [LICENSE](LICENSE).
 
 <details>
 <summary><strong>Szczegóły techniczne (dla programistów)</strong></summary>
 
-Wersja **v0.3.6-stable** (kanał stabilny; wydania deweloperskie używają `vX.Y.Z-<8-znakowy SHA Git HEAD>`). Korzeń repozytorium jest workspace'em Cargo; wszystkie poniższe polecenia uruchamiaj z niego.
+Wersja **v0.3.8-stable** (kanał stabilny; wydania deweloperskie używają `vX.Y.Z-<8-znakowy SHA Git HEAD>`). Korzeń repozytorium jest workspace'em Cargo; wszystkie poniższe polecenia uruchamiaj z niego.
 
 ### Budowanie i sprawdzanie
 

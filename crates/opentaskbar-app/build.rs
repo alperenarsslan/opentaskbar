@@ -24,14 +24,26 @@ fn main() {
     println!("cargo:rustc-env=OT_DISPLAY_VERSION=v{version}");
     println!("cargo:rerun-if-changed=resources/opentaskbar.exe.manifest");
     println!("cargo:rerun-if-changed=resources/OpenTaskBar.ico");
+    println!("cargo:rerun-if-changed=src/dock/genie.hlsl");
+    println!("cargo:rustc-check-cfg=cfg(genie_precompiled)");
 
     if env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+        let manifest_dir =
+            PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+        // Precompile genie.hlsl with fxc.exe when available so OpenTaskBar.exe
+        // never links or loads the 4.5 MiB d3dcompiler_47.dll at startup.
+        if compile_genie_shaders(&manifest_dir, &out_dir) {
+            println!("cargo:rustc-cfg=genie_precompiled");
+        }
+        // Reserve an 8 MiB main-thread stack on MSVC so deeply nested GPUI settings
+        // modals and dropdown popovers never overflow Windows' default 1 MiB stack.
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg-bin=OpenTaskBar=/STACK:8388608");
+        }
         // Generate the resource script so VERSIONINFO always matches the
         // workspace version (Properties > Details showed blank/gray fields
         // without it, issues #411/#416).
-        let manifest_dir =
-            PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-        let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
         let numeric: Vec<u32> = version
             .trim_start_matches('v')
             .chars()
@@ -99,4 +111,60 @@ fn main() {
             .manifest_optional()
             .unwrap();
     }
+}
+
+fn find_fxc() -> Option<PathBuf> {
+    if let Ok(path) = env::var("FXC") {
+        let candidate = PathBuf::from(path);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86") => "x86",
+        _ => "x64",
+    };
+    let kits_bin = PathBuf::from(r"C:\Program Files (x86)\Windows Kits\10\bin");
+    let mut versions: Vec<PathBuf> = std::fs::read_dir(&kits_bin)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    versions.sort();
+    for version in versions.into_iter().rev() {
+        let fxc = version.join(arch).join("fxc.exe");
+        if fxc.is_file() {
+            return Some(fxc);
+        }
+    }
+    None
+}
+
+fn compile_genie_shaders(manifest_dir: &std::path::Path, out_dir: &std::path::Path) -> bool {
+    let Some(fxc) = find_fxc() else {
+        println!("cargo:warning=fxc.exe not found; genie shader precompilation skipped");
+        return false;
+    };
+    let hlsl = manifest_dir.join("src").join("dock").join("genie.hlsl");
+    let vs_out = out_dir.join("genie_vs.cso");
+    let ps_out = out_dir.join("genie_ps.cso");
+    for (entry, profile, out) in [("vertex", "vs_4_0", &vs_out), ("pixel", "ps_4_0", &ps_out)] {
+        let status = std::process::Command::new(&fxc)
+            .args(["/nologo", "/O3", "/T", profile, "/E", entry, "/Fo"])
+            .arg(out)
+            .arg(&hlsl)
+            .status();
+        match status {
+            Ok(s) if s.success() => {}
+            _ => {
+                println!(
+                    "cargo:warning=fxc.exe failed compiling {entry} ({profile}); genie shader precompilation skipped"
+                );
+                return false;
+            }
+        }
+    }
+    true
 }

@@ -23,6 +23,12 @@ pub fn to_app_icon(icon: MenuIcon) -> Option<AppIcon> {
         MenuIcon::ChevronLeft => AppIcon::ChevronLeft,
         MenuIcon::ChevronRight => AppIcon::ChevronRight,
         MenuIcon::Layers => AppIcon::Layers,
+        MenuIcon::Profile => AppIcon::Profile,
+        MenuIcon::Group => AppIcon::Group,
+        MenuIcon::EditDock => AppIcon::NavDock,
+        MenuIcon::Tray => AppIcon::TrayChevron,
+        MenuIcon::Drive => AppIcon::Drive,
+        MenuIcon::SignOut => AppIcon::SignOut,
         MenuIcon::Bell => AppIcon::Bell,
         MenuIcon::Focus => AppIcon::Moon,
     })
@@ -303,7 +309,7 @@ pub fn invoke_native_app_command(target_hwnd: usize, command_id: u32) -> bool {
 }
 
 /// Translates a pane-local row rect into screen coordinates using the pane's
-/// own stored rect — no `GetWindowRect`/`WindowFromPoint` round trip needed.
+/// own stored rect, no `GetWindowRect`/`WindowFromPoint` round trip needed.
 pub fn screen_row_rect(pane_rect: &RECT, row_rect: &RECT) -> RECT {
     RECT {
         left: pane_rect.left + row_rect.left,
@@ -318,7 +324,7 @@ pub fn screen_row_rect(pane_rect: &RECT, row_rect: &RECT) -> RECT {
 ///
 /// The pointer is kept alive while it is over the parent submenu row, the
 /// horizontal bridge to the submenu, or the submenu pane itself. During grace,
-/// the whole parent pane is also considered "in transit" — this covers the
+/// the whole parent pane is also considered "in transit", this covers the
 /// padding strip between the row rect and the submenu's left edge, where the
 /// parent receives `WM_MOUSEMOVE` with no hovered row before the pointer ever
 /// reaches the submenu HWND. Outside those rects the submenu closes promptly.

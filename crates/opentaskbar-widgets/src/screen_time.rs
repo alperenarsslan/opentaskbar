@@ -464,6 +464,36 @@ pub struct ScreenTimeTracker {
     cached_pill_top3: [String; 3],
 }
 
+/// Self-contained snapshot written outside the tracker mutex.
+pub struct PendingScreenTimeFlush {
+    pub storage_path: PathBuf,
+    pub today: Option<CivilDate>,
+    pub store: ScreenTimeStore,
+}
+
+/// Writes a snapshot captured by [`ScreenTimeTracker::take_due_flush`] under
+/// the cross-process settings write lock, honoring any newer `reset_seq` on disk.
+pub fn write_pending_flush(pending: &PendingScreenTimeFlush) -> io::Result<bool> {
+    let _lock = opentaskbar_core::settings::lock_settings_write(&pending.storage_path)?;
+    if let Ok(disk) = load_from(&pending.storage_path)
+        && disk.reset_seq > pending.store.reset_seq
+    {
+        return Ok(false);
+    }
+    save_to(&pending.storage_path, &pending.store)?;
+    Ok(true)
+}
+
+/// Submits a background flush on the shared telemetry worker pool.
+pub fn schedule_background_flush(
+    pending: PendingScreenTimeFlush,
+    on_complete: impl FnOnce(io::Result<bool>) + Send + 'static,
+) -> io::Result<()> {
+    crate::telemetry::worker_pool::submit(Box::new(move || {
+        on_complete(write_pending_flush(&pending));
+    }))
+}
+
 impl ScreenTimeTracker {
     /// Opens (or initializes) a tracker backed by `storage_path`, pruning entries
     /// older than 7 days relative to `today`.
@@ -547,6 +577,8 @@ impl ScreenTimeTracker {
     }
 
     /// Records a foreground window switch from `EVENT_SYSTEM_FOREGROUND`.
+    /// Call [`Self::take_due_flush`] after releasing any tracker mutex so disk
+    /// writes run off the UI thread.
     pub fn on_foreground_change(
         &mut self,
         app: Option<ForegroundApp>,
@@ -557,11 +589,12 @@ impl ScreenTimeTracker {
     ) {
         self.advance_to(mono, date, secs_since_midnight, idle_ms);
         self.active_app = app;
-        self.maybe_flush_batched(mono);
     }
 
     /// Updates active accounting on an existing dock tick without polling foreground
     /// windows. Returns `true` when the dock pill's visible summary changed.
+    /// Call [`Self::take_due_flush`] after releasing any tracker mutex so disk
+    /// writes run off the UI thread.
     pub fn observe_activity(
         &mut self,
         mono: Instant,
@@ -571,8 +604,40 @@ impl ScreenTimeTracker {
     ) -> bool {
         let prev_pill = self.pill_revision;
         self.advance_to(mono, date, secs_since_midnight, idle_ms);
-        self.maybe_flush_batched(mono);
         self.pill_revision != prev_pill
+    }
+
+    /// Snapshots pending dirty state when the batched flush interval elapsed,
+    /// clearing the dirty bit optimistically so callers can write to disk after
+    /// dropping the tracker lock.
+    #[must_use]
+    pub fn take_due_flush(&mut self, mono: Instant) -> Option<PendingScreenTimeFlush> {
+        if !self.dirty {
+            return None;
+        }
+        let anchor = self.dirty_since.or(self.last_flush);
+        let due = anchor.is_some_and(|at| mono.saturating_duration_since(at) >= FLUSH_INTERVAL);
+        if !due {
+            return None;
+        }
+        if let Some(today) = self.last_date {
+            self.store.prune_to_window(today);
+        }
+        let snapshot = self.store.clone();
+        self.dirty = false;
+        self.dirty_since = None;
+        self.last_flush = Some(mono);
+        Some(PendingScreenTimeFlush {
+            storage_path: self.storage_path.clone(),
+            today: self.last_date,
+            store: snapshot,
+        })
+    }
+
+    /// Marks the tracker dirty again after an off-lock background flush failed.
+    pub fn note_flush_failed(&mut self, mono: Instant) {
+        self.dirty = true;
+        self.dirty_since = Some(mono);
     }
 
     /// Handles session lock / unlock (`WM_WTSSESSION_CHANGE`). Flushes on lock.
@@ -741,18 +806,6 @@ impl ScreenTimeTracker {
         if !self.dirty {
             self.dirty = true;
             self.dirty_since = Some(mono);
-        }
-    }
-
-    fn maybe_flush_batched(&mut self, mono: Instant) {
-        if !self.dirty {
-            return;
-        }
-        let anchor = self.dirty_since.or(self.last_flush);
-        let due = anchor.is_some_and(|at| mono.saturating_duration_since(at) >= FLUSH_INTERVAL);
-        if due && let Err(err) = self.flush_now(mono) {
-            self.dirty_since = Some(mono);
-            opentaskbar_core::log::warn(format!("Screen time: batched save failed: {err}"));
         }
     }
 

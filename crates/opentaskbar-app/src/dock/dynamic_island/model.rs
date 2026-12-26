@@ -66,6 +66,22 @@ impl DynamicIslandManager {
         }
     }
 
+    /// Finishes painting any visible island whose pages stayed stale while a
+    /// modal menu/flyout guard was held.
+    pub(crate) fn render_pending_after_modal(&mut self) {
+        if is_modal_flyout_active() {
+            return;
+        }
+        for win in self.windows.values_mut() {
+            if win.is_visible
+                && !win.page_ids.is_empty()
+                && win.page_keys.iter().any(String::is_empty)
+            {
+                win.render_all();
+            }
+        }
+    }
+
     /// Stops or restarts every island with the dock's session-lock / display-off state.
     pub fn set_suspended(&mut self, suspended: bool) {
         self.suspended = suspended;

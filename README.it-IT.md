@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — Un dock per Windows, come quello su macOS." width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: Un dock per Windows, come quello su macOS." width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -31,7 +31,7 @@ OpenTaskbar sostituisce la barra delle applicazioni di Windows con una fila flot
 - **Tieni le app a portata di mano.** Trascina un’app sul dock per fissarla. Sposta le icone, raggruppa app correlate o crea una pila di cartelle. Trascina un’icona fuori dal dock per sfissarla.
 - **Raggiungi i controlli di Windows.** Start, Cerca, Visualizzazione attività e Cestino hanno pulsanti propri. Dai a Start, Cerca e Visualizzazione attività colori propri, o lasciali abbinati al tema. Il Cestino ha la stessa dimensione delle icone delle app e si ingrandisce e anima come loro. Fai clic destro su un’app per vedere la sua Jump List di Windows (attività fissate e file recenti).
 - **Nascondilo quando vuoi.** Scegli di tenerlo sempre visibile, nasconderlo quando una finestra lo copre, o mostrarlo solo quando sposti il mouse sul bordo. Si fa anche da parte per giochi e video a schermo intero.
-- **Rendilo tuo.** Spostalo in fondo, a sinistra o a destra dello schermo; cambia dimensione, angoli e trasparenza; scegli uno dei dodici temi colore o aggiungi il tuo. Rendi il dock molto più piccolo o più grande, dimensiona le sue icone separatamente e avvicinale — vedi [Personalizza il dock](#personalizza-il-dock). Puoi cambiare anche le icone delle app — vedi [Temi](docs/guides/themes.md).
+- **Rendilo tuo.** Spostalo in fondo, a sinistra o a destra dello schermo; cambia dimensione, angoli e trasparenza; scegli uno dei dodici temi colore o aggiungi il tuo. Rendi il dock molto più piccolo o più grande, dimensiona le sue icone separatamente e avvicinale, vedi [Personalizza il dock](#personalizza-il-dock). Puoi cambiare anche le icone delle app, vedi [Temi](docs/guides/themes.md).
 - **Anima le tue icone.** Regola quanto si ingrandiscono le icone e scegli cosa succede quando punti, apri, ripristini o chiudi un’app, o quando chiede attenzione.
 - **Vedi cose utili a colpo d’occhio.** Nel catalogo compaiono 62 widget integrati (65 in totale, comprese le aiutanti solo per il dock Folder Stacks e App Groups e l’azione shell Mostra desktop), tra cui orologio e data, meteo, avanzamento del giorno, cronometro, conto alla rovescia, statistiche di sistema, velocità di rete, batteria, batteria Bluetooth, archiviazione, nove provider di quote IA, media, audio, impostazioni rapide, layout di tastiera, focus e screenshot. Puoi anche [aggiungere widget personalizzati](docs/guides/custom-widgets.md), caricati dinamicamente. Attiva **Uso IA compatto** per ridurre ogni quota IA al suo logo e a quanto resta del limite di 5 ore; puntaci sopra per espanderlo. **Media compatto** fa lo stesso per il widget media: si riduce alla copertina dell’album e a un’onda sonora che si muove con la musica, e si apre a titolo, artista e tempo rimasto.
 - **Usa tutto lo schermo.** Con il dock in basso, le finestre massimizzate finiscono proprio sulla sua sommità, anche quando il dock è più corto della barra di Windows, e lo seguono quando lo ridimensioni.
@@ -97,12 +97,12 @@ Per cambiare lingua o aspetto, apri **Impostazioni → Aspetto**. Ci sono 25 lin
 
 ## Privacy e licenza
 
-OpenTaskbar non raccoglie nulla su di te. La build portatile controlla gli aggiornamenti per impostazione predefinita; disattiva il controllo nelle Impostazioni se non lo vuoi. Altrimenti va online solo quando attivi una funzione che ne ha bisogno, come il meteo, e le tue credenziali restano sul tuo computer. Vedi [PRIVACY.md](PRIVACY.md). È gratuito con licenza MIT — vedi [LICENSE](LICENSE).
+OpenTaskbar non raccoglie nulla su di te. La build portatile controlla gli aggiornamenti per impostazione predefinita; disattiva il controllo nelle Impostazioni se non lo vuoi. Altrimenti va online solo quando attivi una funzione che ne ha bisogno, come il meteo, e le tue credenziali restano sul tuo computer. Vedi [PRIVACY.md](PRIVACY.md). È gratuito con licenza MIT, vedi [LICENSE](LICENSE).
 
 <details>
 <summary><strong>Dettagli tecnici (per sviluppatori)</strong></summary>
 
-Versione **v0.3.6-stable** (canale stabile; le release di sviluppo usano `vX.Y.Z-<SHA Git HEAD di 8 caratteri>`). La radice del repository è un workspace Cargo; esegui tutti i comandi seguenti da lì.
+Versione **v0.3.8-stable** (canale stabile; le release di sviluppo usano `vX.Y.Z-<SHA Git HEAD di 8 caratteri>`). La radice del repository è un workspace Cargo; esegui tutti i comandi seguenti da lì.
 
 ### Compilare e verificare
 

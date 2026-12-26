@@ -176,12 +176,12 @@ pub trait BrightnessBackend: Send + Sync {
     fn set_brightness(&self, id: &str, level: u8) -> Result<(), BrightnessError>;
 }
 
-/// One-shot synchronous monitor enumeration (blocking I2C/WMI — call off the UI thread only).
+/// One-shot synchronous monitor enumeration (blocking I2C/WMI, call off the UI thread only).
 pub fn enumerate_monitors() -> Vec<MonitorBrightness> {
     global_backend().enumerate_monitors()
 }
 
-/// One-shot synchronous brightness write (blocking I2C/WMI — call off the UI thread only).
+/// One-shot synchronous brightness write (blocking I2C/WMI, call off the UI thread only).
 pub fn set_brightness(id: &str, level: u8) -> Result<(), BrightnessError> {
     global_backend().set_brightness(id, level)
 }
@@ -675,7 +675,26 @@ impl BrightnessBackend for Win32BrightnessBackend {
             guard.get(&id_key).cloned()
         };
         if let Some(instance_name) = wmi_instance {
-            return set_wmi_brightness(&instance_name, clamped_level);
+            return set_wmi_brightness_with_retry(
+                &instance_name,
+                clamped_level,
+                set_wmi_brightness,
+                || {
+                    // A display topology change can invalidate the cached WMI
+                    // instance name, so `WmiSetBrightness` fails with
+                    // WBEM_E_NOT_FOUND ("the instance name passed was not
+                    // recognized as valid"). Refresh the map and retry once while
+                    // this display still maps to an instance; a gone monitor or an
+                    // unavailable WMI service yields no fresh name and keeps the
+                    // original error.
+                    let _ = self.enumerate_monitors();
+                    let guard = self
+                        .wmi_instances
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    guard.get(&id_key).cloned()
+                },
+            );
         }
         if id_key.starts_with("wmi:") {
             return Err(BrightnessError::MonitorNotFound);
@@ -1412,6 +1431,28 @@ fn query_wmi_brightness() -> Result<Vec<WmiMonitorEntry>, BrightnessError> {
 
         Ok(entries)
     })
+}
+
+/// Writes the WMI brightness for `instance_name`, refreshing the cached instance
+/// name once when the first write fails. A display topology change can invalidate
+/// the cached name, so `WmiSetBrightness` fails with WBEM_E_NOT_FOUND; re-running
+/// `refresh` (which re-enumerates monitors) and retrying recovers the join. The
+/// write and refresh steps are injected so the retry policy stays testable
+/// without live WMI hardware.
+fn set_wmi_brightness_with_retry(
+    instance_name: &str,
+    level: u8,
+    mut write: impl FnMut(&str, u8) -> Result<(), BrightnessError>,
+    refresh: impl FnOnce() -> Option<String>,
+) -> Result<(), BrightnessError> {
+    let first = write(instance_name, level);
+    if first.is_ok() {
+        return Ok(());
+    }
+    match refresh() {
+        Some(name) => write(&name, level),
+        None => first,
+    }
 }
 
 fn set_wmi_brightness(instance_name: &str, level: u8) -> Result<(), BrightnessError> {

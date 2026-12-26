@@ -10,9 +10,10 @@ use windows::Graphics::Capture::{
 };
 use windows::Graphics::DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat};
 use windows::Win32::Foundation::{HMODULE, HWND, RECT};
+#[cfg(not(genie_precompiled))]
+use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-    Fxc::D3DCompile, ID3DBlob,
+    D3D_DRIVER_TYPE_WARP, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::{
@@ -23,7 +24,9 @@ use windows::Win32::System::WinRT::{
     Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
     Graphics::Capture::IGraphicsCaptureItemInterop,
 };
-use windows::core::{BOOL, Error, IInspectable, Interface, PCSTR, Result, factory, s, w};
+use windows::core::{BOOL, Error, IInspectable, Interface, Result, factory, w};
+#[cfg(not(genie_precompiled))]
+use windows::core::{PCSTR, s};
 use windows_sys::Win32::{
     Foundation::{RECT as RawRect, SIZE},
     Graphics::Dwm::{
@@ -41,7 +44,12 @@ use windows_sys::Win32::{
 };
 
 const FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+#[cfg(not(genie_precompiled))]
 const SHADER: &str = include_str!("../genie.hlsl");
+#[cfg(genie_precompiled)]
+const GENIE_VS_CSO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/genie_vs.cso"));
+#[cfg(genie_precompiled)]
+const GENIE_PS_CSO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/genie_ps.cso"));
 
 fn smoothstep_cpu(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
@@ -122,35 +130,90 @@ fn missing<T>(value: Option<T>) -> Result<T> {
     value.ok_or_else(|| Error::from_hresult(windows::Win32::Foundation::E_POINTER))
 }
 
+#[cfg(not(genie_precompiled))]
 fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
-    let mut blob = None;
-    let mut diagnostic = None;
-    // SAFETY: source is a static UTF-8 buffer, both names are terminated and the out slot is live.
-    let compiled = unsafe {
-        D3DCompile(
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    type D3DCompileFn = unsafe extern "system" fn(
+        src_data: *const core::ffi::c_void,
+        src_data_size: usize,
+        source_name: *const u8,
+        defines: *const core::ffi::c_void,
+        include: *const core::ffi::c_void,
+        entrypoint: *const u8,
+        target: *const u8,
+        flags1: u32,
+        flags2: u32,
+        code: *mut *mut core::ffi::c_void,
+        error_msgs: *mut *mut core::ffi::c_void,
+    ) -> i32;
+
+    static D3D_COMPILE: std::sync::OnceLock<Option<D3DCompileFn>> = std::sync::OnceLock::new();
+    let d3d_compile = (*D3D_COMPILE.get_or_init(|| {
+        let name: Vec<u16> = "d3dcompiler_47.dll\0".encode_utf16().collect();
+        // SAFETY: System32-only search avoids DLL hijacking; the loaded module stays
+        // resident for the process lifetime so the function pointer remains valid.
+        unsafe {
+            let module = LoadLibraryExW(
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
+            if module.is_null() {
+                return None;
+            }
+            let proc = GetProcAddress(module, c"D3DCompile".as_ptr().cast())?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                D3DCompileFn,
+            >(proc))
+        }
+    }))
+    .ok_or_else(|| Error::from_hresult(windows::Win32::Foundation::E_FAIL))?;
+
+    let mut blob: *mut core::ffi::c_void = std::ptr::null_mut();
+    let mut diagnostic: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: source is a static UTF-8 buffer, names are NUL-terminated, and out slots are live.
+    let hr = unsafe {
+        d3d_compile(
             SHADER.as_ptr().cast(),
             SHADER.len(),
-            s!("genie.hlsl"),
-            None,
-            None,
-            entry,
-            target,
+            s!("genie.hlsl").as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            entry.as_ptr(),
+            target.as_ptr(),
             0,
             0,
             &raw mut blob,
-            Some(&raw mut diagnostic),
+            &raw mut diagnostic,
         )
     };
-    if let Err(error) = compiled {
-        if let Some(diagnostic) = diagnostic {
-            let message = String::from_utf8_lossy(bytecode(&diagnostic));
-            return Err(Error::new(error.code(), message.trim_end_matches('\0')));
-        }
-        return Err(error);
+    if hr < 0 {
+        let message = if !diagnostic.is_null() {
+            // SAFETY: returned COM blob pointer is owned here and released via `from_raw`.
+            let err_blob = unsafe { ID3DBlob::from_raw(diagnostic) };
+            String::from_utf8_lossy(bytecode(&err_blob))
+                .trim_end_matches('\0')
+                .to_owned()
+        } else {
+            String::new()
+        };
+        return Err(Error::new(windows::core::HRESULT(hr), message));
     }
-    missing(blob)
+    if !diagnostic.is_null() {
+        // SAFETY: release unused warning blob.
+        let _ = unsafe { ID3DBlob::from_raw(diagnostic) };
+    }
+    if blob.is_null() {
+        return Err(Error::from_hresult(windows::Win32::Foundation::E_POINTER));
+    }
+    // SAFETY: ownership transfers from `D3DCompile` to `ID3DBlob`.
+    Ok(unsafe { ID3DBlob::from_raw(blob) })
 }
 
+#[cfg(not(genie_precompiled))]
 fn bytecode(blob: &ID3DBlob) -> &[u8] {
     // SAFETY: a successful compiler result owns the bytecode for the lifetime of the blob.
     unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
@@ -195,42 +258,32 @@ pub(super) struct Gpu {
 
 impl Gpu {
     pub(super) fn new() -> Result<Self> {
-        let mut device = None;
-        let mut context = None;
-        // SAFETY: both out slots are live; try hardware first, then fall back to WARP
-        // on virtual/headless/legacy display drivers.
-        let hardware = unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&raw mut device),
-                None,
-                Some(&raw mut context),
-            )
-        };
-        if hardware.is_err() {
-            device = None;
-            context = None;
-            // SAFETY: both out slots are live; software WARP device fallback.
-            unsafe {
-                D3D11CreateDevice(
-                    None,
-                    D3D_DRIVER_TYPE_WARP,
-                    HMODULE::default(),
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&raw mut device),
-                    None,
-                    Some(&raw mut context),
-                )?;
-            }
-        }
-        let device = missing(device)?;
+        // Reuse the process-wide D3D11 device so Genie does not spin up a
+        // second GPU driver context and dozens of duplicate worker threads.
+        let (device, context) =
+            if let Ok(shared) = opentaskbar_design::spatial_glass::shared_d3d11_device() {
+                // SAFETY: `shared` is a live D3D11 device owned by the process pool.
+                let ctx = unsafe { shared.GetImmediateContext()? };
+                (shared, ctx)
+            } else {
+                let mut device = None;
+                let mut context = None;
+                // SAFETY: both out slots are live; software WARP device fallback.
+                unsafe {
+                    D3D11CreateDevice(
+                        None,
+                        D3D_DRIVER_TYPE_WARP,
+                        HMODULE::default(),
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        None,
+                        D3D11_SDK_VERSION,
+                        Some(&raw mut device),
+                        None,
+                        Some(&raw mut context),
+                    )?;
+                }
+                (missing(device)?, missing(context)?)
+            };
         // WGC's `CreateFreeThreaded` accesses the underlying DXGI/D3D11 device
         // from WinRT threadpool workers concurrently with our own context calls.
         if let Ok(multithread) = device.cast::<ID3D11Multithread>() {
@@ -243,12 +296,19 @@ impl Gpu {
         let allow_tearing = query_allow_tearing(&device);
         let mut vertex = None;
         let mut pixel = None;
-        let vs = compile(s!("vertex"), s!("vs_4_0"))?;
-        let ps = compile(s!("pixel"), s!("ps_4_0"))?;
-        // SAFETY: both bytecode blobs and output slots live for the duration of these calls.
+        #[cfg(genie_precompiled)]
+        let (vs_bytes, ps_bytes) = (GENIE_VS_CSO, GENIE_PS_CSO);
+        #[cfg(not(genie_precompiled))]
+        let (vs, ps) = (
+            compile(s!("vertex"), s!("vs_4_0"))?,
+            compile(s!("pixel"), s!("ps_4_0"))?,
+        );
+        #[cfg(not(genie_precompiled))]
+        let (vs_bytes, ps_bytes) = (bytecode(&vs), bytecode(&ps));
+        // SAFETY: both bytecode slices and output slots live for the duration of these calls.
         unsafe {
-            device.CreateVertexShader(bytecode(&vs), None, Some(&raw mut vertex))?;
-            device.CreatePixelShader(bytecode(&ps), None, Some(&raw mut pixel))?;
+            device.CreateVertexShader(vs_bytes, None, Some(&raw mut vertex))?;
+            device.CreatePixelShader(ps_bytes, None, Some(&raw mut pixel))?;
         }
         let mut scissor_state = None;
         // SAFETY: the descriptor is plain data; the state is used only to
@@ -272,7 +332,7 @@ impl Gpu {
         }
         Ok(Self {
             device,
-            context: Mutex::new(missing(context)?),
+            context: Mutex::new(context),
             vertex: missing(vertex)?,
             pixel: missing(pixel)?,
             scissor_state: missing(scissor_state)?,
@@ -1417,8 +1477,16 @@ mod tests {
 
     #[test]
     fn genie_shaders_compile() -> Result<()> {
-        compile(s!("vertex"), s!("vs_4_0"))?;
-        compile(s!("pixel"), s!("ps_4_0"))?;
+        #[cfg(genie_precompiled)]
+        {
+            assert!(GENIE_VS_CSO.starts_with(b"DXBC"));
+            assert!(GENIE_PS_CSO.starts_with(b"DXBC"));
+        }
+        #[cfg(not(genie_precompiled))]
+        {
+            compile(s!("vertex"), s!("vs_4_0"))?;
+            compile(s!("pixel"), s!("ps_4_0"))?;
+        }
         Ok(())
     }
 

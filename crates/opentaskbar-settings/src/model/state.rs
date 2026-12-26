@@ -133,6 +133,44 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_inner(
+            settings,
+            settings_unreadable,
+            settings_window_size,
+            window,
+            cx,
+            false,
+            None,
+        )
+    }
+
+    pub(crate) fn new_isolated_preview(
+        settings: DockSettings,
+        initial_page: SettingsPage,
+        settings_window_size: gpui::Size<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_inner(
+            settings,
+            None,
+            settings_window_size,
+            window,
+            cx,
+            true,
+            Some(initial_page),
+        )
+    }
+
+    fn new_inner(
+        settings: DockSettings,
+        settings_unreadable: Option<opentaskbar_core::settings::UnreadableSettings>,
+        settings_window_size: gpui::Size<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        isolated_preview: bool,
+        forced_page: Option<SettingsPage>,
+    ) -> Self {
         fonts::apply_settings(&settings);
         sync_from_settings(&settings);
         let focus = cx.focus_handle();
@@ -146,6 +184,7 @@ impl SettingsView {
             ("hint-drawer-", 4),
             ("hint-animations-mag-", 4),
             ("hint-animations-card-", 8),
+            ("hint-glass-", 8),
             ("hint-opacity-", 5),
         ] {
             hint_ids.extend((0..count).map(|index| format!("{prefix}{index}")));
@@ -189,22 +228,17 @@ impl SettingsView {
                 opentaskbar_design::windows_palette::system_is_dark()
             }
         };
-        let initial_theme = UiTheme::for_settings_background(
+        let glass_cfg = crate::settings_glass_config(&settings, is_dark);
+        let mut initial_theme = UiTheme::for_settings_background(
             is_dark,
             settings.settings_background,
             settings.settings_opacity,
         )
         .with_focus_visible(false);
+        if glass_cfg.frosted.is_some() {
+            initial_theme = initial_theme.with_frosted_levels(is_dark);
+        }
         crate::plainui_theme::sync_global_theme(&initial_theme, is_dark);
-        let (tint_rgb, rim_rgb) = theme_surface_tint("SettingsBackground", "AccentBrush");
-        let glass_cfg = SpatialGlassConfig::from_settings(
-            &settings,
-            settings.settings_background,
-            settings.settings_opacity,
-            is_dark,
-            false,
-        )
-        .with_theme_tint(tint_rgb, rim_rgb);
         let transparent = crate::needs_transparent_surface(
             glass_cfg.enabled,
             settings.settings_background,
@@ -218,7 +252,9 @@ impl SettingsView {
         #[cfg(not(test))]
         window_chrome::apply_window_chrome(hwnd);
         window_chrome::apply_app_icon(hwnd);
-        window_chrome::mark_settings_window(hwnd);
+        if !isolated_preview {
+            window_chrome::mark_settings_window(hwnd);
+        }
         let initial_glass_hwnd_state = Some((is_dark, glass_cfg.enabled, transparent));
         let mut spatial_glass = if glass_cfg.enabled {
             SpatialGlassHost::attach(hwnd, false, glass_cfg)
@@ -421,6 +457,7 @@ impl SettingsView {
             github_activity_secret_focus,
             github_activity_key_status: None,
             github_activity_repository_status: None,
+            insight_status: None,
             email_accounts,
             email_credentials_present,
             email_client_id_changed,
@@ -465,10 +502,13 @@ impl SettingsView {
                 .collect(),
             ai_identity_page_visible: false,
             ai_refresh_records: widgets::telemetry::ai_provider_refresh_records(),
+            holiday_reports: Vec::new(),
+            holiday_busy: false,
             ai_state_poll_task: None,
             saved_settings: settings.clone(),
             settings,
             widget_previews: None,
+            icon_previews: std::cell::RefCell::new(None),
             widget_runtime,
             custom_widget_errors: HashMap::new(),
             last_rendered_page: initial_page,
@@ -496,6 +536,7 @@ impl SettingsView {
             saved_confirmation_generation: 0,
             saved_confirmation_task: None,
             settings_unreadable,
+            font_downloads: FontDownloads::new(&installed_fonts),
             installed_fonts,
             font_picker: SearchableDropdownState::new(),
             font_picker_focus: cx.focus_handle(),
@@ -503,7 +544,9 @@ impl SettingsView {
             recording_generation: 0,
             hotkey_error: None,
             theme_status: String::new(),
+            appearance_share: crate::pages::themes::AppearanceShare::default(),
             close_confirm_pending: false,
+            isolated_preview,
             stepper_repeat_generation: 0,
             stepper_repeat_task: None,
             stepper_repeat_dirty: false,
@@ -575,14 +618,20 @@ impl SettingsView {
             #[cfg(test)]
             dock_track_test_bounds: std::cell::RefCell::new(HashMap::new()),
         };
-        // Populate countries and the selected (or displayed default) country's
-        // cities in the background; flags are bundled, so the picker needs no
-        // network for images.
-        view.refresh_weather_countries(cx);
-        view.ensure_weather_cities_loaded(cx);
-        view.ensure_prayer_cities_loaded(cx);
-        if let Some(id) = deep_link_widget {
-            view.open_widget_editor(WidgetEditor::Widget(id), cx);
+        if let Some(page) = forced_page {
+            view.page = page;
+            view.last_rendered_page = page;
+        }
+        if !isolated_preview {
+            // Populate countries and the selected (or displayed default) country's
+            // cities in the background; flags are bundled, so the picker needs no
+            // network for images.
+            view.refresh_weather_countries(cx);
+            view.ensure_weather_cities_loaded(cx);
+            view.ensure_prayer_cities_loaded(cx);
+            if let Some(id) = deep_link_widget {
+                view.open_widget_editor(WidgetEditor::Widget(id), cx);
+            }
         }
         cx.on_blur(&view.stepper_edit_focus, window, |view, _, cx| {
             if !view.commit_stepper_edit(cx) {
@@ -590,48 +639,63 @@ impl SettingsView {
             }
         })
         .detach();
-        // A dock context menu can switch profiles while this separate process is inactive.
-        cx.observe_window_activation(window, Self::reload_on_activation)
-            .detach();
-        // Handle native display, theme, and forwarded deep-link messages outside the WndProc.
-        window_chrome::reset_window_change_signal();
-        cx.spawn_in(window, async move |this, cx| {
-            while let Some(changes) = window_chrome::next_window_change().await {
-                if this
-                    .update_in(cx, |view, window, cx| {
-                        if changes.display {
-                            view.refresh_display_monitors(cx);
-                        }
-                        if changes.theme {
-                            view.system_is_dark =
-                                opentaskbar_design::windows_palette::system_is_dark();
-                            let dark = view.resolve_is_dark();
-                            let polarity_changed = view.settings.theme == AppTheme::System
-                                && dark
-                                    != (opentaskbar_design::theme::ThemeManager::effective_theme()
-                                        == AppTheme::Dark);
-                            // Accent changes keep the same polarity, so compare the
-                            // Windows palette as well instead of only light/dark.
-                            let palette_changed =
-                                opentaskbar_design::theme::windows_palette_differs(
-                                    &opentaskbar_design::windows_palette::read_for(dark),
-                                );
-                            if polarity_changed || palette_changed {
-                                sync_from_settings(&view.settings);
-                                cx.notify();
+        if !isolated_preview {
+            // A dock context menu can switch profiles while this separate process is inactive.
+            cx.observe_window_activation(window, Self::reload_on_activation)
+                .detach();
+            // Handle native display, theme, and forwarded deep-link messages outside the WndProc.
+            window_chrome::reset_window_change_signal();
+            cx.spawn_in(window, async move |this, cx| {
+                while let Some(changes) = window_chrome::next_window_change().await {
+                    if this
+                        .update_in(cx, |view, window, cx| {
+                            if changes.display {
+                                view.refresh_display_monitors(cx);
                             }
-                        }
-                        if let Some(link) = changes.deep_link {
-                            view.navigate_deep_link(link, window, cx);
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
+                            if changes.theme {
+                                view.system_is_dark =
+                                    opentaskbar_design::windows_palette::system_is_dark();
+                                let dark = view.resolve_is_dark();
+                                let polarity_changed = view.settings.theme == AppTheme::System
+                                    && dark
+                                        != (opentaskbar_design::theme::ThemeManager::effective_theme()
+                                            == AppTheme::Dark);
+                                // Accent changes keep the same polarity, so compare the
+                                // Windows palette as well instead of only light/dark.
+                                let palette_changed =
+                                    opentaskbar_design::theme::windows_palette_differs(
+                                        &opentaskbar_design::windows_palette::read_for(dark),
+                                    );
+                                // Transparency effects and high contrast change the glass
+                                // without touching the palette.
+                                let glass = crate::settings_glass_config(&view.settings, dark);
+                                let glass_changed = view
+                                    .last_glass_sync
+                                    .is_some_and(|(config, .., live)| {
+                                        config != glass
+                                            || live
+                                                != opentaskbar_design::windows_palette::live_backdrop_available()
+                                    })
+                                    || view
+                                        .last_glass_hwnd_state
+                                        .is_some_and(|(_, enabled, _)| enabled != glass.enabled);
+                                if polarity_changed || palette_changed || glass_changed {
+                                    sync_from_settings(&view.settings);
+                                    cx.notify();
+                                }
+                            }
+                            if let Some(link) = changes.deep_link {
+                                view.navigate_deep_link(link, window, cx);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
         view
     }
 
@@ -730,6 +794,9 @@ impl SettingsView {
     }
 
     fn reload_on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.isolated_preview {
+            return;
+        }
         if !window.is_window_active() {
             // Focus loss must stop a held stepper so no repeat timer keeps running in the
             // background; the accumulated value is persisted once here.
@@ -1549,7 +1616,7 @@ impl SettingsView {
     /// `id` is the stable id shared with the search catalog: with `Some(id)` the row is a
     /// search target (element id + scroll anchor, accent highlight while it is the active
     /// target); `None` renders a plain row. `description` is always the caller's explicit
-    /// choice — `Some` wins as given, and only `None` together with `Some(id)` resolves the
+    /// choice, `Some` wins as given, and only `None` together with `Some(id)` resolves the
     /// catalog description for that id ([`setting_description_key`]) here, the single place
     /// that knows this policy. The retired plain / described / targeted wrappers differed
     /// only in these two arguments, so each migrated call site keeps its exact previous
@@ -1638,7 +1705,7 @@ impl SettingsView {
         }
     }
 
-    pub(crate) fn close_brush_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn dismiss_brush_picker_state(&mut self) {
         if self.brush_picker_open {
             // Close cancels: put the brush back the way it was when the card
             // opened, so the live PlainUI picker never leaks a half-made edit.
@@ -1660,6 +1727,12 @@ impl SettingsView {
             self.brush_picker_open = false;
             self.brush_modal_offset = (0.0, 0.0);
             self.brush_drag_origin = None;
+        }
+    }
+
+    pub(crate) fn close_brush_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.brush_picker_open {
+            self.dismiss_brush_picker_state();
             self.restore_overlay_focus(window, cx);
             cx.notify();
         }
@@ -1677,12 +1750,38 @@ impl SettingsView {
         }
     }
 
+    pub(crate) fn check_holidays(&mut self, manual: bool, cx: &mut Context<Self>) {
+        use widgets::telemetry::holidays;
+        if self.holiday_busy {
+            return;
+        }
+        self.holiday_busy = true;
+        let request = manual.then(|| holidays::resolve(self.settings.calendar.region));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let reports = cx
+                .background_executor()
+                .spawn(async move { holidays::reports(request) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.holiday_reports = reports;
+                view.holiday_busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn open_widget_editor(&mut self, editor: WidgetEditor, cx: &mut Context<Self>) {
         self.finish_stepper_edit(cx);
         self.open_dropdown = None;
+        if self.brush_picker_open && self.brush_picker_target == BrushPickerTarget::WidgetGlass {
+            self.dismiss_brush_picker_state();
+        }
         match &editor {
             WidgetEditor::Widget(id) if id == "weather" => self.ensure_weather_cities_loaded(cx),
             WidgetEditor::Widget(id) if id == "prayer" => self.ensure_prayer_cities_loaded(cx),
+            WidgetEditor::Widget(id) if id == "clock" => self.check_holidays(false, cx),
             _ => {}
         }
         self.widget_panel = Some(WidgetPanel {
@@ -1705,6 +1804,9 @@ impl SettingsView {
         let Some(panel) = self.widget_panel.take() else {
             return;
         };
+        if self.brush_picker_open && self.brush_picker_target == BrushPickerTarget::WidgetGlass {
+            self.dismiss_brush_picker_state();
+        }
         self.open_dropdown = None;
         if !apply {
             self.cancel_stepper_edit(cx);
@@ -1884,6 +1986,10 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.cancel_hotkey_recording(hwnd, cx);
+        if self.isolated_preview {
+            self.discard_pending_changes(cx);
+            return true;
+        }
         if self.settings == self.saved_settings {
             self.discard_pending_changes(cx);
             return true;
@@ -1931,6 +2037,7 @@ impl SettingsView {
         // Credential edits are staged in the text buffers until Save; discarding
         // them must not touch the DPAPI store.
         self.discard_secret_drafts();
+        self.font_downloads.cancel();
         // A stale save-error banner must not survive Cancel. The unreadable
         // banner is the exception: it routes through `save_error` too, but
         // saving stays blocked for the session, so it stays until Start clean.
@@ -1960,6 +2067,11 @@ impl SettingsView {
     }
 
     pub(crate) fn save_settings(&mut self, cx: &mut Context<Self>) {
+        if self.isolated_preview {
+            self.save_error = Some(loc::t(loc::Key::WidgetPreviewSampleData).to_owned());
+            cx.notify();
+            return;
+        }
         if let Some(reason) = self.settings_unreadable {
             // The session runs on defaults; writing them would erase the recoverable
             // file. Surface the reason and keep blocking until "Start clean".

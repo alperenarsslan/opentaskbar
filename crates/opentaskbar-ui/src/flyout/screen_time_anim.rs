@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 
 use opentaskbar_core::i18n as loc;
+use opentaskbar_core::l10n_format;
 
 use super::model::{
     SCREEN_TIME_DAY_BASE, SCREEN_TIME_ROW_BASE, ScreenTimeAppRow, ScreenTimePanelSpec,
@@ -95,19 +96,7 @@ pub fn format_screen_time_duration(secs: u64) -> String {
 }
 
 fn locale_uses_decimal_comma(lang: &str) -> bool {
-    matches!(
-        lang,
-        "de-DE"
-            | "es-ES"
-            | "fr-FR"
-            | "it-IT"
-            | "nl-NL"
-            | "pl-PL"
-            | "pt-BR"
-            | "ru-RU"
-            | "tr-TR"
-            | "uk-UA"
-    )
+    l10n_format::number_symbols(lang).decimal == ','
 }
 
 #[must_use]

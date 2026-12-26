@@ -185,10 +185,10 @@ fn state_priority(state: WirelessChipState) -> u8 {
 
 fn format_pct_display(percent: Option<u8>, state: WirelessChipState, coarse: bool) -> String {
     if state == WirelessChipState::Disconnected {
-        return "—".to_owned();
+        return "–".to_owned();
     }
     let Some(pct) = percent else {
-        return "—".to_owned();
+        return "–".to_owned();
     };
     let formatted = crate::format_percent(u32::from(pct.min(100)));
     if coarse || state == WirelessChipState::Sleeping {
@@ -1554,7 +1554,7 @@ mod tests {
         let dev = &panel.devices[0];
         assert_eq!(dev.state, WirelessChipState::Disconnected);
         assert_eq!(dev.percent, None);
-        assert_eq!(dev.percent_text, "—");
+        assert_eq!(dev.percent_text, "–");
         assert!(!dev.percent_text.contains('0') && !dev.percent_text.contains("-1"));
         assert_eq!(dev.secondary_level, Some(87));
         assert!(dev.accessible_name.contains("87"));

@@ -5,6 +5,7 @@
 use crate::dock::dcomp::counters::{Counter, record};
 use crate::dock::dcomp::ink::Ink;
 use crate::dock::dcomp::*;
+use opentaskbar_design::fonts::TextCache;
 use opentaskbar_ui::motion::Curve;
 
 // Engine-independent DirectWrite objects and the DirectComposition device,
@@ -18,7 +19,17 @@ use opentaskbar_ui::motion::Curve;
 thread_local! {
     static SHARED_TEXT: RefCell<Option<SharedText>> = const { RefCell::new(None) };
     static SHARED_DCOMP: RefCell<Option<(u64, IDCompositionDevice)>> = const { RefCell::new(None) };
+    // Bounded cache for per-widget custom font formats (e.g. clock font family),
+    // keyed by `(size_sixteenth_pt, bold, align, locale, family)`.
+    static CUSTOM_TEXT_FORMATS: RefCell<CustomTextFormatCache> = RefCell::default();
 }
+
+type CustomTextFormatCache =
+    TextCache<(u16, bool, u8, &'static str, String), IDWriteTextFormat, 64>;
+type CustomChipTextWidthCache = TextCache<(u16, bool, u16, String), TextCache<String, f32, 64>, 16>;
+
+static CUSTOM_CHIP_TEXT_WIDTHS: std::sync::LazyLock<std::sync::Mutex<CustomChipTextWidthCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(TextCache::default()));
 
 /// DirectWrite objects that only depend on the UI font, locale and language
 /// direction, never on the engine's device or window.
@@ -34,6 +45,8 @@ struct SharedText {
 #[derive(Clone, PartialEq, Eq)]
 struct TextKey {
     family: String,
+    /// Changes when the files behind an unchanged family name do.
+    font_revision: u64,
     locale: String,
     tooltip_size: u32,
     fallback_size: u32,
@@ -43,6 +56,7 @@ struct TextKey {
 fn shared_text() -> Result<SharedText> {
     shared_text_for(TextKey {
         family: design::fonts::dwrite_ui_family_for_weight(500),
+        font_revision: design::fonts::font_revision(),
         locale: design::fonts::ui_locale(),
         tooltip_size: design::fonts::scaled_size(12.0).to_bits(),
         fallback_size: design::fonts::scaled_size(18.0).to_bits(),
@@ -67,6 +81,7 @@ fn shared_text_for(key: TextKey) -> Result<SharedText> {
 fn create_shared_text(key: &TextKey) -> Result<SharedText> {
     let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
     let font_name = HSTRING::from(key.family.as_str());
+    let collection = design::fonts::collection_for(&key.family);
     let locale = HSTRING::from(key.locale.as_str());
     let reading = if key.rtl {
         windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
@@ -78,7 +93,7 @@ fn create_shared_text(key: &TextKey) -> Result<SharedText> {
     unsafe {
         let tooltip = factory.CreateTextFormat(
             &font_name,
-            None,
+            collection.as_ref(),
             DWRITE_FONT_WEIGHT_MEDIUM,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
@@ -99,7 +114,7 @@ fn create_shared_text(key: &TextKey) -> Result<SharedText> {
         }
         let fallback = factory.CreateTextFormat(
             &font_name,
-            None,
+            collection.as_ref(),
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
@@ -124,6 +139,13 @@ fn create_shared_text(key: &TextKey) -> Result<SharedText> {
     }
 }
 
+/// The app builds engines and draws on its UI thread only, but parallel tests do
+/// both on many threads over one D2D device. Creating a composition device while
+/// another is created, or while a preview is drawn, makes that device drop
+/// rounded fills. Creation holds this exclusively and drawing holds it shared.
+#[cfg(test)]
+static DEVICE_CREATION: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 /// One DirectComposition device per thread and graphics generation. A device
 /// can serve many HWND targets, so a second monitor no longer creates another
 /// one; a recreated D3D/D2D device bumps the generation and invalidates it.
@@ -136,16 +158,10 @@ fn shared_dcomp_device(d2d_device: &ID2D1Device) -> Result<IDCompositionDevice> 
         {
             return Ok(device.clone());
         }
-        // The app builds engines on its UI thread only, but parallel tests build
-        // them on many threads over one D2D device. Overlapping creation left that
-        // device dropping rounded fills for the rest of the process.
         #[cfg(test)]
-        let _creation = {
-            static CREATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            CREATION
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
+        let _creation = DEVICE_CREATION
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: the D2D device outlives the DirectComposition device's use on
         // this thread, and the caller holds the same graphics generation.
         let device: IDCompositionDevice = unsafe { DCompositionCreateDevice2(d2d_device)? };
@@ -170,6 +186,10 @@ impl DcompEngine {
         if !(1..=4096).contains(&width) || !(1..=1024).contains(&height) {
             return Err(windows::Win32::Foundation::E_INVALIDARG.into());
         }
+        #[cfg(test)]
+        let _drawing = DEVICE_CREATION
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let size = D2D_SIZE_U { width, height };
         let mut props = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -593,13 +613,13 @@ impl DcompEngine {
         reference: &VisualNode,
     ) -> bool {
         unsafe {
-            if parent
-                .AddVisual(&child.visual, true, Some(&reference.visual))
-                .is_ok()
-            {
-                record(Counter::AddVisual);
-                self.dirty.set(true);
-                return true;
+            match parent.AddVisual(&child.visual, true, Some(&reference.visual)) {
+                Ok(()) => {
+                    record(Counter::AddVisual);
+                    self.dirty.set(true);
+                    return true;
+                }
+                Err(error) => log_graphics_error("DComp insert_child_above failed", &error),
             }
         }
         false
@@ -613,13 +633,13 @@ impl DcompEngine {
         reference: &VisualNode,
     ) -> bool {
         unsafe {
-            if parent
-                .AddVisual(&child.visual, false, Some(&reference.visual))
-                .is_ok()
-            {
-                record(Counter::AddVisual);
-                self.dirty.set(true);
-                return true;
+            match parent.AddVisual(&child.visual, false, Some(&reference.visual)) {
+                Ok(()) => {
+                    record(Counter::AddVisual);
+                    self.dirty.set(true);
+                    return true;
+                }
+                Err(error) => log_graphics_error("DComp insert_child_below failed", &error),
             }
         }
         false
@@ -628,10 +648,13 @@ impl DcompEngine {
     /// Detaches one child; returns false on a COM failure.
     fn remove_child(&self, parent: &IDCompositionVisual, child: &VisualNode) -> bool {
         unsafe {
-            if parent.RemoveVisual(&child.visual).is_ok() {
-                record(Counter::RemoveVisual);
-                self.dirty.set(true);
-                return true;
+            match parent.RemoveVisual(&child.visual) {
+                Ok(()) => {
+                    record(Counter::RemoveVisual);
+                    self.dirty.set(true);
+                    return true;
+                }
+                Err(error) => log_graphics_error("DComp remove_child failed", &error),
             }
         }
         false
@@ -639,9 +662,12 @@ impl DcompEngine {
 
     pub fn remove_all_children(&self, parent: &IDCompositionVisual) {
         unsafe {
-            if parent.RemoveAllVisuals().is_ok() {
-                record(Counter::RemoveAllVisuals);
-                self.dirty.set(true);
+            match parent.RemoveAllVisuals() {
+                Ok(()) => {
+                    record(Counter::RemoveAllVisuals);
+                    self.dirty.set(true);
+                }
+                Err(error) => log_graphics_error("DComp remove_all_children failed", &error),
             }
         }
     }
@@ -685,6 +711,7 @@ impl DcompEngine {
             Some(error) => {
                 // Keep the dirty flag so the next frame retries, but classify
                 // the failure: a lost device must not retry forever.
+                log_graphics_error("DirectComposition Commit failed", &error);
                 self.dirty.set(true);
                 self.note_failure(&error);
             }
@@ -741,6 +768,10 @@ impl DcompEngine {
     /// `InterfaceFont` changes apply on the next redraw instead of after a restart.
     pub fn clear_text_format_cache(&self) {
         clear_shared_text_caches();
+        CUSTOM_TEXT_FORMATS.with_borrow_mut(TextCache::clear);
+        if let Ok(mut widths) = CUSTOM_CHIP_TEXT_WIDTHS.lock() {
+            widths.clear();
+        }
         self.chip_text_layouts.borrow_mut().clear();
         self.tooltip_layouts.borrow_mut().clear();
         // Refresh cached DirectWrite formats so runtime font family, size and
@@ -1058,6 +1089,164 @@ impl DcompEngine {
         self.cached_text_format_with_mono(size, bold, false, align)
     }
 
+    /// Returns a cached chip text format using `family` when it is installed on the
+    /// system, falling back to the app UI font when `family` is `None` or missing.
+    pub(crate) fn cached_text_format_for_family(
+        &self,
+        size: f32,
+        bold: bool,
+        align: u8,
+        family: Option<&str>,
+    ) -> Result<IDWriteTextFormat> {
+        let Some(family) = family.map(str::trim).filter(|f| !f.is_empty()) else {
+            return self.cached_text_format(size, bold, align);
+        };
+        let locale = opentaskbar_core::i18n::language();
+        let key = (
+            (size * 16.0).round() as u16,
+            bold,
+            align,
+            locale,
+            family.to_owned(),
+        );
+        if let Some(cached) =
+            CUSTOM_TEXT_FORMATS.with_borrow_mut(|cache| cache.get_mut(&key).cloned())
+        {
+            return Ok(cached);
+        }
+        let fmt = if self.font_family_installed(family) {
+            self.create_chip_text_format(family, size, bold, align, locale)?
+        } else {
+            self.cached_text_format(size, bold, align)?
+        };
+        CUSTOM_TEXT_FORMATS.with_borrow_mut(|cache| cache.insert(key, fmt.clone()));
+        Ok(fmt)
+    }
+
+    /// Cached chip text width measurement keyed by optional custom font `family`.
+    pub(crate) fn measure_cached_chip_text_for_family(
+        &self,
+        text: &str,
+        size: f32,
+        bold: bool,
+        family: Option<&str>,
+        height: f32,
+    ) -> Option<f32> {
+        let Some(family) = family.map(str::trim).filter(|f| !f.is_empty()) else {
+            return self.measure_cached_chip_text(text, size, bold, height);
+        };
+        if text.is_empty() {
+            return Some(0.0);
+        }
+        let bucket_key = (
+            (size * 16.0).round() as u16,
+            bold,
+            height.max(16.0).round() as u16,
+            family.to_owned(),
+        );
+        if let Some(width) = CUSTOM_CHIP_TEXT_WIDTHS.lock().ok().and_then(|mut cache| {
+            cache
+                .get_mut(&bucket_key)
+                .and_then(|bucket| bucket.get_mut(text))
+                .copied()
+        }) {
+            return Some(width);
+        }
+        let fmt = self
+            .cached_text_format_for_family(size, bold, 1, Some(family))
+            .ok()?;
+        let width = self.measure_chip_text(text, &fmt, height);
+        if text.len() > 256 {
+            return Some(width);
+        }
+        if let Ok(mut cache) = CUSTOM_CHIP_TEXT_WIDTHS.lock() {
+            if let Some(bucket) = cache.get_mut(&bucket_key) {
+                bucket.insert(text.to_owned(), width);
+            } else {
+                let mut bucket = TextCache::default();
+                bucket.insert(text.to_owned(), width);
+                cache.insert(bucket_key, bucket);
+            }
+        }
+        Some(width)
+    }
+
+    fn font_family_installed(&self, family: &str) -> bool {
+        // SAFETY: `self.dwrite_factory` is a live DirectWrite factory on this thread.
+        unsafe {
+            let mut collection: Option<
+                windows::Win32::Graphics::DirectWrite::IDWriteFontCollection,
+            > = None;
+            if self
+                .dwrite_factory
+                .GetSystemFontCollection(&mut collection, false)
+                .is_err()
+            {
+                return false;
+            }
+            let Some(collection) = collection else {
+                return false;
+            };
+            let mut index = 0u32;
+            let mut exists = windows::core::BOOL(0);
+            collection
+                .FindFamilyName(&HSTRING::from(family), &mut index, &mut exists)
+                .is_ok()
+                && exists.as_bool()
+        }
+    }
+
+    fn create_chip_text_format(
+        &self,
+        family: &str,
+        size: f32,
+        bold: bool,
+        align: u8,
+        locale: &'static str,
+    ) -> Result<IDWriteTextFormat> {
+        // SAFETY: `self.dwrite_factory` is a live DirectWrite factory on this thread.
+        unsafe {
+            let fmt = self.dwrite_factory.CreateTextFormat(
+                &HSTRING::from(family),
+                None,
+                if bold {
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD
+                } else {
+                    DWRITE_FONT_WEIGHT_MEDIUM
+                },
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                &HSTRING::from(locale),
+            )?;
+            let al = match align {
+                1 => windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING,
+                2 => windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING,
+                _ => DWRITE_TEXT_ALIGNMENT_CENTER,
+            };
+            fmt.SetTextAlignment(al)?;
+            fmt.SetReadingDirection(if opentaskbar_core::i18n::direction_for(locale).is_rtl() {
+                windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            } else {
+                windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+            })?;
+            fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            fmt.SetWordWrapping(
+                windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_NO_WRAP,
+            )?;
+            let trim = windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING {
+                granularity:
+                    windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            if let Ok(ellipsis) = self.dwrite_factory.CreateEllipsisTrimmingSign(&fmt) {
+                let _ = fmt.SetTrimming(&trim, &ellipsis);
+            }
+            Ok(fmt)
+        }
+    }
+
     /// Returns a cached monospace chip text format (Cascadia Mono SemiBold, leading aligned).
     pub(crate) fn cached_mono_text_format(&self, size: f32) -> Result<IDWriteTextFormat> {
         self.cached_text_format_with_mono(size, true, true, 1)
@@ -1071,7 +1260,7 @@ impl DcompEngine {
         align: u8,
     ) -> Result<IDWriteTextFormat> {
         let locale = opentaskbar_core::i18n::language();
-        let key = ((size * 2.0) as u16, bold, mono, align, locale);
+        let key = ((size * 16.0).round() as u16, bold, mono, align, locale);
         if let Some(cached) = with_text_formats(|cache| cache.get_mut(&key).cloned()) {
             return Ok(cached);
         }
@@ -1087,7 +1276,7 @@ impl DcompEngine {
         unsafe {
             let fmt = self.dwrite_factory.CreateTextFormat(
                 &HSTRING::from(family.as_ref()),
-                None,
+                design::fonts::collection_for(&family).as_ref(),
                 if bold {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD
                 } else {
@@ -1194,13 +1383,11 @@ impl DcompEngine {
         let dpi = r.dpi.max(0.5);
         let w_px = surface_px(r.width_dips, dpi);
         let h_px = surface_px(r.height_dips, dpi);
-        let ink = r.system_colors.map_or_else(
-            || {
-                if r.is_dark {
-                    (0xff_u8, 0xff_u8, 0xff_u8)
-                } else {
-                    (0x18_u8, 0x18_u8, 0x1b_u8)
-                }
+        let ink = r.system_colors.map_or(
+            if r.is_dark {
+                (0xff_u8, 0xff_u8, 0xff_u8)
+            } else {
+                (0x18_u8, 0x18_u8, 0x1b_u8)
             },
             |(text, _)| text,
         );
@@ -1770,13 +1957,11 @@ impl DcompEngine {
         let panel_h = (pb - pt).max(1.0);
         let w_px = surface_px(panel_w, dpi);
         let h_px = surface_px(panel_h, dpi);
-        let ink = r.system_colors.map_or_else(
-            || {
-                if r.is_dark {
-                    (0xff, 0xff, 0xff)
-                } else {
-                    (0, 0, 0)
-                }
+        let ink = r.system_colors.map_or(
+            if r.is_dark {
+                (0xff, 0xff, 0xff)
+            } else {
+                (0, 0, 0)
             },
             |(text, _)| text,
         );
@@ -2055,7 +2240,7 @@ impl DcompEngine {
                             let count = email.unread_count.unwrap_or(0);
                             let txt = email
                                 .unread_count
-                                .map_or_else(|| "—".to_owned(), |count| count.to_string());
+                                .map_or_else(|| "–".to_owned(), |count| count.to_string());
                             let bw = (txt.chars().count() as f32 * 6.5 + 12.0).clamp(20.0, 36.0);
                             let bl = (badge_r - bw).max(title_l + name_w + 4.0);
                             let br = opentaskbar_design::d2d::d2d_rect(bl, hd_cy - 9.0, badge_r, hd_cy + 9.0);
@@ -2565,7 +2750,7 @@ impl DcompEngine {
                                 let filename = shot
                                     .last_filename
                                     .as_deref()
-                                    .unwrap_or("—");
+                                    .unwrap_or("–");
                                 draw_text(
                                     filename,
                                     &fmt_small,
@@ -3357,13 +3542,23 @@ impl DcompEngine {
                         &color_rgba(accent.0, accent.1, accent.2, 0.95),
                         None,
                     )?;
-                    dc.FillRoundedRectangle(
-                        &rounded(
-                            opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right), bar.bottom),
-                            bar_r,
-                        ),
-                        &fill,
-                    );
+                    let clamped_w = fill_w.max(bar_r * 2.0).min(bar.right - bar.left);
+                    let fill_rect = if opentaskbar_ui::direction::direction().is_rtl() {
+                        opentaskbar_design::d2d::d2d_rect(
+                            bar.right - clamped_w,
+                            bar.top,
+                            bar.right,
+                            bar.bottom,
+                        )
+                    } else {
+                        opentaskbar_design::d2d::d2d_rect(
+                            bar.left,
+                            bar.top,
+                            bar.left + clamped_w,
+                            bar.bottom,
+                        )
+                    };
+                    dc.FillRoundedRectangle(&rounded(fill_rect, bar_r), &fill);
                 }
 
                 // 2. Subtle vertical separator between clock summary and mini calendar.
@@ -5157,6 +5352,10 @@ impl OwnedSurface {
                 Err(error) => {
                     // Drop the dead surface so the next retry allocates a fresh one
                     // instead of looping on an invalidated swap backing.
+                    log_graphics_error(
+                        "OwnedSurface in-place repaint failed; dropping retained surface",
+                        format_args!("({w}x{h}): {error}"),
+                    );
                     *slot = None;
                     return Err(error);
                 }
@@ -5239,6 +5438,12 @@ impl AttachedChildren {
         }
         if !self.invalid && self.apply_delta(dcomp, parent, desired) {
             return true;
+        }
+        if !self.invalid {
+            log_graphics_error(
+                "AttachedChildren apply_delta failed; falling back to reattach_all",
+                format_args!("(prev={}, next={})", self.children.len(), desired.len()),
+            );
         }
         self.reattach_all(dcomp, parent, desired);
         true
@@ -5339,6 +5544,14 @@ impl AttachedChildren {
         self.invalid = false;
         for child in desired {
             if !dcomp.add_child(parent, child) {
+                log_graphics_error(
+                    "AttachedChildren reattach_all failed; tree marked invalid",
+                    format_args!(
+                        "(attached={}, desired={})",
+                        self.children.len(),
+                        desired.len()
+                    ),
+                );
                 self.invalid = true;
                 return;
             }
@@ -5360,6 +5573,7 @@ mod tests {
     fn shared_text_objects_are_reused_per_key_and_rebuilt_on_change() {
         let key = TextKey {
             family: "Segoe UI".to_owned(),
+            font_revision: 0,
             locale: "en-us".to_owned(),
             tooltip_size: 12.0f32.to_bits(),
             fallback_size: 18.0f32.to_bits(),
@@ -5373,6 +5587,14 @@ mod tests {
             "an unchanged key must reuse the same shared format"
         );
         assert_eq!(first.factory.as_raw(), second.factory.as_raw());
+
+        // Repaired font files keep the family name and still need new formats.
+        let repaired = shared_text_for(TextKey {
+            font_revision: 1,
+            ..key.clone()
+        })
+        .expect("DirectWrite resources");
+        assert_ne!(first.tooltip.as_raw(), repaired.tooltip.as_raw());
 
         // Any shaping input (here the language direction) invalidates the cache.
         let changed = shared_text_for(TextKey { rtl: true, ..key }).expect("DirectWrite resources");

@@ -114,6 +114,23 @@ fn spy_yield_guard_refcounts_nested_calls_without_hwnd() {
 }
 
 #[test]
+fn a_removal_before_destroy_is_repeated_but_bounded() {
+    let mut calls = 0;
+    assert!(remove_before_destroy(|| {
+        calls += 1;
+        usize::from(calls == 2)
+    }));
+    assert_eq!(calls, 2, "a landed removal ends the retries");
+
+    let mut calls = 0;
+    assert!(!remove_before_destroy(|| {
+        calls += 1;
+        0
+    }));
+    assert_eq!(calls, 3, "a hung shell must not block the exit");
+}
+
+#[test]
 fn bottom_delta_rect_avoids_double_stacking_and_compensates_autohide_slop() {
     let requested_57 = RECT {
         left: 0,

@@ -294,7 +294,7 @@ Never translate one with the other's word, in either direction.
 - Confirmed risk: `it-IT` renders `common.Unpin` ("Unpin from taskbar") as
   `Rimuovi dal dock`, and `nl-NL` as `Losmaken van dock`.
 - `ru-RU` and `uk-UA` call the dock `док` in most keys but `панель` in
-  `other.TargetDisplay` and `dock.PinTrayIcon`; `ru-RU` also has
+  `other.TargetDisplay`; `ru-RU` also has
   `Закрепить на доке` elsewhere. Pick one noun per locale.
 - If the UI actually shows the dock, the English source is wrong - fix the
   source, do not bend the translation.

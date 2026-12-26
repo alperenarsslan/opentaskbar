@@ -589,7 +589,9 @@ impl DynamicIslandWindow {
         }
 
         let next_btn = self.hit_button(mx, my);
-        let next_action = self.hit_action(mx, my);
+        let next_action = self
+            .hit_action(mx, my)
+            .or_else(|| self.hit_system_slider_action(mx, my));
         let next_media_bar = self.hit_media_progress_ratio(mx, my).is_some();
         let next_clock_day = self.hit_clock_day(mx, my).map(|(_, _, d)| d);
         let next_clock_drawer = self.hit_clock_drawer(mx, my);

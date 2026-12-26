@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use windows::Win32::Foundation::HWND as WinHwnd;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
@@ -91,7 +91,8 @@ use opentaskbar_core::placement::{
 use opentaskbar_design::fonts;
 use opentaskbar_design::icons::{self, AppIcon};
 use opentaskbar_design::spatial_glass::{
-    DCompForeground, SpatialGlassConfig, SpatialGlassHost, configure_host_backdrop_window,
+    DCompForeground, FrostedBody, FrostedSurface, SpatialGlassConfig, SpatialGlassHost,
+    configure_host_backdrop_window,
 };
 use opentaskbar_design::{self, Rgb};
 
@@ -218,6 +219,12 @@ pub enum MenuIcon {
     ChevronLeft,
     ChevronRight,
     Layers,
+    Profile,
+    Group,
+    EditDock,
+    Tray,
+    Drive,
+    SignOut,
     Bell,
     Focus,
 }
@@ -318,6 +325,13 @@ pub struct BorderStyle {
     pub glass_tint_alpha: f32,
     /// Full optical Clear Crystal configuration used by `SpatialGlassHost` in Glass mode.
     pub glass_config: SpatialGlassConfig,
+    /// Text/background pair of a menu that follows a clear dock in high contrast.
+    pub system_colors: Option<(Rgb, Rgb)>,
+}
+
+/// High contrast keeps the original glass. The system is only asked while the option is on.
+fn allows_adaptive_glass(settings: &DockSettings) -> bool {
+    settings.smart_glass && crate::win32::forced_window_colors().is_none()
 }
 
 impl BorderStyle {
@@ -341,7 +355,23 @@ impl BorderStyle {
             is_dark,
             false,
         )
-        .with_theme_tint(tint, rim);
+        .with_theme_tint(tint, rim)
+        .adaptive_when(allows_adaptive_glass(settings));
+        if !settings.uses_clear_glass() {
+            return style;
+        }
+        style.system_colors = crate::win32::forced_window_colors();
+        if style.system_colors.is_some() {
+            // High contrast: opaque system colours, nothing behind the text.
+            style.glass_mode = false;
+            style.glass_config.enabled = false;
+        } else if !opentaskbar_design::theme::has_active_theme_customization() {
+            style.glass_config = style.glass_config.with_frosted_body(
+                FrostedSurface::Menu,
+                settings.menu_opacity,
+                opentaskbar_design::windows_palette::live_backdrop_available(),
+            );
+        }
         style
     }
 
@@ -361,7 +391,8 @@ impl BorderStyle {
             settings.widget_opacity,
             is_dark,
             false,
-        );
+        )
+        .adaptive_when(allows_adaptive_glass(settings));
         style
     }
 
@@ -386,6 +417,7 @@ impl BorderStyle {
             glass_mode: true,
             glass_tint_alpha: clear_crystal_tint_alpha(0.9, is_dark),
             glass_config: SpatialGlassConfig::default_glass(is_dark, 0.9),
+            system_colors: None,
         }
     }
 }
@@ -395,6 +427,13 @@ impl BorderStyle {
 /// `DockBorderMaterial` from repainting menu or widget chrome, and skips
 /// transparent candidates so a transparent winner cannot block the ladder.
 fn role_border_rgb(is_dark: bool, role: opentaskbar_design::theme::SurfaceRole) -> Rgb {
+    // Stock border tokens follow the desktop polarity, which can differ from a light widget.
+    if !is_dark
+        && matches!(role, opentaskbar_design::theme::SurfaceRole::Widget)
+        && !opentaskbar_design::theme::has_active_theme_customization()
+    {
+        return opentaskbar_design::LIGHT.border_rgb;
+    }
     opentaskbar_design::theme::ThemeManager::resolve_alias_visible(role.border_keys())
         .and_then(|value| opentaskbar_design::theme::token_rgba(&value))
         .filter(|color| color.a > 0)
@@ -489,6 +528,10 @@ pub struct MenuPane {
     session: *mut MenuSession,
     /// MSAA/UIA child buttons mirroring the visible rows.
     accessible: accessible::AccessibleRows,
+    /// Glass opacity of the fully open menu.
+    resting_opacity: f32,
+    /// Running open or close transition.
+    fade: Option<transition::MenuFade>,
 }
 
 impl MenuPane {
@@ -1153,11 +1196,13 @@ mod input;
 mod layout;
 mod model;
 mod paint;
+mod transition;
 
 pub use self::input::*;
 pub use self::layout::*;
 pub use self::model::*;
 pub use self::paint::*;
+pub use self::transition::{finish_closing_menu, set_transitions_enabled};
 
 #[cfg(test)]
 mod tests;

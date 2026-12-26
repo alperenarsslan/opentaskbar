@@ -187,17 +187,49 @@ fn rotated_log_path(path: &Path) -> PathBuf {
 /// already-open handle keeps pointing at the renamed file.
 type FileId = (u64, u64);
 
+/// Creation time cannot serve as the identity: a file recreated under a name
+/// that was renamed or deleted seconds earlier inherits the old creation time
+/// (name tunneling), which is exactly what a rotation by another process does.
 #[cfg(windows)]
-fn file_id(metadata: &fs::Metadata) -> FileId {
-    use std::os::windows::fs::MetadataExt;
-    // Creation time stays with the file across writes and renames, and a log
-    // recreated after rotation gets a new one. The file index would be more
-    // precise but is not stable std API on this toolchain.
-    (metadata.creation_time(), 0)
+fn file_id(file: &fs::File) -> Option<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` owns a live handle for the duration of the call and `info`
+    // is a writable structure of the type the API fills.
+    let ok = unsafe {
+        GetFileInformationByHandle(file.as_raw_handle(), std::ptr::from_mut(&mut info)) != 0
+    };
+    ok.then(|| {
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        (u64::from(info.dwVolumeSerialNumber), index)
+    })
+}
+
+/// Identity of the file `path` names right now, or `None` when it is missing.
+#[cfg(windows)]
+fn path_id(path: &Path) -> Option<FileId> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Access 0 only queries attributes, so it never conflicts with a writer.
+    let file = OpenOptions::new().access_mode(0).open(path).ok()?;
+    file_id(&file)
 }
 
 #[cfg(not(windows))]
-fn file_id(metadata: &fs::Metadata) -> FileId {
+fn file_id(file: &fs::File) -> Option<FileId> {
+    file.metadata().ok().as_ref().map(metadata_id)
+}
+
+#[cfg(not(windows))]
+fn path_id(path: &Path) -> Option<FileId> {
+    fs::metadata(path).ok().as_ref().map(metadata_id)
+}
+
+#[cfg(not(windows))]
+fn metadata_id(metadata: &fs::Metadata) -> FileId {
     use std::os::unix::fs::MetadataExt;
     (metadata.dev(), metadata.ino())
 }
@@ -207,19 +239,17 @@ fn file_id(metadata: &fs::Metadata) -> FileId {
 /// another process, truncation, deletion).
 #[derive(Default)]
 struct AppendHandle {
-    file: Option<(fs::File, FileId)>,
+    file: Option<(fs::File, Option<FileId>)>,
 }
 
 impl AppendHandle {
     fn append(&mut self, path: &Path, line: &[u8]) -> std::io::Result<()> {
-        let path_id = fs::metadata(path).ok().map(|metadata| file_id(&metadata));
+        let current = path_id(path);
         let reusable =
-            matches!((&self.file, path_id), (Some((_, id)), Some(path_id)) if *id == path_id);
+            current.is_some() && self.file.as_ref().is_some_and(|(_, id)| *id == current);
         if !reusable {
             let file = OpenOptions::new().create(true).append(true).open(path)?;
-            let id = file
-                .metadata()
-                .map_or((0, 0), |metadata| file_id(&metadata));
+            let id = file_id(&file);
             self.file = Some((file, id));
         }
         let Some((file, _)) = self.file.as_mut() else {

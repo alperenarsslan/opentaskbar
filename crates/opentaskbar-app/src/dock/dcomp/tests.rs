@@ -2,6 +2,7 @@
 use super::*;
 use opentaskbar_core::settings::QuickSettingsModule;
 
+mod desktop_audit_tests;
 mod island_preview_tests;
 
 #[test]
@@ -32,6 +33,44 @@ fn widget_card_radius_respects_surface_and_custom_geometry() {
     let _guard = design::theme::theme_test_guard();
     let vertical = ChipCardStyle::resolve_vertical(ChipChrome::Card);
     assert_eq!(vertical.radius(60.0), 9.0);
+}
+
+#[test]
+fn chip_card_style_ignores_opposite_polarity_customization() {
+    // Sync installs the OS palette process-wide. Clearing the override does not
+    // restore the uninitialized palette used by the other pixel comparisons.
+    let path = module_path!().split_once("::").unwrap().1;
+    let name = format!("{path}::chip_card_style_ignores_opposite_polarity_customization");
+    if !std::env::args().skip(1).eq(["--exact", &name]) {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name])
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && output.contains(&name),
+            "{output}{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    let _guard = design::theme::theme_test_guard();
+    let mut settings = opentaskbar_core::settings::DockSettings::default();
+    settings.theme = opentaskbar_core::settings::AppTheme::Dark;
+    design::theme::sync_from_settings(&settings);
+    let mut overrides = design::tokens::TokenMap::new();
+    overrides.insert(
+        "WidgetCard".to_owned(),
+        design::tokens::TokenValue::Solid(design::tokens::Rgba::from_rgb(8, 8, 12)),
+    );
+    design::theme::apply_token_overrides(overrides);
+
+    let dark = ChipCardStyle::resolve_for_polarity(ChipChrome::Card, true);
+    let light = ChipCardStyle::resolve_for_polarity(ChipChrome::Card, false);
+    assert!(dark.themed.and_then(|t| t.fill).is_some());
+    assert!(light.themed.is_none());
+
+    design::theme::apply_token_overrides(design::tokens::TokenMap::new());
 }
 
 #[test]
@@ -81,7 +120,7 @@ fn details_lines_scale_ai_dual_percentages_and_localize_quicksettings() {
     let missing = WidgetChipSpec::AiDual {
         provider_id: "aiusage_claude",
         brand_color: None,
-        rows: vec![("5h".to_owned(), None, (0, 0, 0), "—".to_owned())],
+        rows: vec![("5h".to_owned(), None, (0, 0, 0), "–".to_owned())],
         session_row: 0,
         percent: crate::widgets::telemetry::AiPercentMode::Off,
     };
@@ -1055,6 +1094,71 @@ fn attached_children_reconcile_only_the_delta() {
     assert_eq!(totals(&mut list, &[]), (false, 0, 0, 0));
 }
 
+/// Removing one of 62 chips detaches that chip alone: every other chip keeps its
+/// nodes and its painted surface.
+#[test]
+fn removing_one_of_many_chips_leaves_the_others_attached_and_painted() {
+    struct Chip {
+        id: String,
+        bg: VisualNode,
+        node: VisualNode,
+        surface: Option<OwnedSurface>,
+    }
+    fn desired(chips: &[Chip]) -> Vec<&VisualNode> {
+        chips
+            .iter()
+            .flat_map(|chip| [&chip.bg, &chip.node])
+            .collect()
+    }
+    let painted = |chips: &[Chip]| -> Vec<(String, *mut core::ffi::c_void)> {
+        chips
+            .iter()
+            .map(|chip| {
+                let surface = chip.surface.as_ref().expect("painted chip");
+                (chip.id.clone(), surface.surface().as_raw())
+            })
+            .collect()
+    };
+    let engine = DcompEngine::for_previews().expect("DcompEngine::for_previews");
+    let parent = engine.create_node().expect("parent node");
+    let chips: Vec<Chip> = (0..62)
+        .map(|index| {
+            let mut surface = None;
+            OwnedSurface::draw_into(&mut surface, &engine, 8, 8, |_dc| Ok(())).expect("paint");
+            Chip {
+                id: format!("chip-{index}"),
+                bg: engine.create_node().expect("bg"),
+                node: engine.create_node().expect("node"),
+                surface,
+            }
+        })
+        .collect();
+    let mut attached = AttachedChildren::default();
+    attached.reconcile(&engine, &parent.visual, &desired(&chips));
+    let mut expected = painted(&chips);
+    expected.remove(30);
+
+    let ids: Vec<String> = expected.iter().map(|(id, _)| id.clone()).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let kept: Vec<Chip> =
+        crate::dock::visual::reuse_by_id(chips, &ids, |chip: &Chip| chip.id.as_str())
+            .into_iter()
+            .map(|chip| chip.expect("a chip that stays is reused"))
+            .collect();
+    counters::reset();
+    assert!(attached.reconcile(&engine, &parent.visual, &desired(&kept)));
+    let delta = counters::snapshot();
+    assert_eq!(
+        (
+            delta.add_visuals,
+            delta.remove_visuals,
+            delta.remove_all_visuals
+        ),
+        (0, 2, 0)
+    );
+    assert_eq!(painted(&kept), expected);
+}
+
 #[test]
 fn cached_text_formats_carry_ellipsis_trimming() {
     use windows::Win32::Graphics::DirectWrite::{
@@ -1168,4 +1272,70 @@ fn engines_on_one_thread_share_text_formats_and_widths() {
     a.clear_text_format_cache();
     let fc = b.cached_text_format(11.0, true, 1).expect("format c");
     assert_ne!(fa.as_raw(), fc.as_raw());
+}
+
+#[test]
+fn throttled_graphics_log_suppresses_repeats_and_reports_count() {
+    use std::time::{Duration, Instant};
+
+    let mut state = HashMap::new();
+    let start = Instant::now();
+    assert_eq!(
+        should_emit_throttled_log_in(&mut state, "cat_a", start),
+        Some(0)
+    );
+    assert_eq!(
+        should_emit_throttled_log_in(&mut state, "cat_a", start + Duration::from_secs(1)),
+        None
+    );
+    assert_eq!(
+        should_emit_throttled_log_in(&mut state, "cat_a", start + Duration::from_secs(2)),
+        None
+    );
+    // A distinct category is logged immediately without inheriting cat_a's cooldown.
+    assert_eq!(
+        should_emit_throttled_log_in(&mut state, "cat_b", start + Duration::from_secs(2)),
+        Some(0)
+    );
+    // Once the cooldown elapses, the suppressed repeat count is reported and reset.
+    assert_eq!(
+        should_emit_throttled_log_in(&mut state, "cat_a", start + Duration::from_secs(6)),
+        Some(2)
+    );
+    assert_eq!(
+        should_emit_throttled_log_in(&mut state, "cat_a", start + Duration::from_secs(12)),
+        Some(0)
+    );
+}
+
+#[test]
+fn owned_surface_draw_failure_drops_slot_and_recovers_with_fresh_surface() {
+    let engine = DcompEngine::for_previews().expect("DcompEngine::for_previews");
+    let mut slot = None;
+    let first_replaced = OwnedSurface::draw_into(&mut slot, &engine, 16, 16, |_dc| Ok(()))
+        .expect("initial paint succeeds");
+    assert!(first_replaced);
+    // Retain the COM object so the allocator cannot reuse its address during recovery.
+    let original = slot.as_ref().expect("slot holds surface").surface().clone();
+
+    let err = OwnedSurface::draw_into(&mut slot, &engine, 16, 16, |_dc| {
+        Err(windows::core::Error::new(
+            windows::Win32::Foundation::E_FAIL,
+            "simulated draw failure",
+        ))
+    })
+    .expect_err("draw failure must propagate");
+    assert_eq!(err.code(), windows::Win32::Foundation::E_FAIL);
+    assert!(
+        slot.is_none(),
+        "failed in-place repaint must drop the cleared slot so the next attempt recreates it"
+    );
+
+    let recovered = OwnedSurface::draw_into(&mut slot, &engine, 16, 16, |_dc| Ok(()))
+        .expect("recovery paint succeeds");
+    assert!(recovered, "recovery must report a replacement surface");
+    assert_ne!(
+        slot.as_ref().expect("slot repopulated").surface().as_raw(),
+        original.as_raw()
+    );
 }

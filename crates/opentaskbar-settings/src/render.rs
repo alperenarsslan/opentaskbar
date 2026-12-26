@@ -466,11 +466,7 @@ impl EntityInputHandler for SettingsView {
         let byte = Self::byte_index_for_utf16(text, range_utf16.start);
         let prefix = &text[..byte];
         let mut style = window.text_style();
-        style.font_family = SharedString::from(if self.settings.ui_font_family.trim().is_empty() {
-            fonts::native_ui_face().to_owned()
-        } else {
-            self.settings.ui_font_family.clone()
-        });
+        style.font_family = fonts::gpui_ui_family(&self.settings.ui_font_family);
         let font_size = match field {
             ActiveTextField::Search => fonts::scaled_role_size(TypeRole::Compact),
             _ => fonts::scaled_role_size(TypeRole::Caption),
@@ -631,6 +627,7 @@ pub(crate) fn style_direction() -> plainui::style::StyleDirection {
 
 impl SettingsView {
     fn render_directed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_ui_font(cx);
         let is_dark = self.resolve_is_dark();
         // Every navigation path (sidebar, search result, deep link) reaches the same render
         // pass; detecting the change here keeps one transition source of truth.
@@ -641,6 +638,9 @@ impl SettingsView {
                 .set_offset(gpui::point(px(0.0), px(0.0)));
             if self.page == SettingsPage::Themes {
                 self.theme_packs_cache = None;
+            } else {
+                // Icon previews live only while their page is open.
+                *self.icon_previews.get_mut() = None;
             }
             self.last_rendered_page = self.page;
             self.page_transition_started = Some(std::time::Instant::now());
@@ -666,12 +666,29 @@ impl SettingsView {
         let maximized = window.is_maximized();
         let needs_transparent_surface = self.sync_settings_glass(window);
         self.sync_ai_identity_cache_for_page(cx);
-        let t = UiTheme::for_settings_background(
-            is_dark,
-            self.settings.settings_background,
-            self.settings.settings_opacity,
-        )
-        .with_focus_visible(current_focus_modality(window, cx) == InputModality::Keyboard);
+        let frosted = self
+            .last_glass_sync
+            .is_some_and(|(config, ..)| config.frosted.is_some());
+        // Without its glass host the frosted window has no body: paint it opaque instead
+        // of leaving the text on the bare desktop.
+        let glass_missing = self.settings.uses_clear_glass()
+            && self
+                .last_glass_hwnd_state
+                .is_some_and(|(_, enabled, _)| enabled)
+            && self.spatial_glass.is_none();
+        let (background, opacity) = if glass_missing {
+            (opentaskbar_core::settings::SurfaceBackground::Solid, 1.0)
+        } else {
+            (
+                self.settings.settings_background,
+                self.settings.settings_opacity,
+            )
+        };
+        let mut t = UiTheme::for_settings_background(is_dark, background, opacity)
+            .with_focus_visible(current_focus_modality(window, cx) == InputModality::Keyboard);
+        if frosted {
+            t = t.with_frosted_levels(is_dark);
+        }
         let theme_animating = crate::plainui_theme::sync_global_theme_animated(
             &t,
             is_dark,
@@ -689,16 +706,10 @@ impl SettingsView {
         } else {
             settings_corner_radius(window_chrome::is_windows_11())
         };
-        let glass_rim_active = self.spatial_glass.is_some() && {
-            let cfg = SpatialGlassConfig::from_settings(
-                &self.settings,
-                self.settings.settings_background,
-                self.settings.settings_opacity,
-                is_dark,
-                false,
-            );
-            cfg.enabled && cfg.edge_glow > 0.0
-        };
+        let glass_rim_active = self.spatial_glass.is_some()
+            && self
+                .last_glass_sync
+                .is_some_and(|(config, ..)| config.edge_glow > 0.0);
         let root_border_width = if settings_root_draws_border(glass_rim_active)
             && self.settings.settings_border_thickness > 0.0
         {
@@ -1304,11 +1315,7 @@ impl SettingsView {
         );
         let has_selection = !selected_text.is_empty();
         let caret_byte = text_before.len();
-        let family = SharedString::from(if self.settings.ui_font_family.trim().is_empty() {
-            fonts::native_ui_face().to_owned()
-        } else {
-            self.settings.ui_font_family.clone()
-        });
+        let family = fonts::gpui_ui_family(&self.settings.ui_font_family);
         let typing = self.typing.sample(
             &self.search_text,
             caret_byte,
@@ -1442,17 +1449,16 @@ impl SettingsView {
                 .rounded(px(search_radius))
                 .bg(rgba(search_bg))
                 .border_1()
-                .border_color(rgba(if search_focused {
-                    t.focus_indicator
-                } else {
-                    t.border
-                }))
+                .border_color(rgba(if search_focused { t.accent } else { t.border }))
                 .when(
                     render_search_in_animated_layer && search_progress > 0.2,
                     |el| el.shadow_lg(),
                 )
                 .cursor_text(),
-            &t,
+            &UiTheme {
+                focus_indicator: t.accent,
+                ..t
+            },
             FocusPolicy::Always,
         )
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -1639,7 +1645,7 @@ impl SettingsView {
                                 .cursor_pointer()
                                 .rounded(px(6.0))
                                 .border_1()
-                                .border_color(rgba(if selected { t.line_strong } else { 0 }))
+                                .border_color(rgba(if selected { t.accent } else { 0 }))
                                 .px(px(12.0))
                                 .h(px(32.0))
                                 .flex()
@@ -1649,10 +1655,12 @@ impl SettingsView {
                                 .text_color(rgba(fg))
                                 .when(selected, |item| item.bg(rgba(t.surface_hover)))
                                 .hover(move |s| {
-                                    s.bg(rgba(t.surface_hover))
-                                        .border_color(rgba(t.line_strong))
+                                    s.bg(rgba(t.surface_hover)).border_color(rgba(t.accent))
                                 }),
-                            &t,
+                            &UiTheme {
+                                focus_indicator: t.accent,
+                                ..t
+                            },
                             FocusPolicy::FocusVisible,
                         )
                         .child(icon_glyph(glyph, 15.0, fg))
@@ -2025,8 +2033,9 @@ impl SettingsView {
         // stay clickable), results card sliding/fading below the field, and the animated
         // search field moving smoothly between its compact titlebar rest pill and center.
         let search_backdrop = search_overlay_visible.then(|| {
-            let scrim_base = (t.canvas_bg & 0xffff_ff00) | 0xff;
-            let scrim = scale_rgba_alpha(scrim_base, 0.86 * search_progress);
+            // The frosted canvas has no colour of its own; the popover fill keeps the polarity.
+            let scrim_rgb = if frosted { t.popover_bg } else { t.canvas_bg };
+            let scrim = scale_rgba_alpha((scrim_rgb & 0xffff_ff00) | 0xff, 0.86 * search_progress);
             div()
                 .id("settings-search-backdrop")
                 .absolute()

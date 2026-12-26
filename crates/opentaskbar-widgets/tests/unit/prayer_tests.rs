@@ -533,6 +533,45 @@ fn claim_captures_the_generation_it_claimed_under() {
 }
 
 #[test]
+fn a_panicking_worker_releases_the_claim_slot() {
+    // Regression: a network worker that panics between claim and commit used
+    // to leave `in_flight` set forever, so every later refresh returned early.
+    let state = Arc::new(Mutex::new(PrayerRuntime::default()));
+    let generation = claim_prayer_refresh(&state, false).expect("claim");
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _flight = PrayerFlightGuard {
+            state: Arc::clone(&state),
+            generation,
+        };
+        panic!("network worker dies mid-flight");
+    }));
+    assert!(outcome.is_err());
+    let guard = state.lock().unwrap();
+    assert!(!guard.in_flight, "a dead worker must not keep the slot");
+    drop(guard);
+    assert!(
+        claim_prayer_refresh(&state, false).is_some(),
+        "the next refresh can claim again"
+    );
+}
+
+#[test]
+fn a_dead_worker_never_releases_another_generation_slot() {
+    // A selection change bumps the generation while a worker is in flight; the
+    // panicking worker's guard must leave the newer claim untouched.
+    let state = Arc::new(Mutex::new(PrayerRuntime::default()));
+    let generation = claim_prayer_refresh(&state, false).expect("claim");
+    state.lock().unwrap().generation = generation + 1;
+    drop(PrayerFlightGuard {
+        state: Arc::clone(&state),
+        generation,
+    });
+    let guard = state.lock().unwrap();
+    assert!(guard.in_flight, "the newer transaction keeps its slot");
+    drop(guard);
+}
+
+#[test]
 fn manual_cooldown_blocks_repeated_clicks_across_entry_points() {
     let mut runtime = PrayerRuntime::default();
     // First accepted request starts the shared 45-second cooldown.

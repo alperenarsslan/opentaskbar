@@ -1062,7 +1062,7 @@ fn fetch_lrclib_synced(
     cfg.headers
         .push(("Accept".to_owned(), "application/json".to_owned()));
 
-    // Stage 1: strict `/api/get` — try the exact platform-cleaned title first (preserving
+    // Stage 1: strict `/api/get`, try the exact platform-cleaned title first (preserving
     // legitimate parentheticals), then fall back to the video-suffix-stripped title on miss.
     for (cand_title, cand_artist) in &candidates {
         if cand_artist.is_empty() {

@@ -49,7 +49,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use opentaskbar_design::brush::{BrushSpec, GradientSpec, Hsv, MAX_GRADIENT_STOPS};
 use opentaskbar_design::fonts;
 use opentaskbar_design::spatial_glass::{
-    SpatialGlassConfig, SpatialGlassHost, configure_host_backdrop_window,
+    FrostedSurface, SpatialGlassConfig, SpatialGlassHost, configure_host_backdrop_window,
 };
 use opentaskbar_design::theme::{
     SurfaceKind, ThemeManager, apply_token_overrides, sync_from_settings, theme_surface_tint,
@@ -102,12 +102,103 @@ pub trait ChipPreviewRenderer {
         border_thickness: f32,
         chrome: opentaskbar_ui::chip_spec::ChipChrome,
     ) -> windows::core::Result<image::RgbaImage>;
+
+    /// Like [`Self::paint_widget_chip`], with an explicit interaction state for
+    /// Preview Studio hover/pressed inspection.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_widget_chip_with_state(
+        &self,
+        spec: &opentaskbar_ui::chip_spec::WidgetChipSpec,
+        data: &opentaskbar_ui::chip_spec::ChipPaintData,
+        width: f32,
+        height: f32,
+        scale: f32,
+        is_dark: bool,
+        interaction: opentaskbar_ui::chip_spec::WidgetInteraction,
+        border_color: Option<opentaskbar_design::Rgb>,
+        border_thickness: f32,
+        chrome: opentaskbar_ui::chip_spec::ChipChrome,
+    ) -> windows::core::Result<image::RgbaImage> {
+        let _ = interaction;
+        self.paint_widget_chip(
+            spec,
+            data,
+            width,
+            height,
+            scale,
+            is_dark,
+            border_color,
+            border_thickness,
+            chrome,
+        )
+    }
+
+    /// Width in DIPs at which the dock paints `spec` whole, measured with the fonts it
+    /// paints with. `width` is an estimate, returned for a chip of a fixed width.
+    fn widget_chip_width(
+        &self,
+        _spec: &opentaskbar_ui::chip_spec::WidgetChipSpec,
+        width: f32,
+        _height: f32,
+    ) -> f32 {
+        width
+    }
+}
+
+/// Renderer the app shell installs to paint Dynamic Island capsule pills and
+/// expanded detail cards offscreen inside Preview Studio.
+pub trait PreviewStudioRenderer {
+    fn paint_island_pill(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+        width: f32,
+        height: f32,
+        scale: f32,
+        is_dark: bool,
+    ) -> windows::core::Result<image::RgbaImage>;
+
+    fn paint_island_card(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+        width: f32,
+        height: f32,
+        scale: f32,
+        is_dark: bool,
+    ) -> windows::core::Result<image::RgbaImage>;
+
+    /// Opens a real interactive Dynamic Island preview window on an isolated
+    /// UI thread (no dock mutex, no taskbar hide, no hooks, no settings save).
+    fn open_live_island(
+        &self,
+        _id: &str,
+        _settings: &DockSettings,
+        _is_dark: bool,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    /// Closes any live Dynamic Island preview window opened by this renderer.
+    fn close_live_island(&self) {}
+}
+
+/// Startup options passed from CLI (`--preview`) or `cargo xtask preview`.
+#[derive(Clone, Debug, Default)]
+pub struct PreviewStudioOptions {
+    pub surface: Option<String>,
+    pub theme: Option<String>,
+    pub locale: Option<String>,
+    pub scale: Option<f32>,
+    pub filter: Option<String>,
 }
 
 thread_local! {
     /// Installed by the app shell on the settings UI thread (the DComp
     /// engine is thread-affined, so the renderer is thread-local by design).
     static CHIP_PREVIEW_RENDERER: std::cell::RefCell<Option<std::sync::Arc<dyn ChipPreviewRenderer>>> =
+        const { std::cell::RefCell::new(None) };
+    static PREVIEW_STUDIO_RENDERER: std::cell::RefCell<Option<std::sync::Arc<dyn PreviewStudioRenderer>>> =
         const { std::cell::RefCell::new(None) };
 }
 static PREVIEW_HOST_CALLBACKS: std::sync::OnceLock<(
@@ -145,12 +236,27 @@ pub(crate) fn chip_preview_renderer() -> Option<std::sync::Arc<dyn ChipPreviewRe
     CHIP_PREVIEW_RENDERER.with(|slot| slot.borrow().clone())
 }
 
-/// Drops the thread-local chip preview renderer so its `DockChipPreviewRenderer`
-/// and `DcompEngine` are released before D2D/spatial glass teardown and never
-/// survive until process TLS teardown (`LdrShutdownProcess`).
+/// Installs the dock-backed Dynamic Island renderer used by Preview Studio.
+#[allow(clippy::arc_with_non_send_sync)] // thread-local by design; never sent across threads
+pub fn install_preview_studio_renderer(renderer: std::sync::Arc<dyn PreviewStudioRenderer>) {
+    PREVIEW_STUDIO_RENDERER.with(|slot| *slot.borrow_mut() = Some(renderer));
+}
+
+pub(crate) fn preview_studio_renderer() -> Option<std::sync::Arc<dyn PreviewStudioRenderer>> {
+    PREVIEW_STUDIO_RENDERER.with(|slot| slot.borrow().clone())
+}
+
+/// Drops the thread-local preview renderers so their `DcompEngine` instances
+/// are released before D2D/spatial glass teardown and never survive until
+/// process TLS teardown (`LdrShutdownProcess`).
 pub(crate) fn release_chip_preview_renderer() {
-    let renderer = CHIP_PREVIEW_RENDERER.with(|slot| slot.borrow_mut().take());
-    drop(renderer);
+    let chip_renderer = CHIP_PREVIEW_RENDERER.with(|slot| slot.borrow_mut().take());
+    drop(chip_renderer);
+    let studio_renderer = PREVIEW_STUDIO_RENDERER.with(|slot| slot.borrow_mut().take());
+    if let Some(renderer) = &studio_renderer {
+        renderer.close_live_island();
+    }
+    drop(studio_renderer);
 }
 
 struct SettingsTeardownGuard;
@@ -205,13 +311,26 @@ pub(crate) fn resolve_detected_location(
     ))
 }
 
+/// Brings the Windows taskbar back on request. A running dock would hide it again at
+/// once, so it is asked to close first, which restores the taskbar on its way out.
+pub fn restore_windows_taskbar() {
+    use opentaskbar_core::external_command::ExternalCommand;
+    use opentaskbar_platform::command_bridge::send_command_to_running_dock;
+
+    if !send_command_to_running_dock(&ExternalCommand::Quit) {
+        opentaskbar_shell::taskbar::restore_from_journal();
+    }
+}
+
 mod a11y;
 mod backup;
 pub mod components;
 pub(crate) mod group_editor;
+mod icon_previews;
 mod model;
 mod pages;
 mod plainui_theme;
+mod preview_studio;
 mod render;
 mod search_motion;
 mod theme_editor;
@@ -221,6 +340,7 @@ pub mod window_chrome;
 pub use self::backup::*;
 pub use self::group_editor::run_app_group_editor;
 pub use self::model::*;
+pub use self::preview_studio::run_preview_studio;
 pub use self::theme_editor::*;
 pub use self::widget_cards::*;
 pub use self::window_chrome::{
@@ -239,6 +359,41 @@ fn settings_window_options(
         size(px(WIN_W), px(WIN_H)),
         loc::t(loc::Key::SettingsTitle).to_owned(),
         transparent,
+    )
+}
+
+/// Glass of the Settings window.
+///
+/// The original look keeps the shared glass. A clear dock gives the window one frosted
+/// body for every page: the controls stay sharp because only the desktop behind the
+/// window is blurred. An active theme pack keeps its own tinted glass, and high contrast
+/// turns the frosted glass off.
+pub(crate) fn settings_glass_config(settings: &DockSettings, is_dark: bool) -> SpatialGlassConfig {
+    let mut config = SpatialGlassConfig::from_settings(
+        settings,
+        settings.settings_background,
+        settings.settings_opacity,
+        is_dark,
+        false,
+    );
+    let clear = settings.uses_clear_glass();
+    let forced_colors =
+        (clear || config.adaptive) && opentaskbar_platform::win32_helpers::forced_colors_enabled();
+    config = config.adaptive_when(!forced_colors);
+    if clear && forced_colors {
+        config.enabled = false;
+        return config;
+    }
+    if !clear || opentaskbar_design::theme::has_active_theme_customization() {
+        // The theme tints the glass, but its edge stays neutral: an accent rim
+        // draws a coloured line around the whole window.
+        let (tint_rgb, _) = theme_surface_tint("SettingsBackground", "AccentBrush");
+        return config.with_theme_tint(tint_rgb, None);
+    }
+    config.with_frosted_body(
+        FrostedSurface::Window,
+        settings.settings_opacity,
+        opentaskbar_design::windows_palette::live_backdrop_available(),
     )
 }
 
@@ -329,14 +484,7 @@ pub fn run_settings_window(
             opentaskbar_design::windows_palette::system_is_dark()
         }
     };
-    let initial_glass = SpatialGlassConfig::from_settings(
-        &loaded,
-        loaded.settings_background,
-        loaded.settings_opacity,
-        initial_is_dark,
-        false,
-    )
-    .enabled;
+    let initial_glass = settings_glass_config(&loaded, initial_is_dark).enabled;
     let initial_transparent = needs_transparent_surface(
         initial_glass,
         loaded.settings_background,

@@ -4,7 +4,7 @@
 
 use crate::dock::dcomp::ink::Ink;
 use crate::dock::dcomp::*;
-use crate::dock::dynamic_island::{IslandDetailLayout, quick_pill_layout};
+use crate::dock::dynamic_island::{IslandDetailLayout, pill_split_rects, quick_pill_layout};
 use crate::ui::flyout::FlyoutIcon;
 use crate::widgets::IslandDetailSpec;
 use crate::widgets::island_system::{
@@ -130,7 +130,7 @@ impl DcompEngine {
                             device.charging,
                         )?;
                         let pct = match device.state {
-                            WirelessChipState::Disconnected => "—".to_owned(),
+                            WirelessChipState::Disconnected => "–".to_owned(),
                             WirelessChipState::Sleeping => {
                                 format!("~{}", crate::widgets::format_percent(device.percent))
                             }
@@ -148,19 +148,9 @@ impl DcompEngine {
                             }
                         };
                         let pct_col = match device.state {
-                            WirelessChipState::Charging => {
-                                crate::dock::dcomp::chips::wireless_battery::emerald_rgb(is_dark)
-                            }
-                            WirelessChipState::Low => {
-                                crate::dock::dcomp::chips::wireless_battery::warning_text_rgb(
-                                    &pal, is_dark,
-                                )
-                            }
-                            WirelessChipState::Critical => {
-                                crate::dock::dcomp::chips::wireless_battery::danger_text_rgb(
-                                    &pal, is_dark,
-                                )
-                            }
+                            WirelessChipState::Charging => pal.success,
+                            WirelessChipState::Low => pal.warning,
+                            WirelessChipState::Critical => pal.danger_fg,
                             WirelessChipState::Sleeping | WirelessChipState::Disconnected => muted,
                             WirelessChipState::Normal => fg,
                         };
@@ -632,6 +622,7 @@ impl DcompEngine {
     pub(crate) unsafe fn draw_period_progress_chip(
         &self,
         dc: &ID2D1RenderTarget,
+        period: &str,
         percent: &str,
         ratio: f32,
         mode: PeriodProgressChipMode,
@@ -641,7 +632,7 @@ impl DcompEngine {
     ) -> Result<()> {
         let ink = Ink::new(self, dc, (0.0, 0.0), is_dark)?;
         let fg = ink.pal.text_primary;
-        let accent = ink.pal.widget_accent;
+        let accent = ink.pal.accent;
         let compact = height_dips <= 42.0;
         let pad = if compact { 9.0 } else { 10.0 };
         let cy = height_dips * 0.5;
@@ -650,17 +641,32 @@ impl DcompEngine {
         let lit = (ratio.clamp(0.0, 1.0) * 10.0).round() as usize;
 
         let dir = opentaskbar_ui::direction::direction();
-        let m = |l: f32, r: f32| opentaskbar_ui::direction::mirror_span(dir, 0.0, width_dips, l, r);
+        let chip_w = width_dips;
+        let label_w = 40.0;
+        let width_dips = (chip_w - label_w).max(1.0);
+        let span = |l, r| opentaskbar_ui::direction::mirror_span(dir, 0.0, chip_w, l, r);
+        let m = |l: f32, r: f32| span(l + label_w, r + label_w);
         // SAFETY: caller guarantees `dc` is live between BeginDraw and EndDraw.
         unsafe {
+            let (l, r) = span(4.0, label_w + 4.0);
+            ink.text(
+                period,
+                10.5,
+                true,
+                0,
+                (l, 0.0, r, height_dips),
+                ink.pal.text_secondary,
+                1.0,
+            )?;
             match mode {
                 PeriodProgressChipMode::Percent => {
+                    let (left, right) = m(4.0, (width_dips - 4.0).max(8.0));
                     ink.text(
                         percent,
                         12.5,
                         true,
                         0,
-                        (4.0, 0.0, (width_dips - 4.0).max(8.0), height_dips),
+                        (left, 0.0, right, height_dips),
                         fg,
                         0.98,
                     )?;
@@ -796,7 +802,7 @@ fn pill_width(pill: &SystemPill, measure: &dyn Fn(&str, f32, bool) -> f32) -> f3
                     + 25.0
                     + PILL_PAD
             }
-            None => PILL_PAD * 2.0 + 24.0 + measure("—", 13.0, true),
+            None => PILL_PAD * 2.0 + 24.0 + measure("–", 13.0, true),
         },
         SystemPill::Storage {
             label, capacity, ..
@@ -927,7 +933,7 @@ unsafe fn paint_pill(
                 else {
                     ink.glyph("\u{E702}", full(x, x + 18.0), 15.0, fg, 0.9)?;
                     ink.text(
-                        "—",
+                        "–",
                         13.0,
                         true,
                         1,
@@ -938,21 +944,9 @@ unsafe fn paint_pill(
                     return Ok(());
                 };
                 let pct_col = match state {
-                    WirelessChipState::Charging => {
-                        crate::dock::dcomp::chips::wireless_battery::emerald_rgb(ink.is_dark)
-                    }
-                    WirelessChipState::Low => {
-                        crate::dock::dcomp::chips::wireless_battery::warning_text_rgb(
-                            &pal,
-                            ink.is_dark,
-                        )
-                    }
-                    WirelessChipState::Critical => {
-                        crate::dock::dcomp::chips::wireless_battery::danger_text_rgb(
-                            &pal,
-                            ink.is_dark,
-                        )
-                    }
+                    WirelessChipState::Charging => pal.success,
+                    WirelessChipState::Low => pal.warning,
+                    WirelessChipState::Critical => pal.danger_fg,
                     _ => muted,
                 };
                 ink.glyph(device_glyph, full(x, x + 18.0), 15.0, fg, 0.92)?;
@@ -973,7 +967,7 @@ unsafe fn paint_pill(
                     *state == WirelessChipState::Charging,
                 )?;
                 let pct = match state {
-                    WirelessChipState::Disconnected => "—".to_owned(),
+                    WirelessChipState::Disconnected => "–".to_owned(),
                     WirelessChipState::Sleeping => {
                         format!("~{}", crate::widgets::format_percent(*percent))
                     }
@@ -1100,14 +1094,14 @@ unsafe fn paint_pill(
             } => {
                 let regions = quick_pill_layout(width, height);
                 let split = |main: Rect, more: Rect, on: bool, g: &str| -> Result<()> {
-                    let whole = (main.0, main.1, more.2, more.3);
+                    let (whole, divider) = pill_split_rects(main, more, dir.is_rtl());
                     let (fill, alpha, ink_c) = if on {
                         (accent, 1.0, accent_fg)
                     } else {
                         (ink.theme_ink(), if ink.is_dark { 0.10 } else { 0.07 }, fg)
                     };
                     ink.fill(whole, 13.0, fill, alpha)?;
-                    ink.vline(more.0, more.1 + 6.0, more.3 - 6.0, ink_c, 0.35)?;
+                    ink.vline(divider, more.1 + 6.0, more.3 - 6.0, ink_c, 0.35)?;
                     ink.glyph(g, main, 14.0, ink_c, 0.98)?;
                     ink.glyph(
                         opentaskbar_ui::direction::glyph(glyph::CHEVRON_RIGHT),
@@ -1156,7 +1150,7 @@ unsafe fn paint_pill(
                 text,
                 focus,
             } => {
-                let color = if *focus { pal.danger } else { muted };
+                let color = if *focus { pal.accent } else { muted };
                 let text_w = ink.measure(text, 13.0, true) + 2.0;
                 let icon_space = if width >= text_w + 33.0 { 25.0 } else { 0.0 };
                 let start = ((width - text_w - icon_space) * 0.5)

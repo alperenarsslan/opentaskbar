@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — Dock untuk Windows, seperti yang ada di macOS." width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: Dock untuk Windows, seperti yang ada di macOS." width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar menggantikan taskbar Windows dengan deretan ikon aplikasi yang mengambang. Arahkan kursor ke sebuah ikon dan ikon itu membesar; klik dan aplikasinya terbuka. Ini berjalan di Windows 10 dan 11. Dapatkan dari [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8), gunakan penginstal MSI untuk menaruhnya di folder mana pun yang Anda inginkan, atau langsung jalankan EXE portabelnya — kedua opsi tidak memerlukan hak administrator.
+OpenTaskbar menggantikan taskbar Windows dengan deretan ikon aplikasi yang mengambang. Arahkan kursor ke sebuah ikon dan ikon itu membesar; klik dan aplikasinya terbuka. Ini berjalan di Windows 10 dan 11. Dapatkan dari [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8), gunakan penginstal MSI untuk menaruhnya di folder mana pun yang Anda inginkan, atau langsung jalankan EXE portabelnya, kedua opsi tidak memerlukan hak administrator.
 
 ## Apa yang bisa Anda lakukan dengannya
 
@@ -31,7 +31,7 @@ OpenTaskbar menggantikan taskbar Windows dengan deretan ikon aplikasi yang menga
 - **Simpan aplikasi Anda di dekat tangan.** Seret aplikasi ke dock untuk menyematkannya. Pindahkan ikon, letakkan aplikasi terkait dalam satu grup, atau buat tumpukan folder. Seret ikon keluar dari dock untuk melepas sematannya.
 - **Jangkau kontrol Windows.** Start, Search, Task View dan Recycle Bin punya tombolnya sendiri. Beri ikon Start, Search dan Task View warna sendiri, atau biarkan mengikuti tema Anda. Recycle Bin berukuran sama dengan ikon aplikasi Anda dan membesar serta beranimasi seperti ikon-ikon itu. Klik kanan aplikasi untuk melihat Jump List Windows-nya (tugas yang disematkan dan file terbaru).
 - **Sembunyikan saat Anda mau.** Pilih agar selalu terlihat, sembunyikan saat ada jendela yang menutupinya, atau sembunyikan sampai Anda menggerakkan mouse ke tepinya. Dock juga menyingkir untuk game dan video layar penuh.
-- **Buat tampilannya seperti milik Anda.** Pindahkan ke bawah, kiri atau kanan layar; ubah ukuran, sudut dan tampilan tembus pandangnya; pilih salah satu dari dua belas tema warna atau tambahkan tema Anda sendiri. Buat dock jauh lebih kecil atau lebih besar, atur ukuran ikonnya secara terpisah dan rapatkan ikon-ikonnya — lihat [Sesuaikan dock Anda](#sesuaikan-dock-anda). Anda bahkan bisa mengganti ikon aplikasi — lihat [Tema](docs/guides/themes.md).
+- **Buat tampilannya seperti milik Anda.** Pindahkan ke bawah, kiri atau kanan layar; ubah ukuran, sudut dan tampilan tembus pandangnya; pilih salah satu dari dua belas tema warna atau tambahkan tema Anda sendiri. Buat dock jauh lebih kecil atau lebih besar, atur ukuran ikonnya secara terpisah dan rapatkan ikon-ikonnya, lihat [Sesuaikan dock Anda](#sesuaikan-dock-anda). Anda bahkan bisa mengganti ikon aplikasi, lihat [Tema](docs/guides/themes.md).
 - **Animasikan ikon Anda.** Atur seberapa besar ikon membesar, dan pilih apa yang terjadi saat Anda menunjuk, membuka, memulihkan atau menutup aplikasi, atau saat aplikasi membutuhkan perhatian.
 - **Lihat hal-hal berguna sekilas.** 62 widget bawaan muncul di katalog (65 total termasuk pembantu khusus dock Folder Stacks dan App Groups, serta aksi shell Show Desktop), termasuk jam & tanggal, cuaca, kemajuan hari, stopwatch, hitung mundur, statistik sistem, kecepatan jaringan, baterai, baterai Bluetooth, penyimpanan, sembilan penyedia kuota AI, media, audio, pengaturan cepat, tata letak keyboard, fokus, waktu layar, mode daya, dan tangkapan layar. Anda juga bisa [menambahkan widget kustom](docs/guides/custom-widgets.md), yang dimuat secara dinamis. Aktifkan **Penggunaan AI ringkas** untuk mengecilkan setiap kuota AI menjadi logonya dan sisa batas 5 jam; arahkan kursor ke salah satunya untuk memperluasnya. **Media ringkas** melakukan hal yang sama untuk widget media: mengecil menjadi sampul album dan gelombang suara yang bergerak mengikuti musik, dan terbuka menampilkan judul, artis dan sisa waktu.
 - **Gunakan seluruh layar Anda.** Dengan dock di bawah, jendela yang dimaksimalkan berakhir tepat di atasnya, bahkan ketika dock lebih pendek dari taskbar Windows, dan mengikutinya saat Anda mengubah ukurannya.
@@ -89,7 +89,7 @@ Jendela Pengaturan itu sendiri tampil datar dan netral: sudut kecil, warna fokus
 1. Buka [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) dan unduh penginstal MSI: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (sebagian besar PC) atau [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (Windows 32-bit).
 2. Klik dua kali dan pilih folder mana pun yang Anda suka di halaman **Destination Folder**. Ini terpasang hanya untuk pengguna Anda, menambahkan pintasan Start Menu, dan dapat dihapus dari Pengaturan → Aplikasi. Tidak perlu hak admin atau perangkat lunak tambahan.
 
-Lebih suka tidak memasang apa pun? Unduh saja [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (atau build x86) lalu klik dua kali — ini berjalan dari tempat Anda meletakkannya. Build portabel memeriksa versi baru sendiri. Rilis juga menyertakan ZIP portabel, paket MSIX yang siap Store dan `checksums.txt` (SHA-256) untuk verifikasi.
+Lebih suka tidak memasang apa pun? Unduh saja [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (atau build x86) lalu klik dua kali, ini berjalan dari tempat Anda meletakkannya. Build portabel memeriksa versi baru sendiri. Rilis juga menyertakan ZIP portabel, paket MSIX yang siap Store dan `checksums.txt` (SHA-256) untuk verifikasi.
 
 Anda memerlukan Windows 10 (versi 2004 atau lebih baru) atau Windows 11. Lihat [Memasang](docs/guides/installing.md) untuk transformasi bahasa, penerapan senyap dan catatan manajer paket, serta [Distribusi](docs/guides/distribution.md) untuk setiap saluran resmi (Microsoft Store, GitHub Releases, sumber WinGet) dan status katalog pihak ketiga.
 
@@ -99,12 +99,12 @@ Jika Anda mengalami kesulitan memulihkan jendela yang berjalan sebagai administr
 
 ## Privasi dan lisensi
 
-OpenTaskbar tidak mengumpulkan apa pun tentang Anda. Build portabel memeriksa pembaruan secara default; matikan di Pengaturan jika Anda tidak ingin pemeriksaan itu. Selain itu, ia hanya online saat Anda mengaktifkan fitur yang membutuhkannya, seperti cuaca, dan kredensial Anda tetap di komputer Anda. Lihat [PRIVACY.md](PRIVACY.md). Gratis di bawah lisensi MIT — lihat [LICENSE](LICENSE).
+OpenTaskbar tidak mengumpulkan apa pun tentang Anda. Build portabel memeriksa pembaruan secara default; matikan di Pengaturan jika Anda tidak ingin pemeriksaan itu. Selain itu, ia hanya online saat Anda mengaktifkan fitur yang membutuhkannya, seperti cuaca, dan kredensial Anda tetap di komputer Anda. Lihat [PRIVACY.md](PRIVACY.md). Gratis di bawah lisensi MIT, lihat [LICENSE](LICENSE).
 
 <details>
 <summary><strong>Detail teknis (untuk pengembang)</strong></summary>
 
-Versi **v0.3.6-stable** (saluran stabil; rilis pengembangan menggunakan `vX.Y.Z-<8-character Git HEAD SHA>`). Akar repositori adalah workspace Cargo; jalankan semua perintah di bawah dari sana.
+Versi **v0.3.8-stable** (saluran stabil; rilis pengembangan menggunakan `vX.Y.Z-<8-character Git HEAD SHA>`). Akar repositori adalah workspace Cargo; jalankan semua perintah di bawah dari sana.
 
 ### Membangun dan memeriksanya
 

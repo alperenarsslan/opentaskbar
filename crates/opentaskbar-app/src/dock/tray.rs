@@ -1,20 +1,21 @@
 //! Native Background Apps (System Tray) enumeration and shared `DockFlyout` integration.
 //!
-//! Compact icon-bearing rows, scrollable overflow, toggle-close on the tray button,
-//! and right-click context menu to Open, Close Window, or End Process.
+//! One scrollable icon grid, toggle-close on the tray button, and a right-click
+//! menu: the app's own, or ours (Open, Close Window, End Process, Pin) when it
+//! has none or Ctrl is held.
 #![allow(clippy::ref_as_ptr)]
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or)]
 
-use opentaskbar_core::i18n::{self as loc, StrTranslationExt as _};
+use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
@@ -28,6 +29,7 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, FindWindowExW, GWL_EXSTYLE, GWLP_USERDATA,
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
@@ -41,7 +43,6 @@ use crate::platform::explorer_tray::{self, ExplorerTrayTarget};
 use crate::platform::live_tray::{self, LiveTrayIcon, TrayContextMenuResult};
 use crate::platform::tray_host::{self, TrayIconInfo};
 use crate::platform::{icon_cache, pins};
-use crate::ui::flyout::FlyoutButton;
 use crate::ui::flyout::{
     self, FlyoutAction, FlyoutBlock, FlyoutIcon, FlyoutOptions, FlyoutSpec, TrayIconCell,
 };
@@ -49,22 +50,8 @@ use crate::ui::menu::{self, BorderStyle, MenuEntry, MenuIcon};
 
 use super::worker_queue::IdleExitQueue;
 
-/// First id reserved for background-app flyout rows; the ids below are buttons.
-const APP_ROW_ID_BASE: u32 = 100;
-const TASK_MANAGER_ID: u32 = 1;
-const WINDOWS_TRAY_ID: u32 = 2;
-const MANAGE_APPS_ID: u32 = 3;
-const SHOW_GRID_ID: u32 = 4;
-/// Ids allocated per `FlyoutBlock::AppRow`: `open | pin | stop | close`.
-const APP_ROW_ID_STRIDE: u32 = 4;
-/// Offset of the open action within a row's id group.
-const APP_ROW_OPEN_OFFSET: u32 = 0;
-/// Offset of the pin action within a row's id group.
-const APP_ROW_PIN_OFFSET: u32 = 1;
-/// Offset of the stop (force-terminate) action within a row's id group.
-const APP_ROW_STOP_OFFSET: u32 = 2;
-/// Offset of the graceful-close action within a row's id group.
-const APP_ROW_CLOSE_OFFSET: u32 = 3;
+/// Id of the first icon in the flyout grid; the others follow in order.
+const APP_ICON_ID_BASE: u32 = 100;
 
 struct ExternalMenuPlacementRequest {
     pid: u32,
@@ -147,27 +134,10 @@ fn external_menu_placement_worker() {
     }
 }
 
-/// Pure id → `(row index, action offset)` decode for background-app rows.
-/// `None` for ids outside the row id space (footer buttons, native menu ids).
+/// Row index of a grid icon, or `None` for any other id.
 #[must_use]
-fn decode_app_row_id(id: u32) -> Option<(usize, u32)> {
-    let offset = id.checked_sub(APP_ROW_ID_BASE)?;
-    Some((
-        (offset / APP_ROW_ID_STRIDE) as usize,
-        offset % APP_ROW_ID_STRIDE,
-    ))
-}
-
-/// Ids allocated for one row, starting at `id`. Kept pure so the stride contract
-/// is unit-testable without a Win32 flyout.
-#[must_use]
-fn app_row_ids(id: u32) -> (u32, u32, u32, u32) {
-    (
-        id + APP_ROW_OPEN_OFFSET,
-        id + APP_ROW_PIN_OFFSET,
-        id + APP_ROW_STOP_OFFSET,
-        id + APP_ROW_CLOSE_OFFSET,
-    )
+fn app_icon_index(id: u32) -> Option<usize> {
+    Some(id.checked_sub(APP_ICON_ID_BASE)? as usize)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -251,41 +221,6 @@ fn cached_tray_snapshot(
         icons: cached.icons,
     })
 }
-
-/// What the Background Apps flyout shows. The first open of a process starts
-/// on the icon grid; later opens return to the last view the user chose.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum TrayView {
-    #[default]
-    Grid,
-    Manage,
-}
-
-impl TrayView {
-    /// View selected by a flyout button, or `None` for any other id.
-    const fn selected_by(id: u32) -> Option<Self> {
-        match id {
-            MANAGE_APPS_ID => Some(Self::Manage),
-            SHOW_GRID_ID => Some(Self::Grid),
-            _ => None,
-        }
-    }
-
-    const fn index(self) -> u8 {
-        match self {
-            Self::Grid => 0,
-            Self::Manage => 1,
-        }
-    }
-
-    const fn from_index(index: u8) -> Self {
-        if index == 1 { Self::Manage } else { Self::Grid }
-    }
-}
-
-/// Last view chosen in this process; remembering it costs one atomic byte and
-/// makes reopening the panel land on the list the user was managing.
-static LAST_TRAY_VIEW: AtomicU8 = AtomicU8::new(TrayView::Grid.index());
 
 enum TrayDiscoveryState {
     Loading,
@@ -689,7 +624,7 @@ fn file_lower(path: &str) -> String {
 }
 
 /// Pure: pick a window owned by `pid` from a snapshot. Hidden windows are
-/// accepted here — tray-only apps frequently expose their menu-bearing HWND
+/// accepted here, tray-only apps frequently expose their menu-bearing HWND
 /// without a visible top-level window.
 fn hwnd_for_pid(windows: &[RunningWindow], pid: u32) -> usize {
     if pid == 0 {
@@ -741,6 +676,7 @@ fn is_own_process_name(exe_path: &str) -> bool {
         file_lower(exe_path).as_str(),
         "opentaskbar.exe"
             | "opentaskbar-x64.exe"
+            | "opentaskbar-x86.exe"
             | "opentaskbar-arm64.exe"
             | "opentaskbar-app.exe"
             | "opentaskbarwatchdog.exe"
@@ -822,6 +758,11 @@ fn is_protected_system_process(pid: u32, exe_path: &str) -> bool {
     if process_session_id(pid) == Some(0) {
         return true;
     }
+    is_protected_process_name(exe_path)
+}
+
+/// Executables the session depends on, matched by file name.
+pub(super) fn is_protected_process_name(exe_path: &str) -> bool {
     let file = file_lower(exe_path);
     const PROTECTED: &[&str] = &[
         "system",
@@ -952,6 +893,35 @@ impl RunningProcessMap {
     }
 }
 
+/// The one `(pid, window, icon uid)` among `candidates` the Shell has an icon for.
+///
+/// Some apps (MSI Afterburner, RTSS) register their window handle as the icon uid,
+/// so the registry only knows the uid of an earlier run. When no window owns the
+/// recorded uid, a window whose own handle is a registered uid is that same icon.
+fn registered_tray_owner(
+    candidates: &[(u32, usize)],
+    recorded_uid: u32,
+    icon_exists: impl Fn(usize, u32) -> bool,
+) -> Option<(u32, usize, u32)> {
+    let only_owner = |uid_of: &dyn Fn(usize) -> u32| {
+        let mut owners = candidates
+            .iter()
+            .map(|&(pid, hwnd)| (pid, hwnd, uid_of(hwnd)))
+            .filter(|&(_, hwnd, uid)| icon_exists(hwnd, uid));
+        let owner = owners.next();
+        (owner, owners.next().is_some())
+    };
+    match only_owner(&|_| recorded_uid) {
+        (Some(owner), false) => Some(owner),
+        (Some(_), true) => None,
+        // Window handles are 32-bit values, also in 64-bit processes.
+        (None, _) => match only_owner(&|hwnd| hwnd as u32) {
+            (owner, false) => owner,
+            (_, true) => None,
+        },
+    }
+}
+
 /// Registry entries describe notification preferences, including icons that
 /// were removed by apps still running in the background. Check the exact
 /// registration with the Shell before exposing a fallback as a live row.
@@ -994,7 +964,7 @@ fn confirm_registry_tray_owners(apps: &mut Vec<BackgroundApp>, processes: &mut R
             return false;
         };
         let wanted = exe_lower(&app.exe_path);
-        let mut registered = None;
+        let mut candidates = Vec::new();
         for pid in pids {
             if session.is_some() && process_session_id(pid) != session {
                 continue;
@@ -1002,18 +972,20 @@ fn confirm_registry_tray_owners(apps: &mut Vec<BackgroundApp>, processes: &mut R
             if processes.full_path_lower(pid) != Some(wanted.as_str()) {
                 continue;
             }
-            for &hwnd in windows.get(&pid).into_iter().flatten() {
-                if tray_host::notification_icon_exists(hwnd, Some(uid), None) {
-                    if registered.is_some() {
-                        return false;
-                    }
-                    registered = Some((pid, hwnd));
-                }
-            }
+            candidates.extend(
+                windows
+                    .get(&pid)
+                    .into_iter()
+                    .flatten()
+                    .map(|&hwnd| (pid, hwnd)),
+            );
         }
-        let Some((pid, hwnd)) = registered else {
+        let Some((pid, hwnd, live_uid)) = registered_tray_owner(&candidates, uid, |hwnd, uid| {
+            tray_host::notification_icon_exists(hwnd, Some(uid), None)
+        }) else {
             return false;
         };
+        app.tray_uid = Some(live_uid);
         if app.pid != pid {
             app.hwnd = 0;
         }
@@ -1601,15 +1573,24 @@ fn activation_is_current(generation: usize) -> bool {
     TRAY_ACTIVATION_GENERATION.load(Ordering::Acquire) == generation
 }
 
+fn tray_cursor_position() -> POINT {
+    let mut point = POINT::default();
+    // SAFETY: point is a valid cursor position out parameter.
+    unsafe { GetCursorPos(&mut point) };
+    point
+}
+
 /// Discovery and cross-process activation can both block. Run them outside
 /// the dock's window procedure, and discard superseded requests.
-fn dispatch_tray_activation(generation: usize, action: impl FnOnce(usize, POINT) + Send + 'static) {
+fn dispatch_tray_activation(
+    generation: usize,
+    keyboard_point: Option<POINT>,
+    action: impl FnOnce(usize, POINT) + Send + 'static,
+) {
     if !activation_is_current(generation) {
         return;
     }
-    let mut point = POINT { x: 0, y: 0 };
-    // SAFETY: point is a valid cursor position out parameter.
-    unsafe { GetCursorPos(&mut point) };
+    let point = keyboard_point.unwrap_or_else(tray_cursor_position);
     if let Err(error) = std::thread::Builder::new()
         .name("opentaskbar-tray-activation".into())
         .spawn(move || action(generation, point))
@@ -1707,7 +1688,7 @@ fn activate_or_relaunch(
         unsafe { AllowSetForegroundWindow(app.pid) };
     }
     let app = app.clone();
-    dispatch_tray_activation(generation, move |generation, point| {
+    dispatch_tray_activation(generation, None, move |generation, point| {
         activate_background_app(owner, app, generation, point, double_click, source_flyout);
     });
 }
@@ -1868,9 +1849,18 @@ fn activate_background_app(
                     .as_ref()
                     .is_none_or(|handle| !handle.is_closed())
         };
+        if !gesture_is_current() {
+            return;
+        }
         // Explorer can lack a clickable native icon while the Windows taskbar
-        // is hidden. A visible window can still satisfy the user's activation.
-        if gesture_is_current() && !multiple_icons && activate_visible_window() {
+        // is hidden. Try visible windows first, then any hidden frame window
+        // owned by the tray process, without spawning a second instance.
+        if !multiple_icons && activate_visible_window() {
+            return;
+        }
+        if let Some((window, pid)) = hidden_window
+            && try_window_activation(owner, window, pid, &app.exe_path, generation)
+        {
             return;
         }
         if gesture_is_current() {
@@ -1903,30 +1893,45 @@ fn open_pinned_app_for_generation(owner_hwnd: usize, pin_key: &str, generation: 
         return;
     }
     let pin_key = pin_key.to_owned();
-    dispatch_tray_activation(generation, move |generation, point| {
+    dispatch_tray_activation(generation, None, move |generation, point| {
         open_pinned_app_worker(owner_hwnd, &pin_key, generation, point, None);
     });
 }
 
 fn post_primary_at_cursor(icon: &LiveTrayIcon, double_click: bool) -> bool {
-    let mut point = POINT::default();
-    // SAFETY: point is a valid output parameter.
-    unsafe { GetCursorPos(&mut point) };
-    live_tray::post_tray_primary_activation(icon, point, double_click)
+    live_tray::post_tray_primary_activation(icon, tray_cursor_position(), double_click)
         == TrayContextMenuResult::Posted
 }
 
-pub(super) fn click_pinned_app(owner: usize, pin_key: &str, double_click: bool) {
+fn activate_pinned_with(
+    pin_key: &str,
+    keyboard_point: Option<POINT>,
+    post_live: impl FnOnce() -> bool,
+    worker: impl FnOnce(&str, usize, POINT) + Send + 'static,
+) {
+    // Even a successful live post supersedes pending window restores.
     let generation = next_activation_generation();
-    if let Some(icon) = live_pin_icon(&live_tray::snapshot(), pin_key)
-        && post_primary_at_cursor(icon, double_click)
-    {
+    if post_live() {
         return;
     }
     let pin_key = pin_key.to_owned();
-    dispatch_tray_activation(generation, move |generation, point| {
-        open_pinned_app_worker(owner, &pin_key, generation, point, Some(double_click));
+    dispatch_tray_activation(generation, keyboard_point, move |generation, point| {
+        worker(&pin_key, generation, point);
     });
+}
+
+pub(super) fn click_pinned_app(owner: usize, pin_key: &str, double_click: bool) {
+    activate_pinned_with(
+        pin_key,
+        None,
+        || {
+            live_pin_icon(&live_tray::snapshot(), pin_key)
+                .is_some_and(|icon| post_primary_at_cursor(icon, double_click))
+        },
+        move |pin, generation, point| {
+            open_pinned_app_worker(owner, pin, generation, point, Some(double_click));
+        },
+    );
 }
 
 fn open_pinned_app_worker(
@@ -1959,12 +1964,21 @@ fn open_pinned_app_worker(
 }
 
 pub(super) fn keyboard_activate_pinned_app(owner: usize, pin: &str, point: POINT) {
-    if let Some(icon) = live_pin_icon(&live_tray::snapshot(), pin)
-        && live_tray::post_tray_keyboard_activation(icon, point) == TrayContextMenuResult::Posted
-    {
-        return;
-    }
-    click_pinned_app(owner, pin, false);
+    activate_pinned_with(
+        pin,
+        Some(point),
+        || {
+            live_pin_icon(&live_tray::snapshot(), pin).is_some_and(|icon| {
+                live_tray::post_tray_keyboard_activation(icon, point)
+                    == TrayContextMenuResult::Posted
+                    || live_tray::post_tray_primary_activation(icon, point, false)
+                        == TrayContextMenuResult::Posted
+            })
+        },
+        move |pin, generation, point| {
+            open_pinned_app_worker(owner, pin, generation, point, Some(false));
+        },
+    );
 }
 
 /// Middle-click belongs to the registered notification icon.
@@ -2004,6 +2018,9 @@ pub(crate) fn fallback_active_pins(pins: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Marks icon surfaces that hold live notification-area artwork.
+pub(crate) const LIVE_PIN_KEY_PREFIX: &str = "tray-live:";
+
 pub(crate) fn live_pin_surface_key(pin: &str) -> String {
     let mut key = String::new();
     live_pin_surface_key_into(pin, &mut key);
@@ -2013,10 +2030,9 @@ pub(crate) fn live_pin_surface_key(pin: &str) -> String {
 /// Same key, written into an existing buffer so per-frame callers can keep it
 /// across frames instead of formatting (and allocating) a new `String` each time.
 pub(crate) fn live_pin_surface_key_into(pin: &str, out: &mut String) {
-    const PREFIX: &str = "tray-live:";
     out.clear();
-    out.reserve(PREFIX.len() + pin.len());
-    out.push_str(PREFIX);
+    out.reserve(LIVE_PIN_KEY_PREFIX.len() + pin.len());
+    out.push_str(LIVE_PIN_KEY_PREFIX);
     out.push_str(pin);
 }
 
@@ -2242,6 +2258,55 @@ fn forward_explorer_tray_menu(app: &BackgroundApp) -> bool {
         guid: app.tray_guid.as_deref(),
     })
     .is_forwarded()
+}
+
+/// Opens the app's own menu for a right-clicked flyout icon and keeps the flyout
+/// open behind it. `false` when the app offers no menu we can reach.
+fn forward_native_menu(live_app: &BackgroundApp, click_point: POINT) -> bool {
+    // 1) Real Windows notification-icon right-click protocol (exact owner
+    // HWND, uID, uCallbackMessage, and version). Refresh the cached
+    // tray handles first: restarted apps can keep the same PID/path while
+    // replacing their owner HWND.
+    let icons = live_tray::snapshot();
+    let hydrated = gesture_icon(live_app, &icons).map(|icon| {
+        let mut updated = live_app.clone();
+        updated.tray_hwnd = icon.hwnd;
+        updated.tray_uid = Some(icon.uid);
+        updated.tray_guid.clone_from(&icon.guid);
+        updated.callback_message = icon.callback_message;
+        updated.tray_version = icon.version;
+        updated
+    });
+    if let Some(app) = hydrated.as_ref() {
+        match post_live_tray_context_menu(app, click_point) {
+            TrayContextMenuResult::Posted => {
+                flyout::hold_external_context_menu();
+                return true;
+            }
+            TrayContextMenuResult::AccessDenied | TrayContextMenuResult::Unavailable => {}
+        }
+    }
+    let app = hydrated.as_ref().unwrap_or(live_app);
+    // 2) The app's button in Explorer's own tray via UI Automation (the
+    // Store route; a community fallback when `live_tray` missed the icon).
+    if forward_explorer_tray_menu(app) {
+        flyout::hold_external_context_menu();
+        place_external_menu_at(app.pid, click_point, Vec::new());
+        return true;
+    }
+    // 3) Framework fallbacks for apps whose `NIM_ADD` pre-dated the spy
+    // and that ignored the startup `TaskbarCreated` broadcast.
+    if let Some(existing_popup_hwnds) = post_walk_tray_context_menu(app.pid) {
+        flyout::hold_external_context_menu();
+        place_external_menu_at(app.pid, click_point, existing_popup_hwnds);
+        return true;
+    }
+    let posted = (app.pid != 0 && post_qt_tray_context_menu(app.pid, click_point))
+        || post_electron_tray_menu(&app.exe_path);
+    if posted {
+        flyout::hold_external_context_menu();
+    }
+    posted
 }
 
 /// Builds the consistent fallback context menu for a flyout row when the app
@@ -2537,7 +2602,7 @@ const WALK_SINK_TRAY_MESSAGE: u32 = WM_USER + 3;
 /// Posts `WM_CONTEXTMENU` to a walk (Go) app's tray owner so the app shows its
 /// own tray menu. Covers both the dedicated `WalkNotifyIconSink` window and the
 /// older form that stores its `*NotifyIcon` in `GWLP_USERDATA` (ordinary walk
-/// windows leave it zero, so only the real owner is messaged — sending the
+/// windows leave it zero, so only the real owner is messaged, sending the
 /// message elsewhere would dereference a null NotifyIcon).
 fn post_walk_tray_context_menu(pid: u32) -> Option<Vec<usize>> {
     if pid == 0 {
@@ -2988,34 +3053,26 @@ fn stop_status_note(status: &StopStatus) -> Option<String> {
     })
 }
 
-/// Builds the current flyout spec from discovery state, pins and stop feedback.
-/// Locks are always taken in the order state -> pins -> status.
+/// Builds the current flyout spec from discovery state and stop feedback.
+/// Locks are always taken in the order state -> status.
 fn build_live_tray_spec(
-    view: TrayView,
     state: &Mutex<TrayDiscoveryState>,
-    pins: &Mutex<Vec<String>>,
     stop_status: &Mutex<StopStatus>,
 ) -> FlyoutSpec {
     let state = state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let pins = pins
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut spec = if let TrayDiscoveryState::Ready(snapshot) = &*state {
-        build_tray_flyout_spec(view, Some(snapshot), &state, &pins)
-    } else {
-        build_tray_flyout_spec(view, None, &state, &pins)
+    let snapshot = match &*state {
+        TrayDiscoveryState::Ready(snapshot) => Some(snapshot),
+        _ => None,
     };
-    drop(pins);
+    let mut spec = build_tray_flyout_spec(snapshot, &state);
     drop(state);
     let status = stop_status
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(note) = stop_status_note(&status) {
-        let index = usize::from(!spec.blocks.is_empty());
-        spec.blocks
-            .insert(index, FlyoutBlock::Note(Cow::Owned(note)));
+        spec.blocks.push(FlyoutBlock::Note(Cow::Owned(note)));
     }
     spec
 }
@@ -3055,6 +3112,12 @@ fn build_tray_flyout_rows(
 
 /// The row's current artwork: the live notification icon when one matches,
 /// then the registry snapshot, then the executable's icon.
+fn has_visible_pixels(image: &opentaskbar_platform::icon_cache::RawIcon) -> bool {
+    image.width > 0
+        && image.height > 0
+        && image.pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 8)
+}
+
 fn row_icon(
     row: &TrayFlyoutRow,
     live_icons: &[LiveTrayIcon],
@@ -3064,7 +3127,13 @@ fn row_icon(
         .as_ref()
         .and_then(|app| matching_live_tray_icon(app, live_icons))
         .and_then(|icon| icon.image.as_ref())
-        .or_else(|| row.app.as_ref().and_then(|app| app.registry_icon.as_ref()))
+        .filter(|image| has_visible_pixels(image))
+        .or_else(|| {
+            row.app
+                .as_ref()
+                .and_then(|app| app.registry_icon.as_ref())
+                .filter(|image| has_visible_pixels(image))
+        })
         .map(|image| FlyoutIcon {
             width: image.width,
             height: image.height,
@@ -3099,7 +3168,7 @@ fn tray_grid_cells(
                 live.or_else(|| app.tooltip.clone())
             });
             TrayIconCell {
-                id: APP_ROW_ID_BASE + index as u32 * APP_ROW_ID_STRIDE,
+                id: APP_ICON_ID_BASE + index as u32,
                 identity: Some(row.gesture_identity()),
                 name: tooltip.unwrap_or_else(|| title.clone()),
                 icon: row_icon(row, live_icons, snapshot),
@@ -3117,19 +3186,16 @@ fn tray_note(snapshot: Option<&TrayFlyoutSnapshot>, state: &TrayDiscoveryState) 
     })))
 }
 
-fn build_tray_flyout_spec(
-    view: TrayView,
-    snapshot: Option<&TrayFlyoutSnapshot>,
-    state: &TrayDiscoveryState,
-    pinned_paths: &[String],
-) -> FlyoutSpec {
-    match view {
-        TrayView::Grid => build_tray_grid_spec(snapshot, state),
-        TrayView::Manage => build_tray_list_spec(snapshot, state, pinned_paths),
-    }
+/// Tooltip of the dock button: the panel name and how to reach our own icon menu,
+/// which an app with a native menu otherwise hides.
+pub(super) fn button_tooltip() -> String {
+    let [name, hint] = loc::t([loc::Key::TrayApps, loc::Key::TrayMenuHint]);
+    format!("{name}\n{hint}")
 }
 
-fn build_tray_grid_spec(
+/// One icon per background app, side by side; a note stands in while there is
+/// nothing to show.
+fn build_tray_flyout_spec(
     snapshot: Option<&TrayFlyoutSnapshot>,
     state: &TrayDiscoveryState,
 ) -> FlyoutSpec {
@@ -3139,108 +3205,12 @@ fn build_tray_grid_spec(
         }
         _ => tray_note(snapshot, state),
     };
-    let mut blocks = vec![content, FlyoutBlock::Separator];
-    blocks.extend(tray_grid_actions(
-        loc::t(loc::Key::TrayManageApps),
-        loc::t(loc::Key::WindowsTray),
-    ));
     FlyoutSpec {
         atmosphere: None,
         title: Cow::Borrowed(""),
         subtitle: None,
         width_dips: 336.0,
-        blocks,
-    }
-}
-
-/// The two actions below the grid: side by side when both labels fit, otherwise
-/// one full-width button each, so long translations are never cut off.
-fn tray_grid_actions(manage: &str, system_tray: &str) -> Vec<FlyoutBlock> {
-    let fits = flyout::button_pair_fits([manage, system_tray], 304.0);
-    let mut buttons = [
-        FlyoutButton::new(MANAGE_APPS_ID, manage.to_owned(), false).with_glyph(0xE8FD),
-        FlyoutButton::new(WINDOWS_TRAY_ID, system_tray.to_owned(), false).with_glyph(0xE712),
-    ];
-    if fits {
-        return vec![FlyoutBlock::ButtonBar(buttons.into())];
-    }
-    for button in &mut buttons {
-        button.full_width = true;
-    }
-    buttons
-        .map(|button| FlyoutBlock::ButtonBar(vec![button]))
-        .into()
-}
-
-fn build_tray_list_spec(
-    snapshot: Option<&TrayFlyoutSnapshot>,
-    state: &TrayDiscoveryState,
-    pinned_paths: &[String],
-) -> FlyoutSpec {
-    let [
-        show_grid_label,
-        task_manager_label,
-        windows_tray_label,
-        tray_apps_label,
-    ] = loc::t([
-        loc::Key::TrayShowIconGrid,
-        loc::Key::TaskManager,
-        loc::Key::WindowsTray,
-        loc::Key::TrayApps,
-    ]);
-    let mut blocks = vec![FlyoutBlock::HeaderAction {
-        id: SHOW_GRID_ID,
-        glyph: 0xF0E2,
-        label: show_grid_label.to_owned(),
-    }];
-    let live_icons = live_tray::cached_snapshot();
-    let apps = snapshot.map_or(&[][..], |snapshot| snapshot.apps.as_slice());
-    if let Some(snapshot) = snapshot {
-        for (index, row) in snapshot.rows.iter().enumerate() {
-            let id = APP_ROW_ID_BASE + index as u32 * APP_ROW_ID_STRIDE;
-            let (open_id, pin_id, stop_id, _) = app_row_ids(id);
-            let has_process = row
-                .app
-                .as_ref()
-                .is_some_and(|app| !is_protected_system_process(app.pid, &app.exe_path));
-            let pinned = pinned_paths.iter().any(|pin| {
-                tray_host::pin_key_matches_path(pin, &row.path)
-                    || row
-                        .key
-                        .as_deref()
-                        .is_some_and(|key| tray_host::pin_keys_equal(pin, key))
-            });
-            blocks.push(FlyoutBlock::AppRow {
-                id: open_id,
-                identity: Some(row.gesture_identity()),
-                title: row_title(row),
-                icon: row_icon(row, &live_icons, snapshot),
-                pin_id,
-                pinned,
-                stop_id: has_process.then_some(stop_id),
-                close_id: None,
-            });
-        }
-    } else {
-        blocks.push(tray_note(None, state));
-    }
-    if snapshot.is_some_and(|snapshot| snapshot.rows.is_empty()) {
-        blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
-            loc::Key::TrayEmpty,
-        ))));
-    }
-    blocks.push(FlyoutBlock::Separator);
-    blocks.push(FlyoutBlock::ButtonBar(vec![
-        FlyoutButton::new(TASK_MANAGER_ID, task_manager_label, false).with_glyph(0xE9D9),
-        FlyoutButton::new(WINDOWS_TRAY_ID, windows_tray_label, false).with_glyph(0xE712),
-    ]));
-    let subtitle = snapshot.map(|_| loc::t("TrayAppsRunning".count(apps.len() as i64)));
-    FlyoutSpec {
-        atmosphere: None,
-        title: Cow::Borrowed(tray_apps_label),
-        subtitle,
-        width_dips: 336.0,
-        blocks,
+        blocks: vec![content],
     }
 }
 
@@ -3277,13 +3247,7 @@ pub(super) fn open_background_apps_flyout(
             .as_ref()
             .map_or_else(Vec::new, |snap| snap.rows.clone()),
     ));
-    let mut view = TrayView::from_index(LAST_TRAY_VIEW.load(Ordering::Relaxed));
-    let initial_spec = build_tray_flyout_spec(
-        view,
-        cached.as_ref(),
-        &TrayDiscoveryState::Loading,
-        &initial_pins,
-    );
+    let initial_spec = build_tray_flyout_spec(cached.as_ref(), &TrayDiscoveryState::Loading);
     let initial_state = cached.map_or(TrayDiscoveryState::Loading, TrayDiscoveryState::Ready);
     let state = Arc::new(Mutex::new(initial_state));
     let stop_status: Arc<Mutex<StopStatus>> = Arc::new(Mutex::new(StopStatus::default()));
@@ -3342,7 +3306,7 @@ pub(super) fn open_background_apps_flyout(
     let rc_changes = pin_changes.clone();
     let rc_update = update.clone();
     let mut handle_right_click = |id: u32| -> bool {
-        let Some((index, _)) = decode_app_row_id(id) else {
+        let Some(index) = app_icon_index(id) else {
             return false;
         };
         let rows = live_rows
@@ -3372,58 +3336,16 @@ pub(super) fn open_background_apps_flyout(
             pinned_spec_for(&pins, &rows, index, exe_path).is_some()
         };
 
-        // 1) Real Windows notification-icon right-click protocol (exact owner
-        // HWND, uID, uCallbackMessage, and version). Works natively for Steam,
-        // NVIDIA, Wallpaper Engine, Tailscale, Discord, OBS, Microsoft 365, etc.
-        // Refresh cached tray handles from the current snapshot before dispatch;
-        // restarted apps can keep the same PID/path while replacing their owner HWND.
-        let hydrated_live = live_app.and_then(|app| {
-            let icons = live_tray::snapshot();
-            gesture_icon(app, &icons).map(|icon| {
-                let mut updated = app.clone();
-                updated.tray_hwnd = icon.hwnd;
-                updated.tray_uid = Some(icon.uid);
-                updated.tray_guid.clone_from(&icon.guid);
-                updated.callback_message = icon.callback_message;
-                updated.tray_version = icon.version;
-                updated
-            })
-        });
-        if let Some(app) = hydrated_live.as_ref() {
-            match post_live_tray_context_menu(app, click_point) {
-                TrayContextMenuResult::Posted => {
-                    flyout::hold_external_context_menu();
-                    return false;
-                }
-                TrayContextMenuResult::AccessDenied | TrayContextMenuResult::Unavailable => {}
-            }
-        }
-        if let Some(app) = hydrated_live.as_ref().or(live_app) {
-            // 2) The app's button in Explorer's own tray via UI Automation (the
-            // Store route; a community fallback when `live_tray` missed the icon).
-            if forward_explorer_tray_menu(app) {
-                flyout::hold_external_context_menu();
-                place_external_menu_at(app.pid, click_point, Vec::new());
-                return false;
-            }
-
-            // 3) Framework fallbacks for apps whose `NIM_ADD` pre-dated the spy
-            // and that ignored the startup `TaskbarCreated` broadcast.
-            if let Some(existing_popup_hwnds) = post_walk_tray_context_menu(app.pid) {
-                flyout::hold_external_context_menu();
-                place_external_menu_at(app.pid, click_point, existing_popup_hwnds);
-                return false;
-            }
-            let posted = (app.pid != 0 && post_qt_tray_context_menu(app.pid, click_point))
-                || post_electron_tray_menu(&app.exe_path);
-            if posted {
-                flyout::hold_external_context_menu();
-                return false;
-            }
+        // Ctrl asks for our own menu: the only place to pin or stop an app whose
+        // icon answers with a native menu.
+        // SAFETY: GetKeyState has no preconditions.
+        let own_menu = unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0;
+        if !own_menu && live_app.is_some_and(|app| forward_native_menu(app, click_point)) {
+            return false;
         }
 
-        // 6) Consistent fallback menu when the app exposes no native tray or
-        // window context menu (or native delivery was blocked by UIPI).
+        // Our own menu, also when the app exposes no native tray or window
+        // context menu (or native delivery was blocked by UIPI).
         let pid = live_app.as_ref().map_or(0, |a| a.pid);
         let can_terminate = !is_protected_system_process(pid, exe_path) && !exe_path.is_empty();
         let fallback_entries = build_row_fallback_entries(live_hwnd != 0, can_terminate, pinned);
@@ -3481,122 +3403,42 @@ pub(super) fn open_background_apps_flyout(
         .map(LiveTrayIcon::identity_key)
         .collect();
     let mut observed_stop: Option<(String, StopOutcome)> = None;
-    let mut primary_action: Option<u32> = None;
     let mut handle_live_update = |ev| match ev {
         flyout::LiveEvent::Click(id) | flyout::LiveEvent::DoubleClick(id) => {
             let double_click = matches!(ev, flyout::LiveEvent::DoubleClick(_));
-            if let Some(selected) = TrayView::selected_by(id) {
-                view = selected;
-                LAST_TRAY_VIEW.store(selected.index(), Ordering::Relaxed);
-                {
-                    let state = live_state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let TrayDiscoveryState::Ready(snapshot) = &*state {
-                        // The new view's ids index into these rows.
-                        live_rows_for_update
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .clone_from(&snapshot.rows);
-                    }
-                }
-                return flyout::LiveOutcome::Update(build_live_tray_spec(
-                    view,
-                    &live_state,
-                    &live_pinned_paths,
-                    &stop_status,
-                ));
-            }
-            if let Some((index, APP_ROW_PIN_OFFSET)) = decode_app_row_id(id) {
-                // Toggle pin in-place without closing the flyout so the user can
-                // pin/unpin multiple tray apps in one go, and keep the row in the
-                // list so an unpinned item can be pinned again immediately.
-                let rows = live_rows_for_update
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                if let Some(row) = rows.get(index) {
-                    {
-                        let mut pins = live_pinned_paths
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let mut changes = live_pin_changes
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        toggle_pin_in_place(
-                            &mut pins,
-                            &mut changes,
-                            &rows,
-                            index,
-                            row.app.as_ref(),
-                            &row.path,
-                        );
-                    }
-                    return flyout::LiveOutcome::Update(build_live_tray_spec(
-                        view,
-                        &live_state,
-                        &live_pinned_paths,
-                        &stop_status,
-                    ));
-                }
-            }
-            if let Some((index, APP_ROW_STOP_OFFSET)) = decode_app_row_id(id) {
-                // Stop in place: the row's current identity is captured here and
-                // re-verified by the worker before anything is terminated.
-                let row = live_rows_for_update
+            let row = app_icon_index(id).and_then(|index| {
+                live_rows_for_update
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .get(index)
-                    .cloned();
-                let Some(row) = row else {
-                    return flyout::LiveOutcome::KeepOpen;
-                };
-                if let Some(app) = row.app.as_ref() {
-                    begin_stop(app, app.hwnd, row_title(&row), &stop_status, &update);
-                }
-                return flyout::LiveOutcome::Update(build_live_tray_spec(
-                    view,
-                    &live_state,
-                    &live_pinned_paths,
-                    &stop_status,
-                ));
+                    .cloned()
+            });
+            let Some(row) = row else {
+                return flyout::LiveOutcome::KeepOpen;
+            };
+            // A non-running pin receives one launch request on the first
+            // release, even if the user immediately clicks it again.
+            if row.app.is_none() && double_click {
+                return flyout::LiveOutcome::KeepOpen;
             }
-            if let Some((index, APP_ROW_OPEN_OFFSET)) = decode_app_row_id(id) {
-                let row = live_rows_for_update
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(index)
-                    .cloned();
-                let Some(row) = row else {
-                    return flyout::LiveOutcome::KeepOpen;
-                };
-                // A non-running pin receives one launch request on the first
-                // release, even if the user immediately clicks it again.
-                if row.app.is_none() && double_click {
-                    return flyout::LiveOutcome::KeepOpen;
-                }
-                // Invalidate any earlier activation of this or another tray
-                // row before attempting the new request.
-                let generation = next_activation_generation();
-                // SAFETY: keep the foreground permission provided by the
-                // user's click for the activation worker.
-                unsafe { AllowSetForegroundWindow(std::process::id()) };
-                // Forward either gesture immediately and keep the notification
-                // overflow available until the user actually dismisses it.
-                if let Some(app) = row.app.as_ref() {
-                    activate_or_relaunch(
-                        owner_hwnd,
-                        app,
-                        generation,
-                        Some(double_click),
-                        Some(update.clone()),
-                    );
-                }
-                flyout::LiveOutcome::KeepOpen
-            } else {
-                primary_action = Some(id);
-                flyout::LiveOutcome::Close
+            // Invalidate any earlier activation of this or another tray
+            // row before attempting the new request.
+            let generation = next_activation_generation();
+            // SAFETY: keep the foreground permission provided by the
+            // user's click for the activation worker.
+            unsafe { AllowSetForegroundWindow(std::process::id()) };
+            // Forward either gesture immediately and keep the notification
+            // overflow available until the user actually dismisses it.
+            if let Some(app) = row.app.as_ref() {
+                activate_or_relaunch(
+                    owner_hwnd,
+                    app,
+                    generation,
+                    Some(double_click),
+                    Some(update.clone()),
+                );
             }
+            flyout::LiveOutcome::KeepOpen
         }
         flyout::LiveEvent::TrayOwnerMessage {
             message,
@@ -3658,12 +3500,7 @@ pub(super) fn open_background_apps_flyout(
                         .clone_from(&snapshot.rows);
                 }
             }
-            flyout::LiveOutcome::Update(build_live_tray_spec(
-                view,
-                &live_state,
-                &live_pinned_paths,
-                &stop_status,
-            ))
+            flyout::LiveOutcome::Update(build_live_tray_spec(&live_state, &stop_status))
         }
         _ => flyout::LiveOutcome::Close,
     };
@@ -3679,52 +3516,22 @@ pub(super) fn open_background_apps_flyout(
         FlyoutOptions::tray().with_edge(edge),
         &mut handle_live_update,
     );
-    let primary = primary_action.or(match action {
-        Some(FlyoutAction::Primary(id)) => Some(id),
-        _ => None,
-    });
-    match primary {
-        Some(TASK_MANAGER_ID) => launch_app_from_owner(owner_hwnd, "taskmgr.exe".to_owned()),
-        Some(WINDOWS_TRAY_ID) => opentaskbar_shell::taskbar::open_tray_overflow(),
-        Some(id) if id >= APP_ROW_ID_BASE => {
-            if let Some((index, action)) = decode_app_row_id(id) {
-                let rows = live_rows
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                if let Some(row) = rows.get(index) {
-                    let path = row.path.as_str();
-                    let app = row.app.as_ref();
-                    match action {
-                        APP_ROW_OPEN_OFFSET => {
-                            let generation = next_activation_generation();
-                            if let Some(app) = app {
-                                activate_or_relaunch(
-                                    owner_hwnd,
-                                    app,
-                                    generation,
-                                    Some(false),
-                                    None,
-                                );
-                            } else {
-                                open_pinned_app_for_generation(owner_hwnd, path, generation);
-                            }
-                        }
-                        APP_ROW_PIN_OFFSET => {
-                            let mut pins = pinned_paths
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            let mut changes = pin_changes
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            toggle_pin_in_place(&mut pins, &mut changes, &rows, index, app, path);
-                        }
-                        _ => {}
-                    }
-                }
+    if let Some(FlyoutAction::Primary(id)) = action
+        && let Some(index) = app_icon_index(id)
+    {
+        let row = live_rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(index)
+            .cloned();
+        if let Some(row) = row {
+            let generation = next_activation_generation();
+            if let Some(app) = row.app.as_ref() {
+                activate_or_relaunch(owner_hwnd, app, generation, Some(false), None);
+            } else {
+                open_pinned_app_for_generation(owner_hwnd, &row.path, generation);
             }
         }
-        _ => {}
     }
     pin_changes
         .lock()
@@ -3786,13 +3593,16 @@ mod tray_fix_tests {
     };
     use opentaskbar_core::settings::DockSettings;
 
+    static ACTIVATION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn deferred_open_cannot_supersede_a_newer_activation() {
+        let _lock = ACTIVATION_TEST_LOCK.lock().unwrap();
         let deferred = super::next_activation_generation();
         let newer = super::next_activation_generation();
         assert!(!super::activation_is_current(deferred));
         let (sender, receiver) = std::sync::mpsc::channel();
-        super::dispatch_tray_activation(deferred, move |_, _| {
+        super::dispatch_tray_activation(deferred, None, move |_, _| {
             let _ = sender.send(());
         });
         assert_eq!(
@@ -3800,6 +3610,43 @@ mod tray_fix_tests {
             Err(std::sync::mpsc::TryRecvError::Disconnected)
         );
         assert!(super::activation_is_current(newer));
+    }
+
+    #[test]
+    fn keyboard_activation_keeps_focus_coordinates_and_supersedes_a_worker() {
+        let _lock = ACTIVATION_TEST_LOCK.lock().unwrap();
+        let focus = super::POINT { x: -840, y: 985 };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        super::activate_pinned_with(
+            "pin",
+            Some(focus),
+            || false,
+            move |pin, id, point| {
+                assert_eq!(pin, "pin");
+                sender.send((id, point.x, point.y)).unwrap();
+            },
+        );
+        let (worker, x, y) = receiver
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        assert_eq!((x, y), (-840, 985));
+        assert!(super::activation_is_current(worker));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        super::activate_pinned_with(
+            "pin",
+            Some(focus),
+            || {
+                assert!(!super::activation_is_current(worker));
+                true
+            },
+            move |_, _, _| {
+                let _ = sender.send(());
+            },
+        );
+        assert_eq!(
+            receiver.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
     }
 
     #[test]

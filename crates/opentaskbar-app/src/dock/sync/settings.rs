@@ -8,6 +8,26 @@ use crate::dock::*;
 /// Explorer's native taskbar is still enabled.
 pub(crate) const STANDALONE_APPBAR_REASON: &str = "main-standalone-dock";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NativeBarRefresh {
+    reserve_strip: bool,
+    sync_controls: bool,
+}
+
+fn native_bar_refresh(
+    is_secondary: bool,
+    replacement_enabled: bool,
+    appbar_managed: bool,
+) -> NativeBarRefresh {
+    // A main dock on another display can already own an AppBar when
+    // replacement ends. It still has to release the Windows shortcuts and flyouts.
+    let sync_controls = !is_secondary && !replacement_enabled;
+    NativeBarRefresh {
+        reserve_strip: sync_controls && !appbar_managed,
+        sync_controls,
+    }
+}
+
 /// Identity of the settings file as last written by this dock: length plus
 /// modification time. A reload compares it before reusing the saved snapshot;
 /// any other writer changes at least one of the two.
@@ -99,8 +119,11 @@ impl DockState {
         if self.settings != next {
             self.cancel_genie(true);
             self.invalidate_layout();
+            design::glass_guard::update_look(design::glass_guard::look_hash(&next));
         }
         let had_widgets = !self.renders_no_widgets();
+        self.personal
+            .settings_changed(self.settings.personalization.groups != next.personalization.groups);
         self.icon_animations = next.icon_animations.sanitized();
         self.settings = next;
         self.overflow_runtime_settings = None;
@@ -422,7 +445,8 @@ impl DockState {
         }
         // Re-resolve effective geometry/density for this monitor before any
         // rebuild; the cached values feed every subsequent hot-path frame.
-        self.effective = EffectiveMetrics::for_monitor(&next, self.mon_w_dips(), self.dpi);
+        self.effective =
+            EffectiveMetrics::beside_native_bar(&next, &self.monitor, self.effective.native_bar);
         self.replace_settings(next);
         self.sync_clipboard_history_listener();
         self.sync_screen_time_tracking();
@@ -442,6 +466,7 @@ impl DockState {
         // The Settings window runs in a separate process: apply its language change here too.
         loc::set_language(&self.settings.language);
         design::fonts::apply_settings(&self.settings);
+        crate::dock::ui_font::restore_missing(&self.settings);
         // Live theme engine: theme pack, Windows accent layer and editor
         // token overrides are re-synced in one atomic snapshot before any
         // surface is rebuilt. The animated variant eases colour-source
@@ -462,8 +487,10 @@ impl DockState {
         let updated_fps = Self::compute_target_fps(&self.settings, &self.monitor.device_name);
         self.target_fps.store(updated_fps, Ordering::Relaxed);
         crate::ui::flyout::set_motion_prefs(self.animations_effective(), updated_fps);
+        self.sync_micro_animations();
         self.is_dark = appearance.is_dark;
         self.system_colors = appearance.system_colors;
+        self.system_transparency = appearance.transparency;
         if let Some(ref mut island) = self.dynamic_island {
             island.apply(&self.settings, &self.all_monitors, self.is_dark);
         }
@@ -545,7 +572,8 @@ impl DockState {
             .effective
             .height_dips
             .unwrap_or_else(|| pill_height_dips(&self.settings));
-        let next_effective = EffectiveMetrics::for_monitor(&next, self.mon_w_dips(), self.dpi);
+        let next_effective =
+            EffectiveMetrics::beside_native_bar(&next, &self.monitor, self.effective.native_bar);
         let next_profile = next_effective.size_profile(&next);
         let next_base = next_profile.cell;
         let next_pill_h = next_effective
@@ -596,8 +624,11 @@ impl DockState {
                 widgets::registry::canonical_widget_id(self.widget_visuals[index].id.as_str())
                     == "awake";
             if !chip_geometry_changed
-                && self.animates_awake_chip(&self.widget_visuals[index].id)
-                && self.awake_motion_enabled()
+                && is_awake
+                && self.eases_own_width(
+                    index,
+                    &self.dock_spec(self.widget_visuals[index].id.as_str()),
+                )
             {
                 let (animating, _) = self.sync_awake_transition(index, width_dips);
                 awake_animating |= animating;
@@ -608,15 +639,14 @@ impl DockState {
             }
             let widget_geometry_changed = self.widget_visuals[index].width_dips != width_dips
                 || self.widget_visuals[index].awake_anim.is_some();
+            let tail_dips = self.expanded_tail_dips(self.widget_visuals[index].id.as_str());
             self.widget_visuals[index].width_dips = width_dips;
+            self.widget_visuals[index].tail_dips = tail_dips;
             self.widget_visuals[index].awake_anim = None;
-            if is_awake {
-                let id = self.widget_visuals[index].id.as_str();
-                let spec = self
-                    .widget_runtime
-                    .chip_spec(id, &self.settings, self.is_dark);
+            if self.animates_awake_chip(&self.widget_visuals[index].id) {
+                let spec = self.dock_spec(self.widget_visuals[index].id.as_str());
                 self.widget_visuals[index].awake_state =
-                    opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(&spec);
+                    opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(spec.unstyled());
             }
             if chip_geometry_changed || widget_geometry_changed {
                 self.paint_dock_widget_chip(index);
@@ -643,11 +673,21 @@ impl DockState {
     fn apply_animations_live(&mut self, next: DockSettings) {
         self.replace_settings(next);
         self.hover_effects.clear();
+        self.sync_micro_animations();
         // A larger magnification needs more room above the dock.
         self.sync_window_bounds();
         self.update_visuals();
         // Shares the settle timer, which also absorbs duplicate broadcasts.
         self.arm_size_settle();
+    }
+
+    /// Applies the micro animation option to the menus and forgets badges it no longer moves.
+    fn sync_micro_animations(&mut self) {
+        let enabled = micro_animations_effective(&self.settings);
+        crate::ui::menu::set_transitions_enabled(enabled);
+        if !enabled {
+            self.badge_motion.clear();
+        }
     }
 
     fn arm_size_settle(&mut self) {
@@ -714,7 +754,39 @@ impl DockState {
         }
     }
 
+    /// Follows a native taskbar that appeared, left, moved or changed size.
+    /// Called on work-area, display and shell-restart notices only. The dock's
+    /// own reservation raises the first of these too; it does not change the
+    /// measured bar, so that notice ends here.
+    pub(crate) fn refresh_native_bar(&mut self) {
+        let previous = self.effective.native_bar;
+        let bar = measure_native_bar(self.monitor.handle, previous);
+        let refresh = native_bar_refresh(
+            self.is_secondary,
+            crate::taskbar_consent::replacement_enabled(),
+            self.appbar_registered || self.appbar_recovery_pending,
+        );
+        if refresh.reserve_strip {
+            let strip_px = self.effective.reserved_strip_px(&self.settings, self.dpi);
+            self.sync_standalone_appbar(strip_px);
+        }
+        if refresh.sync_controls {
+            sync_keyboard_hook(keyboard_hook_required_for(&self.settings));
+            crate::apply_native_flyout_reposition(&self.settings);
+        }
+        if bar == previous {
+            return;
+        }
+        opentaskbar_core::log::info(format!(
+            "Native taskbar changed from {previous:?} to {bar:?}; moving the dock."
+        ));
+        self.effective.native_bar = bar;
+        // The size settle that follows also renews the reservation.
+        self.apply_sizing_live(self.settings.clone());
+    }
+
     pub(crate) fn shell_restarted(&mut self) {
+        self.refresh_native_bar();
         self.appbar_recovery_attempts = 0;
         if self.appbar_registered {
             self.appbar_registered = false;
@@ -738,7 +810,7 @@ impl DockState {
             let corner_h = self.effective.corner_height_dips(&self.settings);
             if corner.update_for_edge(
                 effective_edge(&self.settings),
-                self.monitor.clone(),
+                self.dock_area().into_owned(),
                 corner_h,
                 self.is_dark,
                 corner_visible,
@@ -764,9 +836,23 @@ impl DockState {
                 },
             );
         } else if self.appbar_registered && auto_hide {
-            opentaskbar_shell::appbar::unregister(self.hwnd, self.appbar_reason);
-            self.appbar_registered = false;
-            self.last_monitor_appbar = None;
+            self.release_appbar();
+        }
+    }
+
+    /// Gives this dock's own work-area reservation back.
+    fn release_appbar(&mut self) {
+        let removed = opentaskbar_shell::appbar::unregister(self.hwnd, self.appbar_reason) != 0;
+        // An active replacement adopts a leftover registration of this window,
+        // so a late second removal would take the replacement's strip away.
+        let adopted = self.appbar_reason == STANDALONE_APPBAR_REASON
+            && crate::taskbar_consent::replacement_enabled();
+        // Any other removal that did not land stays registered, so the poll timer
+        // (`recover_shell_reservation`) and the teardown both retry it.
+        self.appbar_registered = !removed && !adopted;
+        self.last_monitor_appbar = None;
+        if removed {
+            self.appbar_recovery_attempts = 0;
         }
     }
 
@@ -785,9 +871,7 @@ impl DockState {
             !crate::taskbar_consent::replacement_enabled() && self.settings.reserves_screen_space();
         if !keep {
             if self.appbar_registered && self.appbar_reason == STANDALONE_APPBAR_REASON {
-                opentaskbar_shell::appbar::unregister(self.hwnd, self.appbar_reason);
-                self.appbar_registered = false;
-                self.last_monitor_appbar = None;
+                self.release_appbar();
             }
             return;
         }
@@ -806,7 +890,9 @@ impl DockState {
         }
         let edge = effective_edge(&self.settings);
         let (_, _, width, _) = self.window_rect_for_layout();
-        let requested = monitor_appbar_rect(edge, &self.monitor, width, strip_px);
+        let requested = self
+            .effective
+            .appbar_rect(&self.settings, &self.monitor, width, strip_px);
         let edge = layout::appbar_position_flags(edge);
         if opentaskbar_shell::appbar::set_position_pinned(
             self.hwnd,
@@ -925,7 +1011,8 @@ impl DockState {
             };
             requested
         } else {
-            monitor_appbar_rect(edge_kind, &self.monitor, window.2, strip_px)
+            self.effective
+                .appbar_rect(&self.settings, &self.monitor, window.2, strip_px)
         };
         if !monitor_appbar_needs_update(self.last_monitor_appbar, edge, requested) {
             return;
@@ -976,6 +1063,24 @@ pub(crate) fn monitor_appbar_needs_update(
 #[cfg(test)]
 mod monitor_appbar_tests {
     use super::*;
+
+    #[test]
+    fn existing_appbar_does_not_keep_replacement_shortcuts_or_flyouts() {
+        let managed = native_bar_refresh(false, false, true);
+        assert!(managed.sync_controls);
+        assert!(!managed.reserve_strip);
+        let standalone = native_bar_refresh(false, false, false);
+        assert!(standalone.sync_controls);
+        assert!(standalone.reserve_strip);
+
+        for managed in [false, true] {
+            for (secondary, replacing) in [(true, false), (true, true), (false, true)] {
+                let refresh = native_bar_refresh(secondary, replacing, managed);
+                assert!(!refresh.sync_controls);
+                assert!(!refresh.reserve_strip);
+            }
+        }
+    }
 
     #[test]
     fn monitor_appbar_skips_unchanged_edge_and_rect() {

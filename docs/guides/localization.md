@@ -2,7 +2,7 @@
 
 OpenTaskbar comes in 25 languages. On first start it uses the same language as Windows; if
 there's no translation, it uses English. If a single word is missing from a translation, that
-word appears in English instead — nothing breaks.
+word appears in English instead; nothing breaks.
 
 Arabic is the first right-to-left (RTL) interface language; the direction infrastructure is
 shared, so Hebrew, Persian or Urdu can be added without touching layout code.
@@ -185,7 +185,7 @@ Translations are simple text files named after the language and region, for exam
 2. Translate the text on the right side of each line. Leave the names on the left unchanged.
 3. Leave markers like `{0}` exactly as they are. They're replaced with a number or name while
    the app runs. Their order may change when the grammar requires it, but none may be lost.
-4. Save the file. It's picked up automatically — no coding needed, and no menu to edit.
+4. Save the file. It's picked up automatically, no coding needed, and no menu to edit.
 
 Then register the tag in the catalog list (`crates/opentaskbar-core/src/i18n.rs`), the key
 parity lists (`crates/opentaskbar-core/tests/i18n_parity.rs` and

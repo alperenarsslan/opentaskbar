@@ -165,6 +165,7 @@ impl DockState {
             self.glass_light.snap();
             // Reflow and indicator slide end on the computed layout.
             self.snap_reflow();
+            self.badge_motion.snap();
             self.sync_window_input_and_visibility();
             self.scroll_offset = self
                 .scroll_target
@@ -527,7 +528,7 @@ impl DockState {
             },
         );
         // The Recycle Bin is a trailing shell button: it gets the same gentle
-        // in-place lift as Start/Search/Task View (1.07, stock shell motion —
+        // in-place lift as Start/Search/Task View (1.07, stock shell motion:
         // no magnify-speed scaling), not app-icon fisheye magnification.
         let bin_ht = bin_hover_target(self.hovered_bin);
         let (bin_scale, bin_velocity, bin_settled) = layout::step_spring_with(
@@ -620,7 +621,9 @@ impl DockState {
         let wireless_motion = self.animations_effective() && self.widget_anim_gate_open();
         let mut awake_repaint = Vec::new();
         let mut awake_settled = false;
+        let mut chip_width_changed = false;
         for (idx, widget) in self.widget_visuals.iter_mut().enumerate() {
+            let width_before = widget.width_dips;
             if (widget.slide_x != 0.0 || widget.slide_vel_x != 0.0)
                 && step_scalar_spring(
                     &mut widget.slide_x,
@@ -684,6 +687,15 @@ impl DockState {
                     awake_repaint.push(idx);
                 }
             }
+            chip_width_changed |= widget.width_dips != width_before;
+        }
+        if chip_width_changed {
+            // The frame and its growth limit were measured with the old chip
+            // width. Measure again, or the pill trails its content by a frame
+            // and rests on the width before the last step.
+            prepared = None;
+            growth = None;
+            layout_moving = true;
         }
         for idx in awake_repaint {
             self.paint_dock_widget_chip(idx);
@@ -704,6 +716,7 @@ impl DockState {
             layout_moving = true;
         }
         moving |= self.has_pending_hover_effect(now);
+        moving |= self.badge_motion.step(now);
         if dcomp::flip_clock_anim_active(now) {
             for index in 0..self.widget_visuals.len() {
                 if crate::widgets::registry::canonical_widget_id(
@@ -1075,7 +1088,7 @@ impl DockState {
             // No 450 ms bring-to-front gesture here: this path only runs for
             // internal icon drags (the dock has no OLE drop target for real
             // external file drags), and clipboard CF_HDROP presence is sticky
-            // state from earlier copies — it must never activate an app
+            // state from earlier copies, it must never activate an app
             // mid-reorder. (H2)
         }
         self.drag = Some(drag);

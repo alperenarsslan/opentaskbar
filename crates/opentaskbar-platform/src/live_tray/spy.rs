@@ -41,7 +41,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, RegisterWindowMessageW, RemovePropW, SC_TASKLIST, SMTO_ABORTIFHUNG,
     SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendNotifyMessageW,
     SetPropW, SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW, WM_COPYDATA, WM_DESTROY,
-    WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WM_NULL, WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -113,8 +113,6 @@ fn shell_tray_payload_size_supported(size: u32) -> bool {
 /// Matches `opentaskbar_shell::taskbar::broadcast_wparam("self")`.
 const SELF_BROADCAST_WPARAM: usize = 1;
 
-/// Private message to cleanly shut down the spy thread.
-const WM_STOP_SPY: u32 = WM_USER + 0x72;
 /// One-shot timer ID for delayed `TaskbarCreated` re-broadcast after startup or Explorer restart.
 const TIMER_REBROADCAST: usize = 1;
 const TIMER_STARTUP_CHECK: usize = 2;
@@ -208,9 +206,29 @@ thread_local! {
     static EXPLORER_HOOKS: RefCell<Vec<HANDLE>> = const { RefCell::new(Vec::new()) };
     static EXPLORER_HOOK_PID: Cell<u32> = const { Cell::new(0) };
     static EXPLORER_TRAY_HWND: Cell<usize> = const { Cell::new(0) };
+    /// Window and process of the Explorer taskbar that holds the icons the store and the
+    /// callback cache describe.
+    static OBSERVED_TRAY: Cell<Option<(usize, u32)>> = const { Cell::new(None) };
     static REASSERT_BUDGET: RefCell<ReassertBudget> = RefCell::new(ReassertBudget::default());
     static STARTUP: Cell<Option<Instant>> = const { Cell::new(None) };
     static RETRY_PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether `TaskbarCreated` announced another taskbar than the one observed so far.
+///
+/// Explorer also broadcasts it when the DPI of the primary display changes. Its taskbar
+/// then still holds every icon and rejects the repeated `NIM_ADD` of the apps, so icons
+/// forgotten at that point would not come back until their app modifies them.
+#[must_use]
+pub(super) fn taskbar_was_replaced(
+    observed: Option<(usize, u32)>,
+    current: Option<(usize, u32)>,
+) -> bool {
+    current.is_none() || observed != current
+}
+
+fn current_tray() -> Option<(usize, u32)> {
+    native_tray::find().map(|tray| (tray.hwnd, tray.pid))
 }
 
 fn uninstall_explorer_hooks() {
@@ -715,15 +733,18 @@ unsafe extern "system" fn spy_wnd_proc(
     }
 
     if taskbar_created != 0 && msg == taskbar_created {
-        // Explorer restarted when `wParam == 0` (not our own startup broadcast).
+        // Sent by Explorer when `wParam == 0` (not our own startup broadcast).
         if wparam == 0 {
-            TASKBAR_GENERATION.fetch_add(1, Ordering::AcqRel);
-            cache::clear();
-            store()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
-            notify_updates();
+            let current = current_tray();
+            if taskbar_was_replaced(OBSERVED_TRAY.replace(current), current) {
+                TASKBAR_GENERATION.fetch_add(1, Ordering::AcqRel);
+                cache::clear();
+                store()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
+                notify_updates();
+            }
             mirror_explorer_rect(hwnd);
             schedule_startup_check(hwnd, Instant::now());
             // A restarted Explorer has a new PID; follow it.
@@ -786,7 +807,10 @@ unsafe extern "system" fn spy_wnd_proc(
                 let _ = KillTimer(hwnd, TIMER_REBROADCAST);
             }
             mirror_explorer_rect(hwnd);
-            if taskbar_created != 0 && opentaskbar_shell::native_tray::find().is_some() {
+            if taskbar_created != 0
+                && opentaskbar_shell::native_tray::find().is_some()
+                && !STOP_REQUESTED.load(Ordering::Acquire)
+            {
                 // SAFETY: asynchronous broadcast so late-starting tray apps
                 // register their icons through our spy.
                 unsafe {
@@ -797,7 +821,7 @@ unsafe extern "system" fn spy_wnd_proc(
         }
         WM_SYSCOMMAND => {
             // `DefWindowProcW` handles `SC_TASKLIST` by posting `WM_SYSCOMMAND(SC_TASKLIST)`
-            // to `FindWindowW("Shell_TrayWnd", NULL)` — which resolves to this spy window
+            // to `FindWindowW("Shell_TrayWnd", NULL)`, which resolves to this spy window
             // when it sits above Explorer in Z-order, creating a 100% 1-core infinite spin
             // loop whenever Start is triggered. Forward asynchronously to Explorer's real
             // `Shell_TrayWnd` (never back to `hwnd`) and consume the message.
@@ -810,11 +834,6 @@ unsafe extern "system" fn spy_wnd_proc(
                     let _ = PostMessageW(explorer.hwnd as HWND, WM_SYSCOMMAND, wparam, lparam);
                 }
             }
-            0
-        }
-        WM_STOP_SPY => {
-            // SAFETY: destroying our own spy window on its owning thread.
-            unsafe { DestroyWindow(hwnd) };
             0
         }
         WM_DESTROY => {
@@ -917,9 +936,11 @@ fn run_spy_thread() {
         return;
     }
 
-    SPY_HWND.store(hwnd as usize, Ordering::Release);
+    // Pair publication with request_stop: either the worker sees the stop
+    // flag here or the caller sees the window and wakes its message loop.
+    SPY_HWND.store(hwnd as usize, Ordering::SeqCst);
     opentaskbar_shell::appbar::set_shell_tray_spy_hwnd(hwnd as usize);
-    if STOP_REQUESTED.load(Ordering::Acquire) {
+    if STOP_REQUESTED.load(Ordering::SeqCst) {
         // `stop()` raced ahead of `CreateWindowExW`; tear down immediately
         // instead of entering `GetMessageW` and deadlocking `thread.join()`.
         // SAFETY: destroying our own window on its owning thread.
@@ -939,6 +960,7 @@ fn run_spy_thread() {
     unsafe {
         ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, std::ptr::null_mut());
     }
+    OBSERVED_TRAY.set(current_tray());
     mirror_explorer_rect(hwnd);
     install_explorer_hooks();
 
@@ -949,7 +971,8 @@ fn run_spy_thread() {
     // Without a real Explorer tray there is no relay target: broadcasting would
     // only make apps send registrations into a window that must answer 0.
     let explorer_present = opentaskbar_shell::native_tray::find().is_some();
-    if tc_msg != 0 && explorer_present {
+    let rebroadcast = tc_msg != 0 && explorer_present && !STOP_REQUESTED.load(Ordering::Acquire);
+    if rebroadcast {
         // SAFETY: asynchronous broadcast so a hung window cannot block startup.
         unsafe {
             SendNotifyMessageW(HWND_BROADCAST, tc_msg, SELF_BROADCAST_WPARAM, 0);
@@ -962,20 +985,32 @@ fn run_spy_thread() {
             ("hwnd", format!("{:#x}", hwnd as usize)),
             ("shell_initialized", shell_initialized.to_string()),
             ("explorer_present", explorer_present.to_string()),
-            ("rebroadcast", (tc_msg != 0 && explorer_present).to_string()),
+            ("rebroadcast", rebroadcast.to_string()),
         ],
     );
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     // SAFETY: standard Win32 message loop for this thread's window.
     unsafe {
-        while GetMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+        while !STOP_REQUESTED.load(Ordering::Acquire)
+            && GetMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0) > 0
+        {
             TranslateMessage(&raw const msg);
             DispatchMessageW(&raw const msg);
+        }
+        if SPY_HWND.load(Ordering::Acquire) != 0 {
+            DestroyWindow(hwnd);
         }
     }
 
     uninstall_explorer_hooks();
+    // The dock may be staying open beside Explorer. Retire live registrations
+    // before waiting for the cache writer, so fallback icons become eligible.
+    store()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    notify_updates();
     cache::stop(writer);
     SPY_HWND.store(0, Ordering::Release);
     if atom != 0 {
@@ -985,25 +1020,28 @@ fn run_spy_thread() {
     SPY_RUNNING.store(false, Ordering::Release);
 }
 
-/// Stops the forwarding spy window and waits for its thread to exit cleanly.
-pub fn stop() {
-    STOP_REQUESTED.store(true, Ordering::Release);
-    let hwnd = SPY_HWND.load(Ordering::Acquire);
+/// Signal the observer without waiting on Explorer or the cache writer.
+pub fn request_stop() {
+    if STOP_REQUESTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let hwnd = SPY_HWND.load(Ordering::SeqCst);
     if hwnd != 0 {
-        // SAFETY: posting our private stop message to our own spy window.
+        // SAFETY: pointer-free wake only. A full queue also wakes the worker.
         unsafe {
-            PostMessageW(hwnd as HWND, WM_STOP_SPY, 0, 0);
+            PostMessageW(hwnd as HWND, WM_NULL, 0, 0);
         }
     }
+}
+
+/// Stops the forwarding spy window and waits for its thread to exit cleanly.
+pub fn stop() {
+    request_stop();
     if let Some(lock) = SPY_THREAD.get()
         && let Some(thread) = lock.lock().unwrap_or_else(PoisonError::into_inner).take()
     {
         let _ = thread.join();
     }
-    store()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
     SPY_RUNNING.store(false, Ordering::Release);
 }
 

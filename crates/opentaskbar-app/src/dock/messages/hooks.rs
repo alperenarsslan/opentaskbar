@@ -235,19 +235,21 @@ impl DockState {
                 let Some(idx) = self.find_window_attention_slot(target_hwnd) else {
                     return;
                 };
-                let animate = self.animations_effective();
                 if let Some(slot) = self.slots.get_mut(idx) {
                     if slot.is_foreground {
                         return;
                     }
                     slot.attention_active = true;
                     slot.attention_dimmed = false;
-                    slot.attention_started = if animate { Some(Instant::now()) } else { None };
+                    slot.attention_started = Some(Instant::now());
                 }
                 record_attention_flash(&mut self.attention_flashes, target_hwnd, Instant::now());
                 if !self.is_suspended() {
                     self.ensure_animation();
                     self.update_visuals();
+                    if self.settings.reveal_dock_on_attention {
+                        self.evaluate_auto_hide();
+                    }
                 }
             }
             HSHELL_WINDOWACTIVATED_CODE | HSHELL_RUDEAPPACTIVATED_CODE => {
@@ -734,9 +736,10 @@ impl DockState {
 
         // Dropping files on the Win11 Show Desktop corner moves (or Ctrl+copies) them
         // to the Desktop through a real SHFileOperation with Explorer undo support.
+        let area = self.dock_area();
         let over_desktop_corner = self.settings.show_desktop_button
-            && (self.monitor.right - screen_pt.x).unsigned_abs() <= 24
-            && (self.monitor.bottom - screen_pt.y).unsigned_abs() <= 48;
+            && (area.right - screen_pt.x).unsigned_abs() <= 24
+            && (area.bottom - screen_pt.y).unsigned_abs() <= 48;
         if over_desktop_corner {
             let copy = win32::is_ctrl_down();
             let paths: Vec<String> = files.to_vec();
@@ -752,9 +755,12 @@ impl DockState {
 
         // Dropping files onto the Recycle Bin deletes them (move to bin, not permanent).
         let (_, bin_rc, _) = self.right_widget_rects_dips();
-        if drop_targets_recycle_bin(self.hit_rect_in_dock_viewport(&sm, bin_rc, mx, my), &files)
-            && delete_files_to_recycle_bin(self.hwnd, &files)
-        {
+        // A declined or failed delete also ends here, so the files are not then opened or
+        // pinned by the branches below.
+        if drop_targets_recycle_bin(self.hit_rect_in_dock_viewport(&sm, bin_rc, mx, my), &files) {
+            if !delete_files_to_recycle_bin(self.hwnd, &files) {
+                opentaskbar_core::log::info("Recycle Bin drop was cancelled or failed.");
+            }
             self.sync_recycle_bin_state();
             self.refresh_widgets_throttled();
             self.update_visuals();

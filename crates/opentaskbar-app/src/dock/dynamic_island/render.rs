@@ -3,7 +3,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::single_match_else)]
-use crate::dock::dcomp::SystemCardState;
+use crate::dock::dcomp::{SystemCardState, recovery};
 use crate::dock::dynamic_island::*;
 use opentaskbar_core::settings::{
     ClockDateLayout, SurfaceBackground, WidgetDensityMode, resolve_widget_density,
@@ -164,7 +164,10 @@ impl DynamicIslandWindow {
         let top_flush = settings.dynamic_island_style() == DynamicIslandStyle::Notch;
         let system_colors = win32::forced_window_colors();
         let glass_cfg = island_glass_config(settings, is_dark, top_flush, system_colors.is_some());
-        let spatial_glass = if glass_cfg.enabled {
+        let spatial_glass = if glass_cfg.enabled
+            && !recovery::plain_surface()
+            && !design::spatial_glass::is_glass_disabled()
+        {
             design::spatial_glass::SpatialGlassHost::attach(hwnd_val, false, glass_cfg)
         } else {
             None
@@ -414,11 +417,11 @@ impl DynamicIslandWindow {
         });
         let selected_id = self.current_widget_id().map(str::to_owned);
         if ordered != self.page_ids {
-            self.page_ids = ordered;
+            let previous_ids = std::mem::replace(&mut self.page_ids, ordered);
             self.groups.clear();
             self.hovered_chip = None;
             self.pressed_chip = None;
-            self.rebuild_page_nodes();
+            self.rebuild_page_nodes(&previous_ids);
             self.relayout();
             let selected = selected_id
                 .and_then(|sel| {
@@ -541,7 +544,8 @@ impl DynamicIslandWindow {
 
     pub(crate) fn apply_glass_config(&mut self) {
         let cfg = self.glass_config();
-        if cfg.enabled {
+        if cfg.enabled && !recovery::plain_surface() && !design::spatial_glass::is_glass_disabled()
+        {
             if let Some(ref mut glass) = self.spatial_glass {
                 glass.apply_config(cfg);
             } else {
@@ -685,21 +689,72 @@ impl DynamicIslandWindow {
             && (self.pointer_inside || self.island.expanded || self.pinned)
     }
 
-    pub(crate) fn rebuild_page_nodes(&mut self) {
+    /// Reconciles the island page visuals with `self.page_ids`, reusing the
+    /// nodes and painted surfaces of pages that stay so a reload under an open
+    /// menu never blanks the remaining widgets.
+    pub(crate) fn rebuild_page_nodes(&mut self, previous_ids: &[String]) {
+        struct PageVisual {
+            id: String,
+            node: VisualNode,
+            key: String,
+            surface: Option<crate::dock::dcomp::OwnedSurface>,
+            pos: (f32, f32),
+            base: (f32, f32),
+        }
+        let mut previous = Vec::with_capacity(self.page_nodes.len());
+        let old_nodes = std::mem::take(&mut self.page_nodes);
+        let old_keys = std::mem::take(&mut self.page_keys);
+        let old_surfaces = std::mem::take(&mut self.page_surfaces);
+        let old_pos = std::mem::take(&mut self.page_pos);
+        let old_base = std::mem::take(&mut self.page_base);
+        for ((((node, key), surface), pos), base) in old_nodes
+            .into_iter()
+            .zip(old_keys)
+            .zip(old_surfaces)
+            .zip(old_pos)
+            .zip(old_base)
+        {
+            let Some(id) = previous_ids.get(previous.len()) else {
+                break;
+            };
+            previous.push(PageVisual {
+                id: id.clone(),
+                node,
+                key,
+                surface,
+                pos,
+                base,
+            });
+        }
+        let ids: Vec<&str> = self.page_ids.iter().map(String::as_str).collect();
+        let kept = crate::dock::visual::reuse_by_id(previous, &ids, |visual| visual.id.as_str());
         self.dcomp.remove_all_children(&self.viewport_node.visual);
-        self.page_nodes.clear();
-        self.page_keys.clear();
-        self.page_surfaces.clear();
-        self.page_pos.clear();
-        self.page_base.clear();
-        for _ in &self.page_ids {
-            if let Ok(node) = self.dcomp.create_node() {
-                self.dcomp.add_child(&self.viewport_node.visual, &node);
-                self.page_nodes.push(node);
-                self.page_keys.push(String::new());
-                self.page_surfaces.push(None);
-                self.page_pos.push((f32::NAN, f32::NAN));
-                self.page_base.push((0.0, 0.0));
+        for entry in kept {
+            if let Some(visual) = entry {
+                self.dcomp
+                    .add_child(&self.viewport_node.visual, &visual.node);
+                self.page_nodes.push(visual.node);
+                self.page_keys.push(visual.key);
+                self.page_surfaces.push(visual.surface);
+                self.page_pos.push(visual.pos);
+                self.page_base.push(visual.base);
+            } else {
+                match self.dcomp.create_node() {
+                    Ok(node) => {
+                        self.dcomp.add_child(&self.viewport_node.visual, &node);
+                        self.page_nodes.push(node);
+                        self.page_keys.push(String::new());
+                        self.page_surfaces.push(None);
+                        self.page_pos.push((f32::NAN, f32::NAN));
+                        self.page_base.push((0.0, 0.0));
+                    }
+                    Err(error) => {
+                        crate::dock::dcomp::log_graphics_error(
+                            "DynamicIsland page node creation failed",
+                            &error,
+                        );
+                    }
+                }
             }
         }
     }
@@ -1033,14 +1088,6 @@ impl DynamicIslandWindow {
                 .is_some_and(|id| registry::canonical_widget_id(id) == "weather")
     }
 
-    /// True while the active page is the Keep Awake widget in Full presentation.
-    pub(crate) fn is_awake_page_active(&self) -> bool {
-        self.current_presentation() == Presentation::Full
-            && self
-                .current_widget_id()
-                .is_some_and(|id| registry::canonical_widget_id(id) == "awake")
-    }
-
     /// True while the active page is the Prayer widget in Full presentation.
     pub(crate) fn is_prayer_page_active(&self) -> bool {
         self.current_presentation() == Presentation::Full
@@ -1172,7 +1219,7 @@ impl DynamicIslandWindow {
             raw_dpi: self.monitor.dpi_scale.max(0.1),
             fit: 1.0,
             is_dark: self.is_dark,
-            chrome: ChipChrome::Bare,
+            skin: ChipChrome::Bare.into(),
             border_rgb: self
                 .settings
                 .widget_border_color
@@ -1217,46 +1264,9 @@ impl DynamicIslandWindow {
     }
 
     fn current_atmosphere_scene(&mut self) -> Option<AtmosphereScene> {
-        if !self.is_visible || self.current_presentation() != Presentation::Full {
-            return None;
-        }
-        let info = widgets::telemetry::local_clock_info();
-        let minutes_of_day = info.hour * 60 + info.minute;
-        // Forced Colors (system High Contrast) removes every atmospheric sky in favor
-        // of the system palette.
-        if self.system_colors.is_some() {
-            return None;
-        }
-        if self.is_weather_page_active() {
-            let kind = self
-                .runtime
-                .get()
-                .weather
-                .lock()
-                .ok()
-                .map(|w| w.kind)
-                .unwrap_or_default();
-            Some(AtmosphereScene::Weather {
-                kind,
-                minutes_of_day,
-            })
-        } else if self.is_clock_page_active() {
-            Some(AtmosphereScene::Clock { minutes_of_day })
-        } else if self.is_prayer_page_active()
-            && let Some(period) = self.runtime.get().prayer_period(&self.settings)
-        {
-            Some(AtmosphereScene::Prayer { period })
-        } else if self.is_awake_page_active() {
-            let mood = self
-                .runtime
-                .get()
-                .awake
-                .snapshot(&self.settings, std::time::Instant::now())
-                .mood;
-            Some(AtmosphereScene::Caffeine { mood })
-        } else {
-            None
-        }
+        // Atmosphere backdrops are kept only for Media, Twitch, and Kick via
+        // `sync_media_ambient`; all other Dynamic Island pages stay neutral.
+        None
     }
 
     /// Synchronizes the GPU-driven organic ambient mesh gradient behind Media
@@ -1743,14 +1753,29 @@ impl DynamicIslandWindow {
                     .as_ref()
                     .map(crate::dock::dcomp::OwnedSurface::surface);
                 match surface {
-                    Some(surface) if self.chrome_node.try_set_content(Some(surface)).is_ok() => {
-                        std::mem::swap(&mut self.chrome_key, &mut key);
-                        true
-                    }
-                    _ => false,
+                    Some(surface) => match self.chrome_node.try_set_content(Some(surface)) {
+                        Ok(()) => {
+                            std::mem::swap(&mut self.chrome_key, &mut key);
+                            true
+                        }
+                        Err(error) => {
+                            crate::dock::dcomp::log_graphics_error(
+                                "DynamicIsland chrome SetContent failed",
+                                &error,
+                            );
+                            false
+                        }
+                    },
+                    None => false,
                 }
             }
-            Err(_) => false,
+            Err(error) => {
+                crate::dock::dcomp::log_graphics_error(
+                    "DynamicIsland chrome surface creation failed",
+                    &error,
+                );
+                false
+            }
         };
         self.render_scratch.chrome_key = key;
         rendered
@@ -1882,21 +1907,35 @@ impl DynamicIslandWindow {
                     if let Some(pill) = self.runtime.get().island_system_pill(id, &self.settings) {
                         key.clear();
                         let _ = write!(key, "{pill:?}|{w:.1}|{h:.1}|{dpi}|{}", self.is_dark);
-                        if key != self.page_keys[idx]
-                            && let Ok(surf) = self.dcomp.create_system_pill_surface(
+                        if key != self.page_keys[idx] {
+                            match self.dcomp.create_system_pill_surface(
                                 &pill,
                                 w,
                                 h,
                                 dpi,
                                 self.is_dark,
-                            )
-                        {
-                            if self.page_nodes[idx].try_set_content(Some(&surf)).is_err() {
-                                continue;
+                            ) {
+                                Ok(surf) => {
+                                    if let Err(error) =
+                                        self.page_nodes[idx].try_set_content(Some(&surf))
+                                    {
+                                        crate::dock::dcomp::log_graphics_error(
+                                            "DynamicIsland system pill SetContent failed",
+                                            format_args!("(id={id}): {error}"),
+                                        );
+                                        continue;
+                                    }
+                                    self.page_surfaces[idx] = None;
+                                    self.page_keys[idx].clone_from(&key);
+                                    dirty = true;
+                                }
+                                Err(error) => {
+                                    crate::dock::dcomp::log_graphics_error(
+                                        "DynamicIsland system pill paint failed",
+                                        format_args!("(id={id}, {w:.1}x{h:.1}): {error}"),
+                                    );
+                                }
                             }
-                            self.page_surfaces[idx] = None;
-                            self.page_keys[idx].clone_from(&key);
-                            dirty = true;
                         }
                     } else {
                         let spec = self.island_chip_spec(id);
@@ -1916,7 +1955,7 @@ impl DynamicIslandWindow {
                             write!(key, "|{w:.1}|{h:.1}|{dpi}|{}|{interaction:?}", self.is_dark);
                         if key != self.page_keys[idx] {
                             let surface_slot = &mut self.page_surfaces[idx];
-                            if let Ok(replaced) = self.dcomp.paint_widget_chip_surface(
+                            match self.dcomp.paint_widget_chip_surface(
                                 &spec,
                                 w,
                                 h,
@@ -1937,16 +1976,27 @@ impl DynamicIslandWindow {
                                     )
                                 },
                             ) {
-                                if replaced
-                                    && let Some(owned) = self.page_surfaces[idx].as_ref()
-                                    && self.page_nodes[idx]
-                                        .try_set_content(Some(owned.surface()))
-                                        .is_err()
-                                {
-                                    continue;
+                                Ok(replaced) => {
+                                    if replaced
+                                        && let Some(owned) = self.page_surfaces[idx].as_ref()
+                                        && let Err(error) = self.page_nodes[idx]
+                                            .try_set_content(Some(owned.surface()))
+                                    {
+                                        crate::dock::dcomp::log_graphics_error(
+                                            "DynamicIsland chip SetContent failed",
+                                            format_args!("(id={id}): {error}"),
+                                        );
+                                        continue;
+                                    }
+                                    self.page_keys[idx].clone_from(&key);
+                                    dirty = true;
                                 }
-                                self.page_keys[idx].clone_from(&key);
-                                dirty = true;
+                                Err(error) => {
+                                    crate::dock::dcomp::log_graphics_error(
+                                        "DynamicIsland chip paint failed",
+                                        format_args!("(id={id}, {w:.1}x{h:.1}): {error}"),
+                                    );
+                                }
                             }
                         }
                     }
@@ -1999,13 +2049,34 @@ impl DynamicIslandWindow {
             self.height_dips(),
             bottom_inset,
         );
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let digest = {
+            use std::hash::{Hash, Hasher};
+            // Hash into a fixed-width key instead of formatting the whole card
+            // and layout structs into a large heap string on every repaint.
+            let debug_hash =
+                |value: &dyn std::fmt::Debug, h: &mut std::collections::hash_map::DefaultHasher| {
+                    struct HashWriter<'a>(&'a mut std::collections::hash_map::DefaultHasher);
+                    impl std::fmt::Write for HashWriter<'_> {
+                        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                            self.0.write(s.as_bytes());
+                            Ok(())
+                        }
+                    }
+                    let _ = write!(HashWriter(h), "{value:?}");
+                };
+            debug_hash(card, &mut hasher);
+            debug_hash(&spec.actions, &mut hasher);
+            debug_hash(&layout, &mut hasher);
+            dpi.to_bits().hash(&mut hasher);
+            self.is_dark.hash(&mut hasher);
+            self.hovered_action.hash(&mut hasher);
+            self.pressed_action.hash(&mut hasher);
+            hasher.finish()
+        };
         let mut key = std::mem::take(&mut self.render_scratch.detail_key);
         key.clear();
-        let _ = write!(
-            key,
-            "system|{id}|{card:?}|{:?}|{layout:?}|{dpi}|{}|{:?}|{:?}",
-            spec.actions, self.is_dark, self.hovered_action, self.pressed_action,
-        );
+        let _ = write!(key, "system|{id}|{digest:016x}");
         let mut dirty = false;
         if key != self.detail_key {
             let state = SystemCardState {
@@ -2036,7 +2107,11 @@ impl DynamicIslandWindow {
                     self.details_visible = true;
                     std::mem::swap(&mut self.detail_key, &mut key);
                 }
-                Err(_) => {
+                Err(error) => {
+                    crate::dock::dcomp::log_graphics_error(
+                        "DynamicIsland detail surface creation failed",
+                        format_args!("(id={id}): {error}"),
+                    );
                     self.details_node.set_content(None);
                     self.details_node.set_opacity(0.0);
                     self.details_node.hide();
@@ -2182,7 +2257,11 @@ impl DynamicIslandWindow {
                         self.details_visible = true;
                         std::mem::swap(&mut self.detail_key, &mut key);
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        crate::dock::dcomp::log_graphics_error(
+                            "DynamicIsland system detail surface creation failed",
+                            format_args!("(id={id}): {error}"),
+                        );
                         self.details_node.set_content(None);
                         self.details_node.set_opacity(0.0);
                         self.details_node.hide();

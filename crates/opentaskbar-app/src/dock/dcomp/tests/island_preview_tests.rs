@@ -1038,3 +1038,225 @@ fn export_island_detail_candidates() {
             .expect("save maximized clock review image");
     }
 }
+
+fn render_locale_quick_settings_and_clock(
+    engine: &DcompEngine,
+    locale: &str,
+) -> (image::RgbaImage, image::RgbaImage) {
+    use crate::dock::dynamic_island::{ClockDetailInputs, DetailInputs, build_detail_model};
+    use crate::widgets::WidgetRuntime;
+    use opentaskbar_core::i18n as loc;
+
+    let prev = opentaskbar_core::i18n::language().to_owned();
+    opentaskbar_core::i18n::init(Some(locale));
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::default();
+    let qs_spec = runtime.island_chip_spec("quicksettings", &settings, true);
+    let qs = engine
+        .paint_widget_chip_surface(
+            &qs_spec,
+            180.0,
+            38.0,
+            1.0,
+            true,
+            WidgetInteraction::Idle,
+            None,
+            1.0,
+            ChipChrome::Bare,
+            &ChipPaintData::Live,
+            |engine, width, height, paint| {
+                engine.preview_pixels(width, height, &mut |dc| paint(dc))
+            },
+        )
+        .expect("render quicksettings chip");
+    let inputs = DetailInputs {
+        settings: &settings,
+        is_dark: true,
+        width_dips: 440.0,
+        height_dips: 360.0,
+        maximized_progress: 0.0,
+        header_height_dips: 34.0,
+        bottom_inset: 16.0,
+        scroll_offset: 0.0,
+        notch_stats: false,
+        allow_open_full: false,
+        copied_clip: None,
+        media_scrub_ratio: None,
+        hovered_media_bar: false,
+        clock: ClockDetailInputs::default(),
+    };
+    let mut model = build_detail_model(&mut runtime, "clock", &inputs);
+    // At midnight there is no fill to measure. Near day-end the two fill
+    // centers converge even when the bar is correctly mirrored.
+    let clock = model.clock.as_mut().expect("clock detail");
+    clock.time_text = "12:00".to_owned();
+    clock.day_progress = 0.5;
+    clock.day_progress_text = format!(
+        "{} · {}",
+        crate::widgets::day_progress_percent_text(clock.day_progress),
+        loc::t(loc::Key::DayProgressRemaining.args(&["12"])),
+    );
+    let spec = model.shown_spec();
+    let render = model.render(&spec, "", 1.0, true, None, None, None);
+    let clock = engine
+        .with_island_detail_paint(&render, |width, height, paint| {
+            engine.preview_pixels(width, height, paint)
+        })
+        .expect("render clock detail");
+    opentaskbar_core::i18n::init(Some(&prev));
+    (qs, clock)
+}
+
+#[test]
+fn rtl_and_cjk_island_render_matrix_produces_distinct_non_empty_surfaces() {
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let (en_qs, en_clock) = render_locale_quick_settings_and_clock(&engine, "en-US");
+    let (ar_qs, ar_clock) = render_locale_quick_settings_and_clock(&engine, "ar");
+    let (tr_qs, tr_clock) = render_locale_quick_settings_and_clock(&engine, "tr-TR");
+    let (ja_qs, ja_clock) = render_locale_quick_settings_and_clock(&engine, "ja-JP");
+    for (name, img) in [
+        ("en-qs", &en_qs),
+        ("ar-qs", &ar_qs),
+        ("tr-qs", &tr_qs),
+        ("ja-qs", &ja_qs),
+        ("en-clock", &en_clock),
+        ("ar-clock", &ar_clock),
+        ("tr-clock", &tr_clock),
+        ("ja-clock", &ja_clock),
+    ] {
+        let opaque = img.pixels().filter(|p| p.0[3] > 32).count();
+        assert!(
+            opaque > 100,
+            "{name} rendered unexpectedly empty ({opaque} px)"
+        );
+    }
+    assert_ne!(
+        ar_clock.as_raw(),
+        en_clock.as_raw(),
+        "Arabic RTL clock detail must differ visually from English LTR"
+    );
+    assert_ne!(
+        ja_clock.as_raw(),
+        en_clock.as_raw(),
+        "Japanese CJK clock detail must differ visually from English LTR"
+    );
+    assert_ne!(
+        tr_clock.as_raw(),
+        en_clock.as_raw(),
+        "Turkish clock detail must differ visually from English"
+    );
+    // In the clock summary column (left half), the teal day-progress bar must
+    // fill from the left in en-US (LTR) and from the right in ar (RTL).
+    let bar_center_x = |img: &image::RgbaImage| -> Option<f32> {
+        let h = img.height();
+        let w = img.width() / 2;
+        let mut sum = 0u64;
+        let mut count = 0u64;
+        for y in (h.saturating_sub(24))..h {
+            for x in 0..w {
+                let [b, g, r, a] = img.get_pixel(x, y).0;
+                if a > 120 && g > 140 && b > 140 && r < 100 {
+                    sum += u64::from(x);
+                    count += 1;
+                }
+            }
+        }
+        (count > 0).then_some(sum as f32 / count as f32)
+    };
+    let en_bar_x = bar_center_x(&en_clock).expect("LTR progress bar pixels");
+    let ar_bar_x = bar_center_x(&ar_clock).expect("RTL progress bar pixels");
+    assert!(
+        ar_bar_x > en_bar_x + 40.0,
+        "RTL progress bar must anchor on the right side (ar={ar_bar_x:.1}, en={en_bar_x:.1})"
+    );
+}
+
+#[test]
+#[ignore = "writes RTL/CJK review PNGs into .reports/rtl-matrix-2026-12-26"]
+fn export_rtl_matrix_images() {
+    let _guard = design::theme::theme_test_guard();
+    let report_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(".reports/rtl-matrix-2026-12-26");
+    std::fs::create_dir_all(&report_dir).expect("create rtl matrix directory");
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    for locale in ["en-US", "ar", "tr-TR", "ja-JP"] {
+        let (mut qs, mut clock) = render_locale_quick_settings_and_clock(&engine, locale);
+        for pixel in qs.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        for pixel in clock.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        qs.save(report_dir.join(format!("quicksettings-{locale}.png")))
+            .expect("save quicksettings png");
+        clock
+            .save(report_dir.join(format!("clock-{locale}.png")))
+            .expect("save clock png");
+    }
+}
+
+#[test]
+fn dcomp_surface_render_loop_keeps_handles_and_gdi_objects_bounded() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetGuiResources(hprocess: windows_sys::Win32::Foundation::HANDLE, uiflags: u32) -> u32;
+    }
+    const GR_GDIOBJECTS: u32 = 0;
+    const GR_USEROBJECTS: u32 = 1;
+
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let spec = WidgetChipSpec::Audio {
+        volume: 55,
+        muted: false,
+    };
+    let sample = || {
+        // SAFETY: querying handle and GUI resource counts for our own live process.
+        unsafe {
+            let process = GetCurrentProcess();
+            let mut handles = 0u32;
+            let _ = GetProcessHandleCount(process, &raw mut handles);
+            let gdi = GetGuiResources(process, GR_GDIOBJECTS);
+            let user = GetGuiResources(process, GR_USEROBJECTS);
+            (handles, gdi, user)
+        }
+    };
+    let render_once = || {
+        engine
+            .paint_widget_chip_surface(
+                &spec,
+                100.0,
+                38.0,
+                1.0,
+                true,
+                WidgetInteraction::Idle,
+                None,
+                1.0,
+                ChipChrome::Bare,
+                &ChipPaintData::Live,
+                |engine, width, height, paint| {
+                    engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                },
+            )
+            .expect("render audio chip")
+    };
+    // Warm up one-time font/format/cache allocations before measuring trend.
+    for _ in 0..4 {
+        drop(render_once());
+    }
+    let before = sample();
+    for _ in 0..40 {
+        drop(render_once());
+    }
+    let after = sample();
+    let handle_growth = after.0.saturating_sub(before.0);
+    let gdi_growth = after.1.saturating_sub(before.1);
+    let user_growth = after.2.saturating_sub(before.2);
+    assert!(
+        handle_growth <= 32 && gdi_growth <= 16 && user_growth <= 16,
+        "resource leak detected over 40 renders: before={before:?} after={after:?}"
+    );
+}

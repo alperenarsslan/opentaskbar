@@ -43,6 +43,8 @@ mod local_store;
 pub mod local_widgets;
 pub mod opencode;
 pub mod power_mode;
+#[doc(hidden)]
+pub mod preview_fixtures;
 pub mod registry;
 pub mod reminders;
 pub mod screen_time;
@@ -180,15 +182,16 @@ pub use resource_styles::{
     storage_opt_in_tone, storage_width_dips_for_appearance,
 };
 pub use telemetry::{
-    WeatherKind, active_keyboard_code, active_keyboard_hkl, adjust_audio_volume, day_progress_for,
-    day_progress_metrics, empty_recycle_bin, get_audio_state, is_recycle_bin_non_empty,
-    sample_battery, sample_drives, set_audio_volume, set_audio_volume_preserving_mute,
-    toggle_audio_mute, weekday_short_name,
+    AudioFetch, WeatherKind, active_keyboard_code, active_keyboard_hkl, adjust_audio_volume,
+    audio_snapshot, audio_snapshot_peek, day_progress_for, day_progress_metrics, empty_recycle_bin,
+    get_audio_state, invalidate_audio_cache, is_recycle_bin_non_empty, sample_battery,
+    sample_drives, set_audio_volume, set_audio_volume_preserving_mute, toggle_audio_mute,
+    weekday_short_name,
 };
 pub use widget_snapshot::{POLL_TTL, SNAPSHOT_TTL, WidgetPollSnapshot};
 
 mod chip_looks;
-pub use chip_looks::{control_look_data, fill_look_sample, fill_personal_sample};
+pub use chip_looks::{clock_after, control_look_data, fill_look_sample, fill_personal_sample};
 mod chips;
 pub use chips::clock_chip_spec;
 mod crypto;
@@ -199,6 +202,7 @@ mod flyout_detail;
 mod format;
 mod git_status;
 mod github_activity;
+pub mod insights;
 mod island;
 pub mod island_productivity;
 pub mod island_quotes;
@@ -207,6 +211,7 @@ mod live_card;
 mod model;
 mod net_monitor_client;
 mod notifications;
+pub mod personalize;
 mod poll_deadlines;
 pub mod resource_styles;
 mod runtime;

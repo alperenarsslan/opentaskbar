@@ -20,9 +20,9 @@ When **Settings → Preferences → General → Command Palette compatibility** 
 
 While a supported launcher is in the foreground, OpenTaskBar:
 
-1. **Yields Topmost Z-Order** — skips dock and Dynamic Island `HWND_TOPMOST` re-assertion so the launcher is never covered or clipped.
-2. **Preserves Focus** — suppresses aggressive edge-hover reveal, hover-intent flyouts, and thumbnail previews while you type.
-3. **Auto-Dismisses Popups** — immediately closes any open OpenTaskBar widget flyout, context menu, or window picker so the launcher appears unobstructed.
+1. **Yields Topmost Z-Order**: skips dock and Dynamic Island `HWND_TOPMOST` re-assertion so the launcher is never covered or clipped.
+2. **Preserves Focus**: suppresses aggressive edge-hover reveal, hover-intent flyouts, and thumbnail previews while you type.
+3. **Auto-Dismisses Popups**: immediately closes any open OpenTaskBar widget flyout, context menu, or window picker so the launcher appears unobstructed.
 
 ---
 
@@ -113,14 +113,14 @@ CLI alternative (works even without URI registration):
 
 After enabling **Register `opentaskbar://` URI protocol** in OpenTaskBar Settings, create Quicklinks in Raycast:
 
-- **Name**: `OpenTaskBar: Toggle Dock` — **Link**: `opentaskbar://toggle-dock`
-- **Name**: `OpenTaskBar: Toggle Focus Timer` — **Link**: `opentaskbar://toggle-focus`
-- **Name**: `OpenTaskBar: Weather Flyout` — **Link**: `opentaskbar://toggle-flyout/weather`
-- **Name**: `OpenTaskBar: Audio Flyout` — **Link**: `opentaskbar://toggle-flyout/audio`
-- **Name**: `OpenTaskBar: Quick Settings` — **Link**: `opentaskbar://toggle-flyout/quicksettings`
-- **Name**: `OpenTaskBar: Dynamic Island` — **Link**: `opentaskbar://toggle-island`
-- **Name**: `OpenTaskBar: Settings` — **Link**: `opentaskbar://open-settings`
-- **Name**: `OpenTaskBar: Widget Settings` — **Link**: `opentaskbar://open-settings/widgets`
+- **Name**: `OpenTaskBar: Toggle Dock`, **Link**: `opentaskbar://toggle-dock`
+- **Name**: `OpenTaskBar: Toggle Focus Timer`, **Link**: `opentaskbar://toggle-focus`
+- **Name**: `OpenTaskBar: Weather Flyout`, **Link**: `opentaskbar://toggle-flyout/weather`
+- **Name**: `OpenTaskBar: Audio Flyout`, **Link**: `opentaskbar://toggle-flyout/audio`
+- **Name**: `OpenTaskBar: Quick Settings`, **Link**: `opentaskbar://toggle-flyout/quicksettings`
+- **Name**: `OpenTaskBar: Dynamic Island`, **Link**: `opentaskbar://toggle-island`
+- **Name**: `OpenTaskBar: Settings`, **Link**: `opentaskbar://open-settings`
+- **Name**: `OpenTaskBar: Widget Settings`, **Link**: `opentaskbar://open-settings/widgets`
 
 #### Dynamic Quicklink (any widget flyout)
 

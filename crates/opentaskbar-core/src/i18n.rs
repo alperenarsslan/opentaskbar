@@ -1,4 +1,4 @@
-//! Embedded UI localization catalogs — Engine V4 (`OTL4`, unified `t()` API).
+//! Embedded UI localization catalogs, Engine V4 (`OTL4`, unified `t()` API).
 //!
 //! Canonical JSON files live in `crates/opentaskbar-core/locales` and are
 //! compiled at build time (`build.rs`) into a compact binary table
@@ -1058,10 +1058,61 @@ fn language_for_langid(id: u16) -> &'static str {
 // Internal lookup helpers (non-public outside `opentaskbar-core` in V3 final)
 // ---------------------------------------------------------------------------
 
+/// Records a key missing from a non-default locale; true only the first time
+/// that locale misses that key.
+#[cfg(any(debug_assertions, test))]
+fn first_missing_translation(
+    reported: &mut std::collections::HashSet<(usize, usize)>,
+    locale_idx: usize,
+    key_id: usize,
+) -> bool {
+    locale_idx != DEFAULT_LOCALE_INDEX && reported.insert((locale_idx, key_id))
+}
+
+/// Reports a missing translation once per (locale, key) in debug and test
+/// builds, so a catalog gap is visible instead of silently falling back to
+/// en-US. Release builds compile this to nothing.
+#[cfg(any(debug_assertions, test))]
+fn note_missing_translation(locale_idx: usize, key_id: usize) {
+    if locale_idx == DEFAULT_LOCALE_INDEX {
+        return;
+    }
+    static REPORTED: OnceLock<std::sync::Mutex<std::collections::HashSet<(usize, usize)>>> =
+        OnceLock::new();
+    let reported = REPORTED.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    let first = {
+        let mut guard = reported
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        first_missing_translation(&mut guard, locale_idx, key_id)
+    };
+    if !first {
+        return;
+    }
+    let locale_tag = LANGUAGES.get(locale_idx).map_or("?", |(tag, _)| *tag);
+    let fallback = value_at(DEFAULT_LOCALE_INDEX, key_id).unwrap_or("");
+    crate::log::warn(format!(
+        "i18n: missing translation for {locale_tag} (key {key_id}); using en-US \"{fallback}\""
+    ));
+}
+
+#[cfg(not(any(debug_assertions, test)))]
+#[inline]
+fn note_missing_translation(_locale_idx: usize, _key_id: usize) {}
+
+/// Default-locale value for a key missing from `locale_idx`, noting the miss
+/// in debug and test builds.
+#[inline]
+fn fallback_to_default(locale_idx: usize, key_id: usize) -> Option<&'static str> {
+    let value = value_at(DEFAULT_LOCALE_INDEX, key_id)?;
+    note_missing_translation(locale_idx, key_id);
+    Some(value)
+}
+
 #[inline]
 pub(crate) fn lookup_by_id(locale: LocaleId, key_id: usize) -> &'static str {
     value_at(locale.index(), key_id)
-        .or_else(|| value_at(DEFAULT_LOCALE_INDEX, key_id))
+        .or_else(|| fallback_to_default(locale.index(), key_id))
         .unwrap_or("")
 }
 
@@ -1071,8 +1122,8 @@ pub(crate) fn lookup_static_id_in_snapshot(
     key: &str,
 ) -> Option<(usize, &'static str)> {
     let key_id = resolve_key_id(key)?;
-    let text =
-        value_at(snap.locale.index(), key_id).or_else(|| value_at(DEFAULT_LOCALE_INDEX, key_id))?;
+    let text = value_at(snap.locale.index(), key_id)
+        .or_else(|| fallback_to_default(snap.locale.index(), key_id))?;
     Some((key_id, text))
 }
 
@@ -1080,7 +1131,9 @@ pub(crate) fn lookup_static_id_in_snapshot(
 fn value_with_locale(locale_idx: usize, key_id: usize) -> Option<(usize, &'static str)> {
     value_at(locale_idx, key_id)
         .map(|text| (locale_idx, text))
-        .or_else(|| value_at(DEFAULT_LOCALE_INDEX, key_id).map(|text| (DEFAULT_LOCALE_INDEX, text)))
+        .or_else(|| {
+            fallback_to_default(locale_idx, key_id).map(|text| (DEFAULT_LOCALE_INDEX, text))
+        })
 }
 
 #[inline]
@@ -1099,6 +1152,7 @@ pub(crate) fn format_id_with_template_into(
     let effective_locale = if value_at(snap.locale.index(), key_id).is_some() {
         snap.locale.index()
     } else {
+        note_missing_translation(snap.locale.index(), key_id);
         DEFAULT_LOCALE_INDEX
     };
     if let Some((ops_pos, op_start, op_len)) = compiled_fmt_range(effective_locale, key_id) {
@@ -1114,7 +1168,7 @@ pub(crate) fn format_id_with_template_into(
 #[inline]
 pub(crate) fn lookup_static_id(locale: LocaleId, key: &str) -> Option<&'static str> {
     let key_id = resolve_key_id(key)?;
-    value_at(locale.index(), key_id).or_else(|| value_at(DEFAULT_LOCALE_INDEX, key_id))
+    value_at(locale.index(), key_id).or_else(|| fallback_to_default(locale.index(), key_id))
 }
 
 #[inline]
@@ -1123,7 +1177,7 @@ fn lookup_str_snap(snap: LocaleSnapshot, key: &str) -> &str {
         return key;
     };
     value_at(snap.locale.index(), key_id)
-        .or_else(|| value_at(DEFAULT_LOCALE_INDEX, key_id))
+        .or_else(|| fallback_to_default(snap.locale.index(), key_id))
         .unwrap_or(key)
 }
 
@@ -1635,7 +1689,7 @@ impl TranslationQuery for PluralQuery<'_> {
         let base_name = match self.key {
             QueryKey::Typed(key) => {
                 // Reverse-lookup is only needed for typed plural base keys; callers
-                // typically use dynamic base strings (`"TrayAppsRunning".count(n)`).
+                // typically use dynamic base strings (`"QuickNotesCount".count(n)`).
                 key_name(key.id()).unwrap_or("")
             }
             QueryKey::Dynamic(name) => name,

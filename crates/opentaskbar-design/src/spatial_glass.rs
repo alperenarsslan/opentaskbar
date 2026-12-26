@@ -21,11 +21,18 @@
 #![allow(clippy::struct_excessive_bools)]
 
 use opentaskbar_core::settings::{
-    DEFAULT_GLASS_READABILITY, DockSettings, GlassRimStyle, SurfaceBackground,
+    DEFAULT_GLASS_READABILITY, DockGlassMaterial, DockSettings, GlassRimStyle, SurfaceBackground,
     clear_crystal_tint_alpha,
 };
 
 use super::theme::background_for_opacity;
+
+#[cfg(any(windows, test))]
+mod adaptive;
+mod frosted;
+mod optics;
+pub use frosted::{FrostedBody, FrostedSurface};
+pub use optics::ClearOptics;
 
 /// Single decision point for whether the glass host draws for a surface: the
 /// host is active exactly when the effective background (the same
@@ -41,7 +48,7 @@ fn glass_radius_px(radius: f32, width: f32, height: f32) -> f32 {
 }
 
 #[cfg(any(windows, test))]
-fn glass_body_weights(config: SpatialGlassConfig, transparency_enabled: bool) -> (f32, f32) {
+fn glass_body_weights(config: SpatialGlassConfig, live_backdrop: bool) -> (f32, f32) {
     let raw = config.tint_alpha.clamp(0.0, 0.85);
     let opacity = (raw / clear_crystal_tint_alpha(1.0, config.is_dark)).min(1.0);
     let light_lift = if config.is_dark { 0.0 } else { 0.08 };
@@ -55,11 +62,14 @@ fn glass_body_weights(config: SpatialGlassConfig, transparency_enabled: bool) ->
     // Fade into the established contrast curve between the clear presets and DockLike.
     let t = ((opacity - 0.24) / (0.65 - 0.24)).clamp(0.0, 1.0);
     let blend = t * t * (3.0 - 2.0 * t);
-    let tint = if transparency_enabled {
+    let tint = if live_backdrop {
         airy + (rich - airy) * blend
-    } else if config.is_dark && config.tint_rgb.is_none() {
-        // DWM can supply solid black when Windows transparency is off. Keep
-        // enough of the neutral tint for the smoked-glass color to be visible.
+    } else if !config.is_dark {
+        // Dark text needs a light body even when the backdrop is solid black.
+        rich.max(0.90)
+    } else if config.tint_rgb.is_none() {
+        // DWM can supply solid black without a live backdrop. Keep enough of
+        // the neutral tint for the smoked-glass color to be visible.
         rich.max(0.72)
     } else {
         rich
@@ -79,11 +89,29 @@ struct EffectGraphKey {
     is_dark: bool,
     tint_has_rgb: bool,
     body_weights: (u32, u32),
+    clear: bool,
+    /// Whether a clear look currently samples a live backdrop.
+    clear_live: bool,
+    /// Layer weight, plain opacity and live state of a frosted body.
+    frosted: Option<(u32, u32, bool)>,
+    /// Limit and tint weight of an adaptive body.
+    adaptive: Option<(u32, u32)>,
 }
 
 #[cfg(any(windows, test))]
-fn effect_graph_key(config: SpatialGlassConfig, transparency_enabled: bool) -> EffectGraphKey {
-    let (c2, c3) = glass_body_weights(config, transparency_enabled);
+fn effect_graph_key(config: SpatialGlassConfig, live_backdrop: bool) -> EffectGraphKey {
+    let clear = config.optics.is_some();
+    let (c2, c3) = if clear {
+        let tint = if config.tint_alpha.is_finite() {
+            config.tint_alpha.clamp(0.0, 0.85)
+        } else {
+            0.0
+        };
+        (1.0 - tint, tint)
+    } else {
+        glass_body_weights(config, live_backdrop)
+    };
+    let clear_live = clear && live_backdrop && optics::clear_uses_backdrop(config);
     EffectGraphKey {
         blur_sigma: config.blur_sigma.to_bits(),
         saturation: config.saturation.to_bits(),
@@ -91,7 +119,91 @@ fn effect_graph_key(config: SpatialGlassConfig, transparency_enabled: bool) -> E
         is_dark: config.is_dark,
         tint_has_rgb: config.tint_rgb.is_some(),
         body_weights: (c2.to_bits(), c3.to_bits()),
+        clear,
+        clear_live,
+        frosted: config
+            .frosted
+            .map(|body| (body.scrim.to_bits(), body.plain.to_bits(), body.live)),
+        adaptive: adaptive::adaptive_body(config, live_backdrop)
+            .map(|body| (body.limit.to_bits(), body.tint.to_bits())),
     }
+}
+
+/// Shortest time between two effect graphs of the dock. A dragged slider sends a
+/// new look every 33 ms, and the compositor compiles each graph from scratch.
+#[cfg(any(windows, test))]
+const GRAPH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// How long a changed effect graph still has to wait, `None` when it may be
+/// built now. The first graph (`built` is `None`) never waits.
+#[cfg(any(windows, test))]
+fn graph_wait(
+    built: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> Option<std::time::Duration> {
+    GRAPH_INTERVAL
+        .checked_sub(now.saturating_duration_since(built?))
+        .filter(|wait| !wait.is_zero())
+}
+
+/// Whether a new configuration needs new drawing surfaces. The rim colour is
+/// left out on purpose: a theme fade changes it on every frame, and it can be
+/// redrawn in the surface that is already on screen.
+#[cfg(any(windows, test))]
+fn surfaces_changed(previous: &SpatialGlassConfig, next: &SpatialGlassConfig) -> bool {
+    previous.top_flush != next.top_flush
+        || previous.is_dark != next.is_dark
+        || previous.rim_style != next.rim_style
+        || previous.edge_glow != next.edge_glow
+        || previous.noise != next.noise
+        || previous.pointer_light != next.pointer_light
+        || previous.optics != next.optics
+        || previous.frosted != next.frosted
+}
+
+/// Drawing work one sync owes a glass segment.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SurfaceWork {
+    Keep,
+    /// Redraw the rim inside its existing surface.
+    Rim,
+    /// Replace the mask, rim and glint surfaces.
+    Rebuild,
+}
+
+/// `drawn` is the geometry of the surfaces on screen, `None` when they are
+/// missing or outdated.
+#[cfg(any(windows, test))]
+fn surface_work<K: PartialEq>(
+    drawn: Option<&K>,
+    wanted: &K,
+    animating: bool,
+    rim_dirty: bool,
+) -> SurfaceWork {
+    match drawn {
+        None => SurfaceWork::Rebuild,
+        Some(drawn) if drawn == wanted => {
+            if rim_dirty {
+                SurfaceWork::Rim
+            } else {
+                SurfaceWork::Keep
+            }
+        }
+        // A moving size stretches its surfaces until it settles.
+        Some(_) if animating => SurfaceWork::Keep,
+        Some(_) => SurfaceWork::Rebuild,
+    }
+}
+
+/// Body tint of the original glass: the theme pack colour or the neutral slate.
+#[cfg(any(windows, test))]
+fn body_tint_rgb(config: SpatialGlassConfig) -> crate::Rgb {
+    config.tint_rgb.unwrap_or(if config.is_dark {
+        (18, 22, 30)
+    } else {
+        (246, 248, 252)
+    })
 }
 
 /// Arithmetic-composite weights `(c1, c2, c3, c4)` that reshape the blurred backdrop,
@@ -278,6 +390,12 @@ pub struct SpatialGlassConfig {
     pub noise: f32,
     /// Strength of the backdrop brightness limit (`0.0` = off); see `readability_curve`.
     pub readability: f32,
+    /// Limits each backdrop pixel by its own luminance instead of using `readability`.
+    pub adaptive: bool,
+    /// Clear dock material with a surface-sized rim (`None` = original tinted glass).
+    pub optics: Option<ClearOptics>,
+    /// Colourless frosted body of menus and Settings (`None` = the original tinted glass).
+    pub frosted: Option<FrostedBody>,
 }
 
 impl SpatialGlassConfig {
@@ -297,6 +415,9 @@ impl SpatialGlassConfig {
             rim_style: GlassRimStyle::Sheen,
             noise: 0.0,
             readability: DEFAULT_GLASS_READABILITY as f32,
+            adaptive: false,
+            optics: None,
+            frosted: None,
         }
     }
 
@@ -316,6 +437,9 @@ impl SpatialGlassConfig {
             rim_style: GlassRimStyle::Sheen,
             noise: 0.0,
             readability: 0.0,
+            adaptive: false,
+            optics: None,
+            frosted: None,
         }
     }
 
@@ -372,7 +496,18 @@ impl SpatialGlassConfig {
             } else {
                 DEFAULT_GLASS_READABILITY as f32
             },
+            adaptive: enabled && settings.smart_glass,
+            optics: None,
+            frosted: None,
         }
+    }
+
+    /// Falls back to the original glass where the adaptive body must not run, for example
+    /// in high contrast. Never turns adaptation on.
+    #[must_use]
+    pub const fn adaptive_when(mut self, allowed: bool) -> Self {
+        self.adaptive = self.adaptive && allowed;
+        self
     }
 
     /// Applies optional theme-pack glass body and rim tints when glass is enabled.
@@ -389,11 +524,77 @@ impl SpatialGlassConfig {
         self
     }
 
-    /// True when the dual GPU drop shadows should be rendered.
+    /// Switches an enabled glass surface to one of the clear dock looks.
+    ///
+    /// At default slider values each look keeps its own clear baseline (no tint, neutral
+    /// saturation, readability off, look-specific blur and rim light). Moving the blur,
+    /// vibrancy, readability, grain, smart glass or dock opacity controls adjusts the look
+    /// around that baseline. Pointer edge reflection stays off on clear looks. `Original`
+    /// leaves the configuration untouched.
+    #[must_use]
+    pub fn with_dock_material(self, material: DockGlassMaterial) -> Self {
+        match ClearOptics::for_material(material) {
+            Some(mut optics) if self.enabled && !self.top_flush => {
+                let full_tint = clear_crystal_tint_alpha(1.0, self.is_dark);
+                let surface_opacity = if full_tint > 0.0 && self.tint_alpha.is_finite() {
+                    (self.tint_alpha / full_tint).clamp(0.0, 1.0)
+                } else {
+                    0.90
+                };
+                let (rim_scale, body_tint) =
+                    optics::clear_opacity_adjust(surface_opacity, self.is_dark);
+                optics.light *= rim_scale;
+                let blur_sigma =
+                    optics::clear_blur_sigma(material, self.blur_sigma, optics.blur_sigma);
+                let saturation = optics::clear_saturation(self.saturation);
+                let readability = optics::clear_readability(self.readability);
+                let noise = if self.noise.is_finite() {
+                    self.noise.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                Self {
+                    blur_sigma,
+                    saturation,
+                    tint_alpha: body_tint,
+                    pointer_light: false,
+                    tint_rgb: None,
+                    rim_rgb: None,
+                    noise,
+                    readability,
+                    adaptive: self.adaptive,
+                    optics: Some(optics),
+                    ..self
+                }
+            }
+            _ => self,
+        }
+    }
+
+    /// Keeps a clear look from sampling the backdrop when no live backdrop is available.
+    ///
+    /// Without transparency effects or in energy saver the backdrop brush can be solid black.
+    /// Drop backdrop blur, vibrancy, readability and adaptation while keeping the rim light
+    /// and any neutral opacity veil. Other glass is untouched.
+    #[must_use]
+    pub fn without_live_backdrop(mut self) -> Self {
+        if let Some(optics) = &mut self.optics {
+            optics.depth = 0.0;
+            optics.blur_sigma = 0.0;
+            self.blur_sigma = 0.0;
+            self.saturation = 1.0;
+            self.readability = 0.0;
+            self.adaptive = false;
+        }
+        self
+    }
+
+    /// True when the dual GPU drop shadows should be rendered under the glass body.
     /// Top-flush surfaces (Dynamic Island) disable shadows so no dark halo bleeds into
-    /// transparent bottom corner cutouts.
+    /// transparent bottom corner cutouts. Clear looks have no opaque body to mask
+    /// the shadow. Frosted bodies fill their window, so the shadow would be clipped.
     pub const fn shadows_visible(&self) -> bool {
-        self.enabled && !self.top_flush
+        self.enabled && !self.top_flush && self.optics.is_none() && self.frosted.is_none()
     }
 }
 
@@ -423,14 +624,17 @@ mod imp {
     };
     use windows::Win32::Foundation::{HWND as WinHwnd, POINT as WinPoint};
     use windows::Win32::Graphics::Direct2D::Common::{
-        D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
+        D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
+        D2D1_PIXEL_FORMAT,
     };
     use windows::Win32::Graphics::Direct2D::{
         CLSID_D2D1ArithmeticComposite, CLSID_D2D1ColorMatrix, CLSID_D2D1GaussianBlur,
-        CLSID_D2D1Saturation, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BUFFER_PRECISION_8BPC_UNORM,
-        D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_EXTEND_MODE_CLAMP,
-        D2D1_FACTORY_TYPE_MULTI_THREADED, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
-        D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+        CLSID_D2D1Saturation, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_PROPERTIES,
+        D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+        D2D1_COLOR_SPACE_SRGB, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_MULTI_THREADED,
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Device,
+        ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget,
     };
     use windows::Win32::Graphics::Direct3D::{
         D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
@@ -439,6 +643,7 @@ mod imp {
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
     };
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Dxgi::IDXGIDevice;
     use windows::Win32::System::WinRT::Composition::{
         ICompositionDrawingSurfaceInterop, ICompositorDesktopInterop, ICompositorInterop,
@@ -455,7 +660,9 @@ mod imp {
     use windows_numerics::{Vector2, Vector3};
 
     use super::{
-        GlassRect, GlassRimStyle, SpatialGlassConfig, glass_body_weights, readability_curve,
+        FrostedBody, GlassRect, GlassRimStyle, SpatialGlassConfig, SurfaceWork,
+        adaptive::{AdaptiveBody, LUMA, adaptive_body},
+        body_tint_rgb, glass_body_weights, readability_curve,
     };
 
     // One DispatcherQueueController per UI thread (Windows rejects creating a second one on
@@ -475,6 +682,31 @@ mod imp {
     /// Bumped whenever the shared device pair is replaced, so engines and
     /// caches built from an older device can be identified as stale.
     static GRAPHICS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    /// When true, `create_d3d11_device` picks Microsoft's AVX2 WARP rasterizer
+    /// instead of opening a full GPU driver context (avoids ~50 MiB private
+    /// memory, dozens of driver threads, and ~160 ms of startup latency when
+    /// live glass/3D shaders are not active).
+    static PREFER_WARP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// When true, live glass and host backdrop composition trees are suppressed
+    /// for this process (Safe Mode or compositor crash-loop guard).
+    static GLASS_DISABLED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    /// Chooses whether the process-wide D3D11 device prefers WARP (software)
+    /// over the hardware driver. Effective before the device is first created.
+    pub fn set_prefer_warp(prefer: bool) {
+        PREFER_WARP.store(prefer, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Suppresses or re-enables live glass/backdrop creation for this process.
+    pub fn set_glass_disabled(disabled: bool) {
+        GLASS_DISABLED.store(disabled, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Returns whether live glass/backdrop creation is disabled for this process.
+    pub fn is_glass_disabled() -> bool {
+        GLASS_DISABLED.load(std::sync::atomic::Ordering::Acquire)
+    }
 
     fn create_d3d11_device() -> WinResult<ID3D11Device> {
         let levels = [
@@ -483,10 +715,15 @@ mod imp {
             D3D_FEATURE_LEVEL_10_1,
         ];
         let mut device = None;
+        let driver = if PREFER_WARP.load(std::sync::atomic::Ordering::Acquire) {
+            windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP
+        } else {
+            D3D_DRIVER_TYPE_HARDWARE
+        };
         unsafe {
-            D3D11CreateDevice(
+            let hr = D3D11CreateDevice(
                 None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                driver,
                 windows::Win32::Foundation::HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 Some(&levels),
@@ -494,7 +731,23 @@ mod imp {
                 Some(&mut device),
                 None,
                 None,
-            )?;
+            );
+            if hr.is_err() && driver == D3D_DRIVER_TYPE_HARDWARE {
+                device = None;
+                D3D11CreateDevice(
+                    None,
+                    windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP,
+                    windows::Win32::Foundation::HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    None,
+                )?;
+            } else {
+                hr?;
+            }
         }
         device.ok_or_else(|| windows::Win32::Foundation::E_FAIL.into())
     }
@@ -633,13 +886,13 @@ mod imp {
     }
 
     fn tint_color(config: SpatialGlassConfig) -> Color {
-        if let Some((r, g, b)) = config.tint_rgb {
-            ui_color(255, r, g, b)
-        } else if config.is_dark {
-            ui_color(255, 18, 22, 30)
-        } else {
-            ui_color(255, 246, 248, 252)
+        if let Some(body) = config.frosted {
+            let (r, g, b) = FrostedBody::layer_rgb(config.is_dark);
+            let alpha = if body.live { 1.0 } else { body.plain };
+            return ui_color((alpha * 255.0).round() as u8, r, g, b);
         }
+        let (r, g, b) = body_tint_rgb(config);
+        ui_color(255, r, g, b)
     }
 
     fn point_light_color(config: SpatialGlassConfig) -> Color {
@@ -956,6 +1209,214 @@ mod imp {
         }
     }
 
+    /// Color matrix that replaces every channel with the backdrop's luma.
+    ///
+    /// The result carries no alpha: an arithmetic composite then keeps the alpha of its
+    /// other input, so the limited backdrop stays opaque without another pass.
+    #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
+    struct LumaEffect {
+        source: IGraphicsEffectSource,
+    }
+
+    impl IGraphicsEffectSource_Impl for LumaEffect_Impl {}
+
+    impl IGraphicsEffect_Impl for LumaEffect_Impl {
+        fn Name(&self) -> WinResult<HSTRING> {
+            Ok(HSTRING::from("BackdropLuma"))
+        }
+        fn SetName(&self, _name: &HSTRING) -> WinResult<()> {
+            Ok(())
+        }
+    }
+
+    impl IGraphicsEffectD2D1Interop_Impl for LumaEffect_Impl {
+        fn GetEffectId(&self) -> WinResult<GUID> {
+            Ok(CLSID_D2D1ColorMatrix)
+        }
+        fn GetNamedPropertyMapping(
+            &self,
+            _name: &PCWSTR,
+            _index: *mut u32,
+            _mapping: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING,
+        ) -> WinResult<()> {
+            Err(windows::Win32::Foundation::E_INVALIDARG.into())
+        }
+        fn GetPropertyCount(&self) -> WinResult<u32> {
+            Ok(3)
+        }
+        fn GetProperty(&self, index: u32) -> WinResult<IPropertyValue> {
+            // Rows: input red, green, blue, alpha, offset; columns: output red, green, blue,
+            // alpha. Alpha mode 2 = D2D1_COLORMATRIX_ALPHA_MODE_STRAIGHT.
+            let [r, g, b] = LUMA;
+            match index {
+                0 => PropertyValue::CreateSingleArray(&[
+                    r, r, r, 0.0, g, g, g, 0.0, b, b, b, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    0.0,
+                ])?
+                .cast(),
+                1 => PropertyValue::CreateUInt32(2)?.cast(),
+                2 => PropertyValue::CreateBoolean(true)?.cast(),
+                _ => Err(windows::Win32::Foundation::E_INVALIDARG.into()),
+            }
+        }
+        fn GetSource(&self, index: u32) -> WinResult<IGraphicsEffectSource> {
+            if index == 0 {
+                Ok(self.source.clone())
+            } else {
+                Err(windows::Win32::Foundation::E_INVALIDARG.into())
+            }
+        }
+        fn GetSourceCount(&self) -> WinResult<u32> {
+            Ok(1)
+        }
+    }
+
+    /// Effect of an adaptive body: per-pixel luminance limit, one blur, saturation, tint.
+    ///
+    /// Like the frosted body, the limit runs on the plain backdrop, so a single blur is
+    /// enough where the readability curve of the original glass needs two.
+    fn adaptive_effect(
+        compositor: &Compositor,
+        config: SpatialGlassConfig,
+        body: AdaptiveBody,
+    ) -> WinResult<CompositionEffectFactory> {
+        let parameter = |name: &str| -> WinResult<IGraphicsEffectSource> {
+            CompositionEffectSourceParameter::Create(&HSTRING::from(name))?.cast()
+        };
+        let limited = if body.limit > 0.0 {
+            let luma = IGraphicsEffect::from(LumaEffect {
+                source: parameter("Backdrop")?,
+            })
+            .cast()?;
+            let (c1, c2, c3, c4) = body.limiter(config.is_dark);
+            IGraphicsEffect::from(ArithmeticCompositeEffect {
+                name: RefCell::new(HSTRING::from("AdaptiveLimit")),
+                c1,
+                c2,
+                c3,
+                c4,
+                source1: parameter("Backdrop")?,
+                source2: luma,
+            })
+            .cast()?
+        } else {
+            parameter("Backdrop")?
+        };
+        let blurred = if config.blur_sigma.is_finite() && config.blur_sigma > 0.0 {
+            IGraphicsEffect::from(GaussianBlurEffect {
+                name: RefCell::new(HSTRING::from("AdaptiveBlur")),
+                blur_sigma: config.blur_sigma,
+                source: limited,
+            })
+            .cast()?
+        } else {
+            limited
+        };
+        let saturated = if config.saturation.is_finite() && (config.saturation - 1.0).abs() > 0.001
+        {
+            IGraphicsEffect::from(SaturationEffect {
+                name: RefCell::new(HSTRING::from("AdaptiveSaturation")),
+                saturation: config.saturation,
+                source: blurred,
+            })
+            .cast()?
+        } else {
+            blurred
+        };
+        let glass: IGraphicsEffect = IGraphicsEffect::from(ArithmeticCompositeEffect {
+            name: RefCell::new(HSTRING::from("AdaptiveBody")),
+            c1: 0.0,
+            c2: 1.0 - body.tint,
+            c3: body.tint,
+            c4: 0.0,
+            source1: saturated,
+            source2: parameter("Tint")?,
+        });
+        compositor.CreateEffectFactory(&glass)
+    }
+
+    /// Builds the adaptive effect on a windowless compositor.
+    #[cfg(test)]
+    pub(super) fn build_adaptive_for_test(config: SpatialGlassConfig) -> WinResult<()> {
+        ensure_dispatcher_queue()?;
+        let compositor = Compositor::new()?;
+        let _compositor_guard = guard_close!(compositor);
+        let body = adaptive_body(config, true).expect("adaptive body");
+        let brush = adaptive_effect(&compositor, config, body)?.CreateBrush()?;
+        let backdrop = compositor.CreateHostBackdropBrush()?;
+        brush.SetSourceParameter(&HSTRING::from("Backdrop"), &backdrop)?;
+        let tint = compositor.CreateColorBrushWithColor(tint_color(config))?;
+        brush.SetSourceParameter(&HSTRING::from("Tint"), &tint)
+    }
+
+    /// Effect of a frosted body: brightness limit, one blur, neutral layer.
+    ///
+    /// The limit runs before the blur. Its two inputs are then the plain backdrop, so the
+    /// whole window needs a single blur pass instead of one per input.
+    fn frosted_effect(
+        compositor: &Compositor,
+        config: SpatialGlassConfig,
+        scrim: f32,
+        dpi: f32,
+    ) -> WinResult<CompositionEffectFactory> {
+        let parameter = |name: &str| -> WinResult<IGraphicsEffectSource> {
+            CompositionEffectSourceParameter::Create(&HSTRING::from(name))?.cast()
+        };
+        let shaped = match readability_curve(config.readability, config.is_dark) {
+            Some((c1, c2, c3, c4)) => {
+                let curve = IGraphicsEffect::from(ArithmeticCompositeEffect {
+                    name: RefCell::new(HSTRING::from("FrostLimit")),
+                    c1,
+                    c2,
+                    c3,
+                    c4,
+                    source1: parameter("Backdrop")?,
+                    source2: parameter("Backdrop")?,
+                })
+                .cast()?;
+                // The limit also scales alpha; the body must stay opaque.
+                IGraphicsEffect::from(OpaqueAlphaEffect { source: curve }).cast()?
+            }
+            None => parameter("Backdrop")?,
+        };
+        let blurred = IGraphicsEffect::from(GaussianBlurEffect {
+            name: RefCell::new(HSTRING::from("FrostBlur")),
+            blur_sigma: config.blur_sigma * dpi,
+            source: shaped,
+        })
+        .cast()?;
+        let saturated = IGraphicsEffect::from(SaturationEffect {
+            name: RefCell::new(HSTRING::from("FrostSaturation")),
+            saturation: config.saturation,
+            source: blurred,
+        })
+        .cast()?;
+        let body: IGraphicsEffect = IGraphicsEffect::from(ArithmeticCompositeEffect {
+            name: RefCell::new(HSTRING::from("FrostBody")),
+            c1: 0.0,
+            c2: 1.0 - scrim,
+            c3: scrim,
+            c4: 0.0,
+            source1: saturated,
+            source2: parameter("Tint")?,
+        });
+        compositor.CreateEffectFactory(&body)
+    }
+
+    /// Builds the frosted effect on a windowless compositor.
+    #[cfg(test)]
+    pub(super) fn build_frosted_for_test(config: SpatialGlassConfig, dpi: f32) -> WinResult<()> {
+        ensure_dispatcher_queue()?;
+        let compositor = Compositor::new()?;
+        let _compositor_guard = guard_close!(compositor);
+        let scrim = config.frosted.map_or(0.0, |body| body.scrim);
+        let brush = frosted_effect(&compositor, config, scrim, dpi)?.CreateBrush()?;
+        let backdrop = compositor.CreateHostBackdropBrush()?;
+        brush.SetSourceParameter(&HSTRING::from("Backdrop"), &backdrop)?;
+        let tint = compositor.CreateColorBrushWithColor(tint_color(config))?;
+        brush.SetSourceParameter(&HSTRING::from("Tint"), &tint)
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     struct SurfaceKey {
         w_px: u32,
@@ -993,6 +1454,244 @@ mod imp {
                 let _ = object.Close();
             })
         }};
+    }
+    // The windowless compositor test above also uses this guard.
+    #[cfg(test)]
+    use guard_close;
+
+    /// A missing effect can use clear glass. Device and allocation failures
+    /// must reach the host's recovery path without marking the brush clean.
+    pub(super) fn optional_frost<T>(factory: WinResult<T>) -> WinResult<Option<T>> {
+        use windows::Win32::Foundation::{
+            D2DERR_EFFECT_IS_NOT_REGISTERED, D2DERR_UNSUPPORTED_OPERATION, E_INVALIDARG,
+            E_NOINTERFACE, E_NOTIMPL,
+        };
+        use windows::Win32::Graphics::Dxgi::DXGI_ERROR_UNSUPPORTED;
+
+        match factory {
+            Ok(value) => Ok(Some(value)),
+            Err(error)
+                if matches!(
+                    error.code(),
+                    D2DERR_EFFECT_IS_NOT_REGISTERED
+                        | D2DERR_UNSUPPORTED_OPERATION
+                        | DXGI_ERROR_UNSUPPORTED
+                        | E_INVALIDARG
+                        | E_NOINTERFACE
+                        | E_NOTIMPL
+                ) =>
+            {
+                opentaskbar_core::log::warn(format!(
+                    "glass frost is unavailable; keeping the clear glass: {error}"
+                ));
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Effect of the original tinted glass: brightness limit, one blur, saturation, tint.
+    ///
+    /// The limit runs before the blur, as in the other looks. Composition only accepts
+    /// tree-shaped graphs, so a limit after the blur needs the whole blur twice.
+    fn original_effect(
+        compositor: &Compositor,
+        config: SpatialGlassConfig,
+        live_backdrop: bool,
+    ) -> WinResult<CompositionEffectFactory> {
+        let parameter = |name: &str| -> WinResult<IGraphicsEffectSource> {
+            CompositionEffectSourceParameter::Create(&HSTRING::from(name))?.cast()
+        };
+        // Keeps a bright backdrop from washing out the text drawn on the glass.
+        let shaped = match readability_curve(config.readability, config.is_dark) {
+            Some((c1, c2, c3, c4)) => {
+                let curve = IGraphicsEffect::from(ArithmeticCompositeEffect {
+                    name: RefCell::new(HSTRING::from("Readability")),
+                    c1,
+                    c2,
+                    c3,
+                    c4,
+                    source1: parameter("Backdrop")?,
+                    source2: parameter("Backdrop")?,
+                })
+                .cast()?;
+                if config.is_dark {
+                    // The dark curve also scales alpha by `1 - k`; restore it.
+                    IGraphicsEffect::from(OpaqueAlphaEffect { source: curve }).cast()?
+                } else {
+                    curve
+                }
+            }
+            None => parameter("Backdrop")?,
+        };
+        let blurred = IGraphicsEffect::from(GaussianBlurEffect {
+            name: RefCell::new(HSTRING::from("Blur")),
+            blur_sigma: config.blur_sigma,
+            source: shaped,
+        })
+        .cast()?;
+        let saturated = IGraphicsEffect::from(SaturationEffect {
+            name: RefCell::new(HSTRING::from("Sat")),
+            saturation: config.saturation,
+            source: blurred,
+        })
+        .cast()?;
+        // Complementary weights keep the glass opaque to unblurred backdrop pixels.
+        let (c2, c3) = glass_body_weights(config, live_backdrop);
+        let tinted_glass: IGraphicsEffect = IGraphicsEffect::from(ArithmeticCompositeEffect {
+            name: RefCell::new(HSTRING::from("GlassBody")),
+            c1: 0.0,
+            c2,
+            c3,
+            c4: 0.0,
+            source1: saturated,
+            source2: parameter("Tint")?,
+        });
+        compositor.CreateEffectFactory(&tinted_glass)
+    }
+
+    /// Builds the original effect on a windowless compositor.
+    #[cfg(test)]
+    pub(super) fn build_original_for_test(
+        config: SpatialGlassConfig,
+        live_backdrop: bool,
+    ) -> WinResult<()> {
+        ensure_dispatcher_queue()?;
+        let compositor = Compositor::new()?;
+        let _compositor_guard = guard_close!(compositor);
+        let brush = original_effect(&compositor, config, live_backdrop)?.CreateBrush()?;
+        let backdrop = compositor.CreateHostBackdropBrush()?;
+        brush.SetSourceParameter(&HSTRING::from("Backdrop"), &backdrop)?;
+        let tint = compositor.CreateColorBrushWithColor(tint_color(config))?;
+        brush.SetSourceParameter(&HSTRING::from("Tint"), &tint)
+    }
+
+    /// Effect of a clear dock look when at least one backdrop control is active.
+    ///
+    /// Strictly tree-shaped with at most one blur pass. The brightness limit runs before
+    /// the blur so the backdrop is never blurred twice. Returns `(factory, needs_tint)`.
+    fn clear_effect(
+        compositor: &Compositor,
+        config: SpatialGlassConfig,
+    ) -> WinResult<(CompositionEffectFactory, bool)> {
+        let parameter = |name: &str| -> WinResult<IGraphicsEffectSource> {
+            CompositionEffectSourceParameter::Create(&HSTRING::from(name))?.cast()
+        };
+        let mut root: Option<IGraphicsEffect> = None;
+        let mut stage: IGraphicsEffectSource = parameter("Backdrop")?;
+        if let Some((c1, c2, c3, c4)) = readability_curve(config.readability, config.is_dark) {
+            let curve: IGraphicsEffect = IGraphicsEffect::from(ArithmeticCompositeEffect {
+                name: RefCell::new(HSTRING::from("ClearReadability")),
+                c1,
+                c2,
+                c3,
+                c4,
+                source1: parameter("Backdrop")?,
+                source2: parameter("Backdrop")?,
+            });
+            let shaped: IGraphicsEffect = if config.is_dark {
+                IGraphicsEffect::from(OpaqueAlphaEffect {
+                    source: curve.cast()?,
+                })
+            } else {
+                curve
+            };
+            stage = shaped.cast()?;
+            root = Some(shaped);
+        }
+        if config.blur_sigma.is_finite() && config.blur_sigma > 0.0 {
+            let blur: IGraphicsEffect = IGraphicsEffect::from(GaussianBlurEffect {
+                name: RefCell::new(HSTRING::from("ClearBlur")),
+                blur_sigma: config.blur_sigma,
+                source: stage,
+            });
+            stage = blur.cast()?;
+            root = Some(blur);
+        }
+        if config.saturation.is_finite() && (config.saturation - 1.0).abs() > 0.001 {
+            let sat: IGraphicsEffect = IGraphicsEffect::from(SaturationEffect {
+                name: RefCell::new(HSTRING::from("ClearSat")),
+                saturation: config.saturation,
+                source: stage,
+            });
+            stage = sat.cast()?;
+            root = Some(sat);
+        }
+        let tint_weight = if config.tint_alpha.is_finite() {
+            config.tint_alpha.clamp(0.0, 0.85)
+        } else {
+            0.0
+        };
+        let needs_tint = tint_weight > 0.001;
+        if needs_tint {
+            let tinted: IGraphicsEffect = IGraphicsEffect::from(ArithmeticCompositeEffect {
+                name: RefCell::new(HSTRING::from("ClearBody")),
+                c1: 0.0,
+                c2: 1.0 - tint_weight,
+                c3: tint_weight,
+                c4: 0.0,
+                source1: stage,
+                source2: parameter("Tint")?,
+            });
+            root = Some(tinted);
+        }
+        let effect = root.ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
+        Ok((compositor.CreateEffectFactory(&effect)?, needs_tint))
+    }
+
+    /// Plain neutral veil colour used by a clear dock when no live backdrop is available
+    /// and the user pushed dock opacity above its default.
+    fn clear_plain_tint_color(config: SpatialGlassConfig) -> Color {
+        let (r, g, b) = body_tint_rgb(config);
+        let alpha = (config.tint_alpha.clamp(0.0, 0.85) * 255.0).round() as u8;
+        ui_color(alpha, r, g, b)
+    }
+
+    /// Builds a clear dock effect on a windowless compositor.
+    #[cfg(test)]
+    pub(super) fn build_clear_for_test(
+        config: SpatialGlassConfig,
+        live_backdrop: bool,
+    ) -> WinResult<()> {
+        ensure_dispatcher_queue()?;
+        let compositor = Compositor::new()?;
+        let _compositor_guard = guard_close!(compositor);
+        if !live_backdrop {
+            if config.tint_alpha > 0.001 {
+                let layer = compositor.CreateColorBrushWithColor(clear_plain_tint_color(config))?;
+                let _layer_guard = guard_close!(layer);
+            }
+            return Ok(());
+        }
+        if let Some(body) = adaptive_body(config, true) {
+            let factory = adaptive_effect(&compositor, config, body)?;
+            let _factory_guard = guard_close!(factory);
+            let brush = factory.CreateBrush()?;
+            let _brush_guard = guard_close!(brush);
+            let backdrop = compositor.CreateHostBackdropBrush()?;
+            let _backdrop_guard = guard_close!(backdrop);
+            let tint = compositor.CreateColorBrushWithColor(tint_color(config))?;
+            let _tint_guard = guard_close!(tint);
+            brush.SetSourceParameter(&HSTRING::from("Backdrop"), &backdrop)?;
+            brush.SetSourceParameter(&HSTRING::from("Tint"), &tint)?;
+            return Ok(());
+        }
+        if !super::optics::clear_uses_backdrop(config) {
+            return Ok(());
+        }
+        let (factory, needs_tint) = clear_effect(&compositor, config)?;
+        let _factory_guard = guard_close!(factory);
+        let brush = factory.CreateBrush()?;
+        let _brush_guard = guard_close!(brush);
+        let backdrop = compositor.CreateHostBackdropBrush()?;
+        let _backdrop_guard = guard_close!(backdrop);
+        brush.SetSourceParameter(&HSTRING::from("Backdrop"), &backdrop)?;
+        if needs_tint {
+            let tint = compositor.CreateColorBrushWithColor(tint_color(config))?;
+            let _tint_guard = guard_close!(tint);
+            brush.SetSourceParameter(&HSTRING::from("Tint"), &tint)?;
+        }
+        Ok(())
     }
 
     /// Generation tracking for one host: the shared device generation it was
@@ -1059,6 +1758,10 @@ mod imp {
         pub(super) fn on_success(&mut self) {
             *self = Self::new();
         }
+        /// The longest backoff was reached without one success in between.
+        pub(super) fn exhausted(&self) -> bool {
+            self.failures >= Self::MAX_FAILURES
+        }
     }
 
     /// Live `Windows.UI.Composition` Clear Crystal glass host bound to one HWND.
@@ -1084,6 +1787,8 @@ mod imp {
         brush_retry: SurfaceRetry,
         /// Effect-graph inputs of `config` when the graph was last built.
         effect_key: Option<super::EffectGraphKey>,
+        /// When the current effect graph was installed.
+        graph_built: Option<std::time::Instant>,
         brush_dirty: bool,
         last_dpi: f32,
         /// Last successfully committed root slide offset (`&self` setter → `Cell`).
@@ -1140,9 +1845,10 @@ mod imp {
         /// Pass `is_topmost = false` when an existing `IDCompositionDevice` (`topmost = true`)
         /// renders foreground content on the same HWND (Dock, Dynamic Island).
         pub fn attach(hwnd: usize, is_topmost: bool, config: SpatialGlassConfig) -> Option<Self> {
-            if hwnd == 0 {
+            if hwnd == 0 || is_glass_disabled() {
                 return None;
             }
+            crate::glass_guard::begin_trial();
             match Self::try_attach(hwnd, is_topmost, config) {
                 Ok(host) => Some(host),
                 Err(err) => {
@@ -1208,7 +1914,7 @@ mod imp {
                 Y: -1000.0,
                 Z: 58.0,
             })?;
-            let primary = GlassSegment::new(&compositor, config)?;
+            let mut primary = GlassSegment::new(&compositor, config)?;
             primary.attach_to(&root, &point_light)?;
             target.SetRoot(&root)?;
 
@@ -1236,7 +1942,11 @@ mod imp {
                 config,
                 generation: GenerationGuard::new(super::graphics_generation()),
                 brush_retry: SurfaceRetry::new(),
-                effect_key: None,
+                effect_key: Some(super::effect_graph_key(
+                    config,
+                    crate::windows_palette::live_backdrop_available(),
+                )),
+                graph_built: None,
                 brush_dirty: true,
                 last_dpi: 1.0,
                 last_root_offset: Cell::new(None),
@@ -1271,26 +1981,38 @@ mod imp {
             self.config.enabled
         }
 
+        /// Every bounded retry of the brush or of a segment failed: the owner
+        /// should drop this host and paint its plain surface.
+        pub fn keeps_failing(&self) -> bool {
+            self.brush_retry.exhausted()
+                || self.primary.retry.exhausted()
+                || self
+                    .secondary
+                    .as_ref()
+                    .is_some_and(|segment| segment.retry.exhausted())
+        }
+
         pub fn apply_config(&mut self, config: SpatialGlassConfig) {
-            if self.config == config {
+            // A different surface can change the shared look even when this
+            // host keeps its effect graph. Rearm before the no-op return.
+            crate::glass_guard::on_host_reuse(config.enabled);
+            let graph_key =
+                super::effect_graph_key(config, crate::windows_palette::live_backdrop_available());
+            let graph_changed = self.effect_key != Some(graph_key);
+            // The same settings still need a new graph when the system took the
+            // live backdrop away or gave it back.
+            if self.config == config && !graph_changed {
                 return;
             }
-            let graph_key = super::effect_graph_key(
-                config,
-                crate::windows_palette::system_transparency_enabled(),
-            );
-            let graph_changed = self.effect_key != Some(graph_key);
             self.effect_key = Some(graph_key);
             self.config = config;
+            let _ = self.point_light.SetColor(point_light_color(config));
             if graph_changed {
                 self.brush_dirty = true;
-            } else {
+            } else if let Some(brush) = &self.tint_brush {
                 // Only paint inputs (tint / rim colour) changed: update the
-                // existing brushes instead of rebuilding the effect graph.
-                if let Some(brush) = &self.tint_brush {
-                    let _ = brush.SetColor(tint_color(config));
-                }
-                let _ = self.point_light.SetColor(point_light_color(config));
+                // existing brush instead of rebuilding the effect graph.
+                let _ = brush.SetColor(tint_color(config));
             }
             self.dirty.set(true);
             let _ = self.root.SetIsVisible(config.enabled);
@@ -1465,7 +2187,8 @@ mod imp {
             offset_y_px: f32,
             animating: bool,
         ) {
-            self.sync_rects(
+            // Single surfaces keep the last successful drawing on failure.
+            let _ = self.sync_rects(
                 GlassRect {
                     x_px,
                     y_px,
@@ -1480,6 +2203,30 @@ mod imp {
             );
         }
 
+        /// Time until a changed look may be drawn, `None` when nothing waits. The
+        /// owner of [`Self::sync_rects_paced`] has to sync once more after it.
+        pub fn pending_look(&self) -> Option<std::time::Duration> {
+            if !self.config.enabled || !self.brush_dirty {
+                return None;
+            }
+            super::graph_wait(self.graph_built, std::time::Instant::now())
+        }
+
+        /// [`Self::sync_rects`] that keeps the previous look while new ones arrive
+        /// faster than the compositor should build them.
+        pub fn sync_rects_paced(
+            &mut self,
+            seg0: GlassRect,
+            seg1: Option<GlassRect>,
+            dpi: f32,
+            off: (f32, f32),
+            animating: bool,
+        ) -> WinResult<()> {
+            self.sync_segments(seg0, seg1, dpi, off, animating, true)
+        }
+
+        /// The dock forwards compositor errors to the same bounded recovery
+        /// path as its foreground surfaces, including failures on a split tray.
         pub fn sync_rects(
             &mut self,
             seg0: GlassRect,
@@ -1487,54 +2234,254 @@ mod imp {
             dpi: f32,
             off: (f32, f32),
             animating: bool,
-        ) {
+        ) -> WinResult<()> {
+            self.sync_segments(seg0, seg1, dpi, off, animating, false)
+        }
+
+        fn sync_segments(
+            &mut self,
+            seg0: GlassRect,
+            seg1: Option<GlassRect>,
+            dpi: f32,
+            off: (f32, f32),
+            animating: bool,
+            paced: bool,
+        ) -> WinResult<()> {
             if !dpi.is_finite() || dpi <= 0.0 {
-                return;
+                return Ok(());
             }
+            let dpi_changed = self.last_dpi != dpi.max(0.5);
             self.last_dpi = dpi.max(0.5);
+            // The frost is as soft on a scaled display as on a 100% one.
+            self.brush_dirty |= dpi_changed && self.config.frosted.is_some();
             self.set_root_offset(off.0, off.1);
             if seg1.is_none()
-                && let Some(segment) = self.secondary.take()
+                && let Some(mut segment) = self.secondary.take()
             {
                 segment.detach_from(&self.root, &self.point_light);
                 self.dirty.set(true);
             }
             if !self.config.enabled {
-                return;
+                return Ok(());
             }
             self.refresh_generation();
-            if self.brush_dirty {
+            if self.brush_dirty && !(paced && self.pending_look().is_some()) {
                 if !self.brush_retry.ready() {
-                    return;
+                    return Ok(());
                 }
                 if let Err(error) = self.rebuild_glass_brush() {
                     // Kept dirty: retried after the bounded backoff, not suppressed.
                     self.brush_retry.on_failure();
                     opentaskbar_core::log::warn(format!("glass brush rebuild failed: {error}"));
-                    return;
+                    return Err(error);
                 }
                 self.brush_retry.on_success();
                 self.dirty.set(true);
             }
             self.primary
-                .sync(seg0, dpi, animating, &self.compositor, &self.gfx_device);
+                .sync(seg0, dpi, animating, &self.compositor, &self.gfx_device)?;
             if let Some(rect) = seg1 {
-                if self.secondary.is_none()
-                    && let Ok(segment) = GlassSegment::new(&self.compositor, self.config)
-                    && segment.bind(self.effect_brush.as_ref()).is_ok()
-                    && segment.attach_to(&self.root, &self.point_light).is_ok()
-                {
+                if self.secondary.is_none() {
+                    let mut segment = GlassSegment::new(&self.compositor, self.config)?;
+                    self.bind_segment_current_brush(&segment)?;
+                    segment.attach_to(&self.root, &self.point_light)?;
                     self.secondary = Some(segment);
                     self.dirty.set(true);
                 }
                 if let Some(segment) = &mut self.secondary {
-                    segment.sync(rect, dpi, animating, &self.compositor, &self.gfx_device);
+                    segment.sync(rect, dpi, animating, &self.compositor, &self.gfx_device)?;
                 }
             }
+            Ok(())
+        }
+
+        /// Keep the curved edge in the existing rim surface. A tree of transformed
+        /// host backdrops and oversized path clips can crash the compositor asynchronously,
+        /// even when every composition call succeeds. Clear looks sample the desktop only
+        /// when at least one backdrop adjustment (blur, vibrancy, readability, opacity veil
+        /// or smart glass) is active, using at most one blur pass shared by both segments.
+        fn rebuild_clear_brushes(&mut self) -> WinResult<()> {
+            let p = self.config;
+            let live_backdrop = crate::windows_palette::live_backdrop_available();
+            if !live_backdrop {
+                if p.tint_alpha.is_finite() && p.tint_alpha > 0.001 {
+                    let layer = self
+                        .compositor
+                        .CreateColorBrushWithColor(clear_plain_tint_color(p))?;
+                    let layer_guard = guard_close!(layer);
+                    self.bind_dock_brush(Some(&layer))?;
+                    layer_guard.disarm();
+                    self.replace_brushes(None, None, Some(layer));
+                } else {
+                    self.bind_dock_brush::<CompositionBrush>(None)?;
+                    self.replace_brushes(None, None, None);
+                }
+                return Ok(());
+            }
+            if let Some(body) = adaptive_body(p, true) {
+                let tint = self.compositor.CreateColorBrushWithColor(tint_color(p))?;
+                let tint_guard = guard_close!(tint);
+                let built = adaptive_effect(&self.compositor, p, body).and_then(|factory| {
+                    let factory_guard = guard_close!(factory);
+                    let brush = factory.CreateBrush()?;
+                    let brush_guard = guard_close!(brush);
+                    brush.SetSourceParameter(&HSTRING::from("Backdrop"), &self.backdrop)?;
+                    brush.SetSourceParameter(&HSTRING::from("Tint"), &tint)?;
+                    self.bind_dock_brush(Some(&brush))?;
+                    brush_guard.disarm();
+                    factory_guard.disarm();
+                    Ok((factory, brush))
+                });
+                match built {
+                    Ok((factory, brush)) => {
+                        tint_guard.disarm();
+                        self.replace_brushes(Some(brush), Some(factory), Some(tint));
+                        return Ok(());
+                    }
+                    Err(error) => opentaskbar_core::log::warn(format!(
+                        "adaptive clear glass is unavailable; falling back: {error}"
+                    )),
+                }
+            }
+            if !super::optics::clear_uses_backdrop(p) {
+                self.bind_dock_brush::<CompositionBrush>(None)?;
+                self.replace_brushes(None, None, None);
+                return Ok(());
+            }
+            let built = optional_frost(clear_effect(&self.compositor, p))?;
+            if let Some((factory, needs_tint)) = built {
+                let factory_guard = guard_close!(factory);
+                let brush = factory.CreateBrush()?;
+                let brush_guard = guard_close!(brush);
+                brush.SetSourceParameter(&HSTRING::from("Backdrop"), &self.backdrop)?;
+                let tint = if needs_tint {
+                    let tint = self.compositor.CreateColorBrushWithColor(tint_color(p))?;
+                    let tint_guard = guard_close!(tint);
+                    brush.SetSourceParameter(&HSTRING::from("Tint"), &tint)?;
+                    tint_guard.disarm();
+                    Some(tint)
+                } else {
+                    None
+                };
+                let tint_guard = tint.as_ref().map(|b| {
+                    let b = b.clone();
+                    CloseGuard::new(move || {
+                        let _ = b.Close();
+                    })
+                });
+                self.bind_dock_brush(Some(&brush))?;
+                if let Some(guard) = tint_guard {
+                    guard.disarm();
+                }
+                brush_guard.disarm();
+                factory_guard.disarm();
+                self.replace_brushes(Some(brush), Some(factory), tint);
+            } else {
+                self.bind_dock_brush::<CompositionBrush>(None)?;
+                self.replace_brushes(None, None, None);
+            }
+            Ok(())
+        }
+
+        /// Body of a frosted look. Without a live backdrop, or when the system rejects the
+        /// effect, the neutral layer alone keeps the text readable.
+        fn rebuild_frosted_brush(&mut self, body: FrostedBody) -> WinResult<()> {
+            if body.live {
+                let tint = self
+                    .compositor
+                    .CreateColorBrushWithColor(tint_color(self.config))?;
+                let tint_guard = guard_close!(tint);
+                let built =
+                    frosted_effect(&self.compositor, self.config, body.scrim, self.last_dpi)
+                        .and_then(|factory| {
+                            let factory_guard = guard_close!(factory);
+                            let brush = factory.CreateBrush()?;
+                            let brush_guard = guard_close!(brush);
+                            brush.SetSourceParameter(&HSTRING::from("Backdrop"), &self.backdrop)?;
+                            brush.SetSourceParameter(&HSTRING::from("Tint"), &tint)?;
+                            self.primary.bind(Some(&brush))?;
+                            brush_guard.disarm();
+                            factory_guard.disarm();
+                            Ok((factory, brush))
+                        });
+                match built {
+                    Ok((factory, brush)) => {
+                        tint_guard.disarm();
+                        self.replace_brushes(Some(brush), Some(factory), Some(tint));
+                        return Ok(());
+                    }
+                    Err(error) => opentaskbar_core::log::warn(format!(
+                        "frosted glass is unavailable; using the plain layer: {error}"
+                    )),
+                }
+            }
+            let layer =
+                self.compositor
+                    .CreateColorBrushWithColor(tint_color(SpatialGlassConfig {
+                        frosted: Some(FrostedBody {
+                            live: false,
+                            ..body
+                        }),
+                        ..self.config
+                    }))?;
+            let layer_guard = guard_close!(layer);
+            self.primary.bind(Some(&layer))?;
+            layer_guard.disarm();
+            self.replace_brushes(None, None, Some(layer));
+            Ok(())
+        }
+
+        /// Installs the brushes of the current look and closes the previous ones.
+        fn replace_brushes(
+            &mut self,
+            effect_brush: Option<CompositionEffectBrush>,
+            effect_factory: Option<CompositionEffectFactory>,
+            tint_brush: Option<CompositionColorBrush>,
+        ) {
+            if let Some(old) = std::mem::replace(&mut self.effect_brush, effect_brush) {
+                let _ = old.Close();
+            }
+            if let Some(old) = std::mem::replace(&mut self.effect_factory, effect_factory) {
+                let _ = old.Close();
+            }
+            if let Some(old) = std::mem::replace(&mut self.tint_brush, tint_brush) {
+                let _ = old.Close();
+            }
+            self.brush_dirty = false;
+            self.graph_built = Some(std::time::Instant::now());
+        }
+
+        /// Binds `segment` to whichever brush currently backs `primary`.
+        fn bind_segment_current_brush(&self, segment: &GlassSegment) -> WinResult<()> {
+            if let Some(brush) = self.effect_brush.as_ref() {
+                segment.bind(Some(brush))
+            } else if self.config.optics.is_some() || self.config.frosted.is_some() {
+                segment.bind(self.tint_brush.as_ref())
+            } else {
+                segment.bind::<CompositionBrush>(None)
+            }
+        }
+
+        /// A split dock must switch both segments before releasing the old brush.
+        fn bind_dock_brush<B: Interface>(&self, brush: Option<&B>) -> WinResult<()> {
+            self.primary.bind(brush)?;
+            if let Some(segment) = &self.secondary
+                && let Err(err) = segment.bind(brush)
+            {
+                let _ = self.bind_segment_current_brush(&self.primary);
+                return Err(err);
+            }
+            Ok(())
         }
 
         fn rebuild_glass_brush(&mut self) -> WinResult<()> {
             let p = self.config;
+            if p.optics.is_some() {
+                return self.rebuild_clear_brushes();
+            }
+            if let Some(body) = p.frosted {
+                return self.rebuild_frosted_brush(body);
+            }
             let tint_rgb = tint_color(p);
             let tint_brush: CompositionColorBrush =
                 self.compositor.CreateColorBrushWithColor(tint_rgb)?;
@@ -1545,74 +2492,36 @@ mod imp {
                 })
             };
 
-            let tint_param: IGraphicsEffectSource =
-                CompositionEffectSourceParameter::Create(&HSTRING::from("Tint"))?.cast()?;
-
-            // Blurred, saturated backdrop. Composition only accepts tree-shaped effect graphs,
-            // so an effect that needs it on two inputs gets its own branch from the same
-            // "Backdrop" parameter.
-            let blurred_backdrop = |suffix: &str| -> WinResult<IGraphicsEffectSource> {
-                let backdrop_param: IGraphicsEffectSource =
-                    CompositionEffectSourceParameter::Create(&HSTRING::from("Backdrop"))?.cast()?;
-                let blur: IGraphicsEffectSource = IGraphicsEffect::from(GaussianBlurEffect {
-                    name: RefCell::new(HSTRING::from(format!("Blur{suffix}"))),
-                    blur_sigma: p.blur_sigma,
-                    source: backdrop_param,
-                })
-                .cast()?;
-                IGraphicsEffect::from(SaturationEffect {
-                    name: RefCell::new(HSTRING::from(format!("Sat{suffix}"))),
-                    saturation: p.saturation,
-                    source: blur,
-                })
-                .cast()
+            let build = |factory: CompositionEffectFactory| {
+                let factory_guard = guard_close!(factory);
+                let brush = factory.CreateBrush()?;
+                factory_guard.disarm();
+                WinResult::Ok((factory, brush))
             };
-            let sat = blurred_backdrop("")?;
-            // Keeps a bright backdrop from washing out the text drawn on the glass.
-            let shaped: IGraphicsEffectSource = match readability_curve(p.readability, p.is_dark) {
-                Some((c1, c2, c3, c4)) => {
-                    let curve: IGraphicsEffectSource =
-                        IGraphicsEffect::from(ArithmeticCompositeEffect {
-                            name: RefCell::new(HSTRING::from("Readability")),
-                            c1,
-                            c2,
-                            c3,
-                            c4,
-                            source1: sat,
-                            source2: blurred_backdrop("Square")?,
-                        })
-                        .cast()?;
-                    if p.is_dark {
-                        // The dark curve also scales alpha by `1 - k`; restore it.
-                        IGraphicsEffect::from(OpaqueAlphaEffect { source: curve }).cast()?
-                    } else {
-                        curve
-                    }
-                }
-                None => sat,
-            };
-
-            // Complementary weights keep the glass opaque to unblurred backdrop pixels.
-            let (c2, c3) =
-                glass_body_weights(p, crate::windows_palette::system_transparency_enabled());
-            let tinted_glass: IGraphicsEffect = IGraphicsEffect::from(ArithmeticCompositeEffect {
-                name: RefCell::new(HSTRING::from("GlassBody")),
-                c1: 0.0,
-                c2,
-                c3,
-                c4: 0.0,
-                source1: shaped,
-                source2: tint_param,
+            let live_backdrop = crate::windows_palette::live_backdrop_available();
+            // The dock treats a failed brush as a graphics fault. An adaptive effect the
+            // system rejects must therefore end in the original glass, not in recovery; a
+            // real device fault also fails the original effect and is still reported.
+            let adaptive = adaptive_body(p, live_backdrop).and_then(|body| {
+                adaptive_effect(&self.compositor, p, body)
+                    .and_then(build)
+                    .inspect_err(|error| {
+                        opentaskbar_core::log::warn(format!(
+                            "adaptive glass is unavailable; using the original glass: {error}"
+                        ));
+                    })
+                    .ok()
             });
-
-            let factory = self.compositor.CreateEffectFactory(&tinted_glass)?;
+            let (factory, effect_brush) = match adaptive {
+                Some(built) => built,
+                None => build(original_effect(&self.compositor, p, live_backdrop)?)?,
+            };
             let factory_guard = {
                 let f = factory.clone();
                 CloseGuard::new(move || {
                     let _ = f.Close();
                 })
             };
-            let effect_brush = factory.CreateBrush()?;
             let effect_brush_guard = {
                 let b = effect_brush.clone();
                 CloseGuard::new(move || {
@@ -1622,27 +2531,12 @@ mod imp {
             effect_brush.SetSourceParameter(&HSTRING::from("Backdrop"), &self.backdrop)?;
             effect_brush.SetSourceParameter(&HSTRING::from("Tint"), &tint_brush)?;
             self.point_light.SetColor(point_light_color(p))?;
-            self.primary.bind(Some(&effect_brush))?;
-            if let Some(segment) = &self.secondary
-                && let Err(err) = segment.bind(Some(&effect_brush))
-            {
-                let _ = self.primary.bind(self.effect_brush.as_ref());
-                return Err(err);
-            }
+            self.bind_dock_brush(Some(&effect_brush))?;
             effect_brush_guard.disarm();
             factory_guard.disarm();
             tint_brush_guard.disarm();
 
-            if let Some(old) = self.effect_brush.replace(effect_brush) {
-                let _ = old.Close();
-            }
-            if let Some(old) = self.effect_factory.replace(factory) {
-                let _ = old.Close();
-            }
-            if let Some(old) = self.tint_brush.replace(tint_brush) {
-                let _ = old.Close();
-            }
-            self.brush_dirty = false;
+            self.replace_brushes(Some(effect_brush), Some(factory), Some(tint_brush));
             Ok(())
         }
     }
@@ -1671,6 +2565,8 @@ mod imp {
         /// Last successfully committed clip geometry (`w, h, radius, top_flush`).
         last_geom: Option<(u32, u32, u32, bool)>,
         surface_key: Option<SurfaceKey>,
+        /// The rim surface still shows an earlier rim colour.
+        rim_dirty: bool,
         /// Bounded retry state for a failed surface rebuild.
         retry: SurfaceRetry,
         config: SpatialGlassConfig,
@@ -1793,6 +2689,7 @@ mod imp {
                 last_geom: None,
                 last_layout: None,
                 surface_key: None,
+                rim_dirty: false,
                 retry: SurfaceRetry::new(),
                 config,
                 closed: false,
@@ -1809,7 +2706,7 @@ mod imp {
             ]
         }
 
-        fn attach_to(&self, root: &ContainerVisual, light: &PointLight) -> WinResult<()> {
+        fn attach_to(&mut self, root: &ContainerVisual, light: &PointLight) -> WinResult<()> {
             let children = root.Children()?;
             let result = (|| {
                 children.InsertAtBottom(&self.shadow_contact_visual)?;
@@ -1825,7 +2722,7 @@ mod imp {
             result
         }
 
-        fn detach_from(&self, root: &ContainerVisual, light: &PointLight) {
+        fn detach_from(&mut self, root: &ContainerVisual, light: &PointLight) {
             if let Ok(targets) = light.Targets() {
                 let _ = targets.Remove(&self.glint_visual);
             }
@@ -1840,16 +2737,12 @@ mod imp {
             let previous = self.config;
             self.config = config;
             let _ = self.sync_shadow_visibility();
-            if previous.top_flush != config.top_flush
-                || previous.is_dark != config.is_dark
-                || previous.rim_style != config.rim_style
-                || previous.rim_rgb != config.rim_rgb
-                || previous.edge_glow != config.edge_glow
-                || previous.noise != config.noise
-                || previous.pointer_light != config.pointer_light
-            {
-                self.surface_key = None;
-                self.retry = SurfaceRetry::new();
+            if super::surfaces_changed(&previous, &config) {
+                self.invalidate_surfaces();
+            } else if previous.rim_rgb != config.rim_rgb {
+                // Keeps the retry backoff: a fade must not turn a failing
+                // surface into one attempt per frame.
+                self.rim_dirty = true;
             }
         }
 
@@ -1860,15 +2753,14 @@ mod imp {
             self.retry = SurfaceRetry::new();
         }
 
-        fn bind(&self, effect: Option<&CompositionEffectBrush>) -> WinResult<()> {
-            let brush = effect
-                .map(Interface::cast::<CompositionBrush>)
-                .transpose()?;
+        fn bind<B: Interface>(&self, brush: Option<&B>) -> WinResult<()> {
+            let brush = brush.map(Interface::cast::<CompositionBrush>).transpose()?;
             self.glass_visual.SetBrush(brush.as_ref())
         }
 
         fn overlay_padding(&self, dpi: f32) -> f32 {
-            if self.config.rim_style == GlassRimStyle::SoftHalo
+            if self.config.optics.is_none()
+                && self.config.rim_style == GlassRimStyle::SoftHalo
                 && !self.config.top_flush
                 && self.config.edge_glow > 0.01
             {
@@ -1885,7 +2777,7 @@ mod imp {
             animating: bool,
             compositor: &Compositor,
             gfx: &CompositionGraphicsDevice,
-        ) {
+        ) -> WinResult<()> {
             let GlassRect {
                 x_px,
                 y_px,
@@ -1899,7 +2791,7 @@ mod imp {
                 || w_px < 2.0
                 || h_px < 2.0
             {
-                return;
+                return Ok(());
             }
             let rw = w_px.round().max(2.0);
             let rh = h_px.round().max(2.0);
@@ -1924,54 +2816,55 @@ mod imp {
             if self.last_layout != Some(layout) {
                 self.last_layout = None;
                 for v in self.visuals() {
-                    if v.SetSize(size).is_err() || v.SetOffset(pos).is_err() {
-                        return;
-                    }
+                    v.SetSize(size)?;
+                    v.SetOffset(pos)?;
                 }
-                if pad > 0.0
-                    && (self
-                        .rim_overlay_visual
-                        .SetSize(Vector2 {
-                            X: rw + 2.0 * pad,
-                            Y: rh + 2.0 * pad,
-                        })
-                        .is_err()
-                        || self
-                            .rim_overlay_visual
-                            .SetOffset(Vector3 {
-                                X: pos.X - pad,
-                                Y: pos.Y - pad,
-                                Z: 0.0,
-                            })
-                            .is_err())
-                {
-                    return;
+                if pad > 0.0 {
+                    self.rim_overlay_visual.SetSize(Vector2 {
+                        X: rw + 2.0 * pad,
+                        Y: rh + 2.0 * pad,
+                    })?;
+                    self.rim_overlay_visual.SetOffset(Vector3 {
+                        X: pos.X - pad,
+                        Y: pos.Y - pad,
+                        Z: 0.0,
+                    })?;
                 }
 
                 self.last_layout = Some(layout);
             }
-            if self.apply_geometry(rw, rh, rr).is_err() {
-                return;
-            }
-            if self.surface_key != Some(key)
-                && (!animating || self.surface_key.is_none())
-                && self.retry.ready()
-            {
-                match self.rebuild_geometry_surfaces(compositor, gfx, rw, rh, rr, dpi) {
+            self.apply_geometry(rw, rh, rr)?;
+            let work =
+                super::surface_work(self.surface_key.as_ref(), &key, animating, self.rim_dirty);
+            if work != SurfaceWork::Keep && self.retry.ready() {
+                let drawn = match (work, &self.rim_overlay_surface) {
+                    (SurfaceWork::Rim, Some(surface)) => {
+                        self.redraw_static_rim(surface, rw, rh, rr, dpi)
+                    }
+                    _ => self.rebuild_geometry_surfaces(compositor, gfx, rw, rh, rr, dpi),
+                };
+                match drawn {
                     Ok(()) => {
                         self.surface_key = Some(key);
+                        self.rim_dirty = false;
                         self.retry.on_success();
                     }
                     Err(error) => {
+                        if work == SurfaceWork::Rim {
+                            // The next attempt starts from new surfaces.
+                            self.surface_key = None;
+                        }
                         // Keep the previous surfaces and retry with backoff:
                         // neither every frame nor suppressed forever.
                         self.retry.on_failure();
                         opentaskbar_core::log::warn(format!(
                             "glass surface rebuild failed: {error}"
                         ));
+                        return Err(error);
                     }
                 }
             }
+            Ok(())
         }
 
         /// Applies the rounded clip geometry only when it changed (cheap, no surface work).
@@ -2054,7 +2947,6 @@ mod imp {
             };
             pill_brush.SetStretch(CompositionStretch::Fill)?;
 
-            self.drop_shadow_lift.SetMask(&pill_brush)?;
             self.drop_shadow_lift.SetBlurRadius(28.0 * dpi)?;
             self.drop_shadow_lift.SetOffset(Vector3 {
                 X: 0.0,
@@ -2066,7 +2958,6 @@ mod imp {
                 Z: 0.0,
             })?;
 
-            self.drop_shadow_contact.SetMask(&pill_brush)?;
             self.drop_shadow_contact.SetBlurRadius(6.0 * dpi)?;
             self.drop_shadow_contact.SetOffset(Vector3 {
                 X: 0.0,
@@ -2074,6 +2965,17 @@ mod imp {
                 Z: 0.0,
             })?;
             self.sync_shadow_visibility()?;
+            // Bind the masks last: a failure closes the new brush, so no shadow
+            // may keep pointing at it.
+            self.drop_shadow_lift.SetMask(&pill_brush)?;
+            if let Err(error) = self.drop_shadow_contact.SetMask(&pill_brush) {
+                let previous = self
+                    .pill_brush
+                    .as_ref()
+                    .and_then(|brush| brush.cast::<CompositionBrush>().ok());
+                let _ = self.drop_shadow_lift.SetMask(previous.as_ref());
+                return Err(error);
+            }
             pill_brush_guard.disarm();
             pill_surf_guard.disarm();
             if let Some(old_brush) = self.pill_brush.replace(pill_brush) {
@@ -2250,6 +3152,8 @@ mod imp {
             let oy = offset.y as f32 + pad;
             let style = self.config.rim_style;
             let noise = self.config.noise;
+            let optics = self.config.optics;
+            let frosted_rim = self.config.frosted.and_then(|body| body.rim);
             let is_dark = self.config.is_dark;
             let top_flush = self.config.top_flush;
             let edge_scale = (self.config.edge_glow / 0.88).clamp(0.0, 1.35);
@@ -2269,6 +3173,12 @@ mod imp {
 
                     if noise > 0.01 {
                         draw_frosted_grain(&dc, (ox, oy), (w, h), r, top_flush, noise)?;
+                    }
+                    if let Some(optics) = optics.or(frosted_rim) {
+                        if edge_scale > 0.01 && style != GlassRimStyle::None {
+                            draw_rim_light(&dc, (ox, oy), (w, h), r, dpi, optics, edge_scale)?;
+                        }
+                        return Ok(());
                     }
                     if edge_scale > 0.01 && style != GlassRimStyle::None {
                         let top_shift = if top_flush { -r } else { 0.0 };
@@ -2366,15 +3276,15 @@ mod imp {
                         let gradient_stops = [
                             D2D1_GRADIENT_STOP {
                                 position: 0.0,
-                                color: rgba_f(255, 255, 255, 216.0 / 255.0),
+                                color: rgba_f(255, 255, 255, (216.0 / 255.0) * edge_scale),
                             },
                             D2D1_GRADIENT_STOP {
                                 position: 0.32,
-                                color: rgba_f(255, 255, 255, 80.0 / 255.0),
+                                color: rgba_f(255, 255, 255, (80.0 / 255.0) * edge_scale),
                             },
                             D2D1_GRADIENT_STOP {
                                 position: 1.0,
-                                color: rgba_f(255, 255, 255, 36.0 / 255.0),
+                                color: rgba_f(255, 255, 255, (36.0 / 255.0) * edge_scale),
                             },
                         ];
                         if pad > 0.0 {
@@ -2443,6 +3353,56 @@ mod imp {
                 || unsafe { interop.EndDraw() },
             )
         }
+    }
+
+    /// Uploads the directional rim light of a clear look. Runs once per size change.
+    fn draw_rim_light(
+        dc: &ID2D1DeviceContext,
+        (ox, oy): (f32, f32),
+        (w, h): (f32, f32),
+        radius: f32,
+        dpi: f32,
+        optics: super::ClearOptics,
+        strength: f32,
+    ) -> WinResult<()> {
+        let size = D2D_SIZE_U {
+            width: w as u32,
+            height: h as u32,
+        };
+        let pixels =
+            super::optics::rim_light_bgra((size.width, size.height), radius, dpi, optics, strength);
+        let properties = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let target: &ID2D1RenderTarget = dc;
+        // SAFETY: `pixels` holds `width * height` BGRA values and the caller owns an
+        // active BeginDraw session for this context.
+        unsafe {
+            let bitmap = target.CreateBitmap(
+                size,
+                Some(pixels.as_ptr().cast()),
+                size.width * 4,
+                &properties,
+            )?;
+            target.DrawBitmap(
+                &bitmap,
+                Some(&D2D_RECT_F {
+                    left: ox,
+                    top: oy,
+                    right: ox + w,
+                    bottom: oy + h,
+                }),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                None,
+            );
+        }
+        Ok(())
     }
 
     fn draw_frosted_grain(
@@ -2583,6 +3543,7 @@ mod imp {
         if hwnd == 0 {
             return;
         }
+        let glass_enabled = glass_enabled && !is_glass_disabled();
         use windows_sys::Win32::Foundation::HWND as SysHwnd;
         use windows_sys::Win32::Graphics::Dwm::{
             DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
@@ -2877,7 +3838,8 @@ mod imp {
             _dpi: f32,
             _off: (f32, f32),
             _animating: bool,
-        ) {
+        ) -> Result<(), ()> {
+            Ok(())
         }
 
         pub fn sync_rect_quantized(
@@ -2913,6 +3875,9 @@ mod imp {
         pub fn is_enabled(&self) -> bool {
             self.config.enabled
         }
+        pub fn keeps_failing(&self) -> bool {
+            false
+        }
         pub fn apply_config(&mut self, config: SpatialGlassConfig) {
             self.config = config;
         }
@@ -2944,8 +3909,8 @@ mod imp {
 pub use imp::{DCompForeground, SpatialGlassHost, configure_host_backdrop_window};
 #[cfg(windows)]
 pub use imp::{
-    graphics_generation, release_shared_resources, release_thread_resources, shared_d2d_resources,
-    shared_d3d11_device,
+    graphics_generation, is_glass_disabled, release_shared_resources, release_thread_resources,
+    set_glass_disabled, set_prefer_warp, shared_d2d_resources, shared_d3d11_device,
 };
 
 #[cfg(test)]

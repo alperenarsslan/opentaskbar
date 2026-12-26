@@ -181,19 +181,27 @@ impl<'a> Ink<'a> {
             return Ok(());
         }
         let fmt = self.format(size, bold, align)?;
-        let wide: Vec<u16> = text.encode_utf16().collect();
+        let layout = if let Some(cached) = self.engine.cached_chip_layout(text, &fmt) {
+            cached
+        } else {
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            unsafe {
+                self.engine.dwrite_factory.CreateTextLayout(
+                    &wide,
+                    &fmt,
+                    r.2 - r.0,
+                    (r.3 - r.1).max(1.0),
+                )?
+            }
+        };
         unsafe {
-            let layout = self.engine.dwrite_factory.CreateTextLayout(
-                &wide,
-                &fmt,
-                r.2 - r.0,
-                (r.3 - r.1).max(1.0),
-            )?;
+            let _ = layout.SetMaxWidth(r.2 - r.0);
+            let _ = layout.SetMaxHeight((r.3 - r.1).max(1.0));
             let _ = layout.SetTypography(
                 &self.engine.tnum_typo,
                 windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE {
                     startPosition: 0,
-                    length: wide.len() as u32,
+                    length: text.encode_utf16().count() as u32,
                 },
             );
             let brush = self.brush(color, alpha);
@@ -303,27 +311,17 @@ impl<'a> Ink<'a> {
     }
 
     pub(super) unsafe fn icon(&self, icon: &FlyoutIcon, r: Rect) -> Result<bool> {
-        let Some(pitch) = bgra_upload_pitch(icon.width, icon.height, icon.bgra.len()) else {
+        // Reuse the uploaded texture for an unchanged icon on this target
+        // instead of uploading its pixels again on every paint.
+        let Some(bitmap) = self.engine.widget_icon_bitmaps.borrow_mut().bitmap_slice(
+            self.dc,
+            &icon.bgra,
+            icon.width,
+            icon.height,
+        ) else {
             return Ok(false);
         };
-        let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-        };
         unsafe {
-            let bitmap = self.dc.CreateBitmap(
-                D2D_SIZE_U {
-                    width: icon.width,
-                    height: icon.height,
-                },
-                Some(icon.bgra.as_ptr().cast()),
-                pitch,
-                &raw const props,
-            )?;
             self.dc.DrawBitmap(
                 &bitmap,
                 Some(&self.d2d(r)),
@@ -334,12 +332,11 @@ impl<'a> Ink<'a> {
         }
         Ok(true)
     }
-
     /// Battery capsule with a terminal nub; a bolt sits inside while charging.
     /// Emerald green is used only while charging; normal state uses the accent colour.
     pub(super) unsafe fn battery(&self, r: Rect, percent: u32, charging: bool) -> Result<()> {
         let pal = &self.pal;
-        let emerald = crate::dock::dcomp::chips::wireless_battery::emerald_rgb(self.is_dark);
+        let emerald = pal.success;
         let edge = if charging {
             emerald
         } else {

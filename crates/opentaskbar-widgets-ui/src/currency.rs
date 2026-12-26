@@ -1,4 +1,5 @@
 use opentaskbar_core::i18n as loc;
+use opentaskbar_core::l10n_format;
 use opentaskbar_core::settings::{DockSettings, currency_instance_id, parse_currency_instance_id};
 use std::sync::{Arc, Mutex};
 
@@ -28,7 +29,7 @@ pub const CURRENCY_ACTION_REFRESH: u32 = 1;
 pub const CURRENCY_INPUT_AMOUNT: u32 = 20;
 
 /// Formats the live bidirectional conversion result (`amount` in `base -> quote`,
-/// or `quote -> base` when `swapped` is true). Returns `"—"` if the rate or input
+/// or `quote -> base` when `swapped` is true). Returns `"–"` if the rate or input
 /// is missing, zero, negative, or non-finite.
 #[must_use]
 pub fn format_converted_currency(
@@ -37,15 +38,15 @@ pub fn format_converted_currency(
     quote: &str,
 ) -> String {
     let Some(rate) = rate_value.filter(|r| r.is_finite() && *r > 0.0) else {
-        return "—".to_owned();
+        return "–".to_owned();
     };
     let normalized = amount_text.trim().replace(',', ".");
     let Ok(amount) = normalized.parse::<f64>() else {
-        return "—".to_owned();
+        return "–".to_owned();
     };
     let converted = amount * rate;
     if !amount.is_finite() || amount < 0.0 || !converted.is_finite() {
-        return "—".to_owned();
+        return "–".to_owned();
     }
     if converted >= 1.0 {
         return crate::stock_market::format_price_with_currency(converted, Some(quote));
@@ -232,7 +233,7 @@ fn format_percent(value: f64) -> String {
 
 pub(super) fn format_decimal(value: f64, max_decimals: usize, min_decimals: usize) -> String {
     if !value.is_finite() {
-        return "—".to_owned();
+        return "–".to_owned();
     }
     let raw = format!("{value:.max_decimals$}");
     let (integer, decimals) = raw.split_once('.').unwrap_or((&raw, ""));
@@ -252,13 +253,5 @@ pub(super) fn format_decimal(value: f64, max_decimals: usize, min_decimals: usiz
 }
 
 fn decimal_separator() -> char {
-    let language = loc::language().to_ascii_lowercase();
-    if ["de", "es", "fr", "it", "nl", "pl", "pt", "ru", "tr", "uk"]
-        .iter()
-        .any(|prefix| language.starts_with(prefix))
-    {
-        ','
-    } else {
-        '.'
-    }
+    l10n_format::number_symbols(loc::language()).decimal
 }

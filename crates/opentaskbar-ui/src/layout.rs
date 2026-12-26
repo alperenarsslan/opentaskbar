@@ -61,7 +61,7 @@ pub fn magnification_expands_dock(settings: &DockSettings) -> bool {
     settings.magnification_expands_dock
 }
 
-/// `DockMetrics.For(size, scale, padding)` — scaled profile. The icon padding is
+/// `DockMetrics.For(size, scale, padding)`, scaled profile. The icon padding is
 /// *not* folded into `cell`: it is applied exactly once, through [`gap_for`].
 /// That keeps the cell square and makes every section (shell/apps/widgets) grow
 /// by the same amount when spacing changes.

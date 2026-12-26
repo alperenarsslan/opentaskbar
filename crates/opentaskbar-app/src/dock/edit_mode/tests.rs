@@ -319,7 +319,7 @@ fn edit_entry_is_localized_in_the_dock_menu() {
     let compact: String = source.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         compact.contains("dock_edit_enter: loc::Key::DockEditEnter")
-            && compact.contains("MENU_EDIT_DOCK, MenuIcon::Layers, s.dock_edit_enter")
+            && compact.contains("MENU_EDIT_DOCK, MenuIcon::EditDock, s.dock_edit_enter")
     );
     assert!(compact.contains("MENU_EDIT_DOCK => ContextAction::EditDock"));
 }
@@ -344,7 +344,7 @@ fn mixed_drag_and_removal_survive_a_settings_round_trip() -> std::io::Result<()>
     let order = layout::move_content_token(&[], &visible, &visible[2], target);
     save_widget_order(&mut settings, &order);
     settings.dock_item_order = order;
-    remove_widget(&mut settings, "audio");
+    remove_widget(&mut settings, &[], "audio");
     let path = std::env::temp_dir().join(format!("otb-edit-mode-{}.json", std::process::id()));
     settings::save_to(&path, &settings)?;
     let loaded = settings::try_load_from(&path)?;
@@ -360,6 +360,102 @@ fn mixed_drag_and_removal_survive_a_settings_round_trip() -> std::io::Result<()>
         ["clock", "audio", "weather"]
     );
     Ok(())
+}
+
+/// The dock menu and edit mode share this: removing an instance chip must not
+/// take its siblings off the dock.
+#[test]
+fn removing_an_instance_chip_keeps_its_siblings() {
+    let mut settings = DockSettings::default();
+    for id in ["crypto", "stockmarket", "weather", "gitstatus"] {
+        settings.set_widget_enabled(id, true);
+    }
+    settings.set_crypto_watchlist(vec!["BTC".to_owned(), "ETH".to_owned(), "SOL".to_owned()]);
+    settings.set_stock_market_extra_symbols(&["NVDA".to_owned(), "AAPL".to_owned()]);
+    settings.set_weather_extra_cities(&["Ankara".to_owned(), "Izmir".to_owned()]);
+    settings.set_git_status_extra_repo_paths(vec![r"C:\a".to_owned(), r"C:\b".to_owned()]);
+
+    for (widget, ids) in [
+        (
+            "crypto",
+            DockSettings::crypto_instance_ids as fn(&DockSettings) -> Vec<String>,
+        ),
+        ("stockmarket", DockSettings::stock_market_instance_ids),
+        ("weather", DockSettings::weather_instance_ids),
+        ("gitstatus", DockSettings::git_status_instance_ids),
+    ] {
+        let before = ids(&settings);
+        assert_eq!(before.len(), 3, "{widget}: {before:?}");
+        remove_widget(&mut settings, &[], &before[1]);
+        assert_eq!(ids(&settings).len(), 2, "{widget}");
+        assert!(settings.is_widget_enabled(widget), "{widget}");
+    }
+    remove_widget(&mut settings, &[], "weather");
+    assert!(!settings.is_widget_enabled("weather"));
+}
+
+/// The dock menu calls `remove_widget` and edit mode `apply_item_removal`. Neither may
+/// disconnect an account: Settings watches the credential revision for that.
+#[test]
+fn removing_an_email_chip_keeps_the_account_connected() {
+    use crate::widgets::telemetry::{EmailAccountState, EmailProvider};
+    let account = |address: &str, provider| EmailAccountSnapshot {
+        address: address.to_owned(),
+        provider,
+        unread_count: Some(1),
+        state: EmailAccountState::Available,
+        stale: false,
+    };
+    let accounts = [
+        account("first@example.com", EmailProvider::Outlook),
+        account("second@example.com", EmailProvider::Outlook),
+        account("second@example.com", EmailProvider::Gmail),
+    ];
+    let chips = |settings: &DockSettings| -> Vec<String> {
+        let email = crate::widgets::registry::catalog_widgets()
+            .filter(|widget| widget.id == "email" && settings.is_widget_enabled("email"))
+            .collect();
+        let mut chips =
+            crate::widgets::registry::expand_email_dock_instances(email, accounts.len());
+        crate::widgets::retain_shown_email_chips(
+            &mut chips,
+            &accounts,
+            &settings.hidden_email_accounts(),
+        );
+        chips.iter().map(|chip| chip.id.to_string()).collect()
+    };
+    let mut settings = DockSettings::default();
+    settings.set_widget_enabled("email", true);
+    let revision = settings.email_credential_revision();
+    assert_eq!(chips(&settings), ["email:0", "email:1", "email:2"]);
+
+    remove_widget(&mut settings, &accounts, "email:1");
+    assert_eq!(chips(&settings), ["email:0", "email:2"]);
+    let stored = serde_json::to_string(&settings).expect("settings serialize");
+    assert!(!stored.contains("example.com"), "no address in settings");
+
+    let item = |id: &str| RemovableItem::Widget(id.to_owned());
+    assert!(apply_item_removal(
+        &mut settings,
+        &accounts,
+        &item("email:0")
+    ));
+    assert_eq!(chips(&settings), ["email:2"]);
+    assert!(settings.is_widget_enabled("email"));
+
+    // Without another chip left the whole widget goes off.
+    remove_widget(&mut settings, &accounts, "email:2");
+    assert!(!settings.is_widget_enabled("email"));
+    assert_eq!(settings.email_credential_revision(), revision);
+
+    settings.set_widget_enabled("email", true);
+    assert_eq!(chips(&settings), ["email:0", "email:1", "email:2"]);
+
+    // An account whose address is not known yet cannot be told apart.
+    let unknown = [account("", EmailProvider::Gmail), accounts[0].clone()];
+    remove_widget(&mut settings, &unknown, "email:0");
+    assert!(!settings.is_widget_enabled("email"));
+    assert_eq!(settings.email_credential_revision(), revision);
 }
 
 #[test]
@@ -501,6 +597,7 @@ fn removing_any_dock_item_persists_across_settings_round_trip() -> std::io::Resu
 
     assert!(apply_item_removal(
         &mut settings,
+        &[],
         &RemovableItem::PinnedApp {
             slot_index: 0,
             key: "notepad".to_owned(),
@@ -510,29 +607,35 @@ fn removing_any_dock_item_persists_across_settings_round_trip() -> std::io::Resu
     ));
     assert!(apply_item_removal(
         &mut settings,
+        &[],
         &RemovableItem::Shell(ShellButton::Start)
     ));
     assert!(apply_item_removal(
         &mut settings,
+        &[],
         &RemovableItem::Shell(ShellButton::Search)
     ));
     assert!(apply_item_removal(
         &mut settings,
+        &[],
         &RemovableItem::Shell(ShellButton::TaskView)
     ));
-    assert!(apply_item_removal(&mut settings, &RemovableItem::Tray));
+    assert!(apply_item_removal(&mut settings, &[], &RemovableItem::Tray));
     assert!(apply_item_removal(
         &mut settings,
+        &[],
         &RemovableItem::RecycleBin
     ));
     assert!(apply_item_removal(
         &mut settings,
+        &[],
         &RemovableItem::Stack {
             path: r"C:\Users\Public\Downloads".to_owned(),
         }
     ));
     assert!(apply_item_removal(
         &mut settings,
+        &[],
         &RemovableItem::Widget("clock".to_owned())
     ));
 
@@ -574,7 +677,7 @@ fn ungrouping_a_group_tile_keeps_its_apps_on_the_dock() {
         group_id: "tools".to_owned(),
         name: "Tools".to_owned(),
     };
-    assert!(apply_item_removal(&mut settings, &removed));
+    assert!(apply_item_removal(&mut settings, &[], &removed));
     assert_eq!(settings.app_groups.len(), 0);
     assert!(
         settings
@@ -589,7 +692,7 @@ fn ungrouping_a_group_tile_keeps_its_apps_on_the_dock() {
             .any(|app| app.eq_ignore_ascii_case(r"C:\Apps\calculator.exe"))
     );
     // Unknown group ids are a no-op instead of a panic.
-    assert!(!apply_item_removal(&mut settings, &removed));
+    assert!(!apply_item_removal(&mut settings, &[], &removed));
 }
 
 #[test]

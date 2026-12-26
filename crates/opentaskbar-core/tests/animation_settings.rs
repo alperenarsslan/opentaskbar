@@ -29,6 +29,26 @@ fn genie_is_opt_in_and_round_trips_independently_of_icon_effects() {
 }
 
 #[test]
+fn new_dock_behaviours_are_off_until_chosen_and_round_trip_on_their_own() {
+    let legacy: DockSettings = serde_json::from_str("{}").expect("legacy settings");
+    let switches = |s: &DockSettings| (s.micro_animations, s.app_volume_control, s.smart_glass);
+    assert_eq!(switches(&legacy), (false, false, false));
+
+    for (key, expected) in [
+        ("MicroAnimations", (true, false, false)),
+        ("AppVolumeControl", (false, true, false)),
+        ("SmartGlass", (false, false, true)),
+    ] {
+        let chosen: DockSettings =
+            serde_json::from_str(&format!(r#"{{"{key}":true}}"#)).expect("one switch on");
+        assert_eq!(switches(&chosen), expected, "{key}");
+        let encoded = serde_json::to_string(&chosen).expect("serializing");
+        let restored: DockSettings = serde_json::from_str(&encoded).expect("reloading");
+        assert_eq!(restored, chosen, "{key}");
+    }
+}
+
+#[test]
 fn out_of_range_values_are_clamped_not_rejected() {
     let mut settings = DockSettings::default();
     settings.icon_animations.magnify_size = Some(5000);

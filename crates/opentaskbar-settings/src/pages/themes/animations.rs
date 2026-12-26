@@ -800,6 +800,41 @@ impl SettingsView {
                     )
                     .into_any_element()
                 },
+                disabled_hint_with_state(
+                    SharedString::from("hint-animations-micro"),
+                    t,
+                    !enabled || !win32::client_area_animations_enabled(),
+                    if enabled {
+                        loc::t(loc::Key::DisabledReasonSystemAnimationsOff).to_owned()
+                    } else {
+                        loc::t(
+                            loc::Key::DisabledReasonEnableAbove.arg(loc::t(loc::Key::Animations)),
+                        )
+                    },
+                    |enabled, cx| {
+                        self.setting_row(
+                            Some("MicroAnimations"),
+                            t,
+                            Some("\u{E7E7}"),
+                            loc::t(loc::Key::MicroAnimations),
+                            None,
+                            self.bool_switch_with_state(
+                                "sw-anim-micro",
+                                t,
+                                enabled,
+                                BoolSwitchBinding::Field {
+                                    checked: self.settings.micro_animations,
+                                    field: |s| &mut s.micro_animations,
+                                },
+                                cx,
+                            ),
+                            SettingRowLayout::Inline,
+                        )
+                    },
+                    self.disabled_hint_state(),
+                    cx,
+                )
+                .into_any_element(),
                 {
                     let max_hz = win32::max_connected_refresh_hz().max(15);
                     let max_step = (max_hz - 15 + 1) as usize;
@@ -886,6 +921,7 @@ impl SettingsView {
                         cx.listener(|this, _, _, cx| {
                             this.settings.icon_animations = IconAnimationSettings::default();
                             this.settings.genie_effect = false;
+                            this.settings.micro_animations = false;
                             this.auto_save(cx);
                         }),
                     ),

@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — Windows için macOS’taki gibi bir dock." width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: Windows için macOS’taki gibi bir dock." width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar, Windows görev çubuğunu uygulama simgelerinden oluşan yüzen bir satırla değiştirir. Bir simgenin üzerine geldiğinizde büyür; tıkladığınızda uygulama açılır. Windows 10 ve 11’de çalışır ve Microsoft Store’da da bulunur. Uygulamayı istediğiniz klasöre kurmak için MSI kurulum programını kullanın ya da taşınabilir EXE’yi çalıştırın — iki seçenek de yönetici hakkı gerektirmez.
+OpenTaskbar, Windows görev çubuğunu uygulama simgelerinden oluşan yüzen bir satırla değiştirir. Bir simgenin üzerine geldiğinizde büyür; tıkladığınızda uygulama açılır. Windows 10 ve 11’de çalışır ve Microsoft Store’da da bulunur. Uygulamayı istediğiniz klasöre kurmak için MSI kurulum programını kullanın ya da taşınabilir EXE’yi çalıştırın, iki seçenek de yönetici hakkı gerektirmez.
 
 ## Onunla neler yapabilirsiniz
 
@@ -31,7 +31,7 @@ OpenTaskbar, Windows görev çubuğunu uygulama simgelerinden oluşan yüzen bir
 - **Uygulamalarınızı elinizin altında tutun.** Sabitlemek için uygulamayı dock’a sürükleyin. Simgeleri dolaştırın, ilgili uygulamaları bir grupta toplayın ya da klasör yığını yapın. Sabiti kaldırmak için simgeyi dock’tan sürükleyip çıkarın.
 - **Windows denetimlerine ulaşın.** Başlat, Ara, Görev Görünümü ve Geri Dönüşüm Kutusu’nun kendi düğmeleri var. Başlat, Ara ve Görev Görünümü simgelerine kendi renklerini verin ya da temanızla eşleşen hâlde bırakın. Geri Dönüşüm Kutusu, uygulama simgelerinizle aynı boyuttadır; onlar gibi büyür ve canlanır. Windows Jump List’i (sabitlenmiş görevler ve son dosyalar) görmek için uygulamaya sağ tıklayın.
 - **İstediğinizde gizleyin.** Her zaman görünür tutmayı, pencere üstünü kapattığında gizlemeyi ya da fareyi kenarına götürdüğünüzde ortaya çıkmayı seçin. Tam ekran oyun ve videolara da yol verir.
-- **Size özel hâle getirin.** Ekranın altına, soluna ya da sağına taşıyın; boyutunu, köşelerini ve saydamlığını değiştirin; on iki renk temasından birini seçin ya da kendinizinkini ekleyin. Dock’u çok küçük ya da çok büyük yapın, simgelerini ayrıca boyutlandırın ve birbirine yaklaştırın — bkz. [Dock’unuzu özelleştirin](#dockunuzu-özelleştirin). Hatta uygulama simgelerini bile değiştirebilirsiniz — bkz. [Temalar](docs/guides/themes.md).
+- **Size özel hâle getirin.** Ekranın altına, soluna ya da sağına taşıyın; boyutunu, köşelerini ve saydamlığını değiştirin; on iki renk temasından birini seçin ya da kendinizinkini ekleyin. Dock’u çok küçük ya da çok büyük yapın, simgelerini ayrıca boyutlandırın ve birbirine yaklaştırın, bkz. [Dock’unuzu özelleştirin](#dockunuzu-özelleştirin). Hatta uygulama simgelerini bile değiştirebilirsiniz, bkz. [Temalar](docs/guides/themes.md).
 - **Simgelerinizi canlandırın.** Simgelerin ne kadar büyüyeceğini ayarlayın; üzerlerine geldiğinizde, açarken, geri yüklerken ya da kapatırken ve uygulama dikkat istediğinde ne olacağını seçin.
 - **İşinize yarayan şeyleri bir bakışta görün.** Katalogda 62 yerleşik widget bulunur (Folder Stacks ve App Groups dock yardımcıları ile Show Desktop shell eylemi dahil toplam 65): saat ve tarih, hava durumu, gün ilerlemesi, kronometre, geri sayım, sistem istatistikleri, ağ hızı, pil, Bluetooth pili, depolama, dokuz AI kota sağlayıcısı, medya, ses, hızlı ayarlar, klavye düzeni, odak, ekran görüntüsü. Dinamik olarak yüklenen [özel widget’lar](docs/guides/custom-widgets.md) da ekleyebilirsiniz. Her AI kotasını logosuna ve 5 saatlik sınırda kalan miktara küçültmek için **Kompakt AI kullanımı**’nı açın; genişletmek için üzerine gelin. **Kompakt medya** medya widget’ı için aynı şeyi yapar: albüm kapağına ve müzikle hareket eden bir ses dalgasına küçülür; başlığı, sanatçıyı ve kalan süreyi göstermek için açılır.
 - **Tüm ekranınızı kullanın.** Dock alttayken en üst düzeye çıkarılmış pencereler, Windows görev çubuğundan kısa olsa bile tam dock’un üstünde biter ve onu yeniden boyutlandırdığınızda birlikte hareket eder.
@@ -89,7 +89,7 @@ Settings penceresi düz ve nötr bir görünüme sahiptir: küçük köşeler, g
 1. [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) sayfasına gidin ve MSI kurulum programını indirin: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (çoğu PC) ya da [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (32-bit Windows).
 2. Çift tıklayın ve **Destination Folder** sayfasında istediğiniz klasörü seçin. Yalnızca kullanıcınıza kurulur, bir Başlat menüsü kısayolu ekler ve Ayarlar → Uygulamalar’dan kaldırılabilir. Yönetici haklarına ya da ek yazılıma gerek yoktur.
 
-Hiçbir şey kurmamayı mı tercih ediyorsunuz? Bunun yerine [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (ya da x86 sürümü) indirin ve çift tıklayın — koyduğunuz yerden çalışır. Taşınabilir sürüm yeni sürümleri kendi kendine denetler. Sürümler ayrıca taşınabilir ZIP, Store’a hazır MSIX paketi ve doğrulama için `checksums.txt` (SHA-256) içerir.
+Hiçbir şey kurmamayı mı tercih ediyorsunuz? Bunun yerine [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (ya da x86 sürümü) indirin ve çift tıklayın, koyduğunuz yerden çalışır. Taşınabilir sürüm yeni sürümleri kendi kendine denetler. Sürümler ayrıca taşınabilir ZIP, Store’a hazır MSIX paketi ve doğrulama için `checksums.txt` (SHA-256) içerir.
 
 Windows 10 (2004 ya da üzeri) veya Windows 11 gerekir. Dil transformları, sessiz dağıtım ve paket yöneticisi notları için bkz. [Kurulum](docs/guides/installing.md). Tüm resmî kanallar ve üçüncü taraf katalogların durumu için [Dağıtım ve kullanılabilirlik](docs/guides/distribution.md) bölümüne bakın.
 
@@ -97,12 +97,12 @@ Dili ya da görünümü değiştirmek için **Ayarlar → Görünüm**’ü aç�
 
 ## Gizlilik ve lisans
 
-OpenTaskbar sizin hakkınızda hiçbir şey toplamaz. Taşınabilir sürüm varsayılan olarak güncellemeleri denetler; istemiyorsanız Ayarlar’da kapatın. Bunun dışında yalnızca ihtiyaç duyan bir özelliği (hava durumu gibi) açtığınızda çevrimiçi olur ve kimlik bilgileriniz bilgisayarınızda kalır. Bkz. [PRIVACY.md](PRIVACY.md). MIT lisansı altında ücretsizdir — bkz. [LICENSE](LICENSE).
+OpenTaskbar sizin hakkınızda hiçbir şey toplamaz. Taşınabilir sürüm varsayılan olarak güncellemeleri denetler; istemiyorsanız Ayarlar’da kapatın. Bunun dışında yalnızca ihtiyaç duyan bir özelliği (hava durumu gibi) açtığınızda çevrimiçi olur ve kimlik bilgileriniz bilgisayarınızda kalır. Bkz. [PRIVACY.md](PRIVACY.md). MIT lisansı altında ücretsizdir, bkz. [LICENSE](LICENSE).
 
 <details>
 <summary><strong>Teknik ayrıntılar (geliştiriciler için)</strong></summary>
 
-Sürüm **v0.3.6-stable** (kararlı kanal; geliştirme sürümleri `vX.Y.Z-<8 karakterlik Git HEAD SHA>` kullanır). Depo kökü bir Cargo workspace’idir; aşağıdaki tüm komutları oradan çalıştırın.
+Sürüm **v0.3.8-stable** (kararlı kanal; geliştirme sürümleri `vX.Y.Z-<8 karakterlik Git HEAD SHA>` kullanır). Depo kökü bir Cargo workspace’idir; aşağıdaki tüm komutları oradan çalıştırın.
 
 ### Derleyin ve denetleyin
 
@@ -160,7 +160,7 @@ Testler, kararlı ayar/i18n/shell kurtarma mantığını kapsar; gerçek Windows
 
 ### Çalışma alanı
 
-Alt dock, üzerinde bulunduğu her monitörde yalnızca görünür çubuğunu ve alt boşluğunu ayırır. Windows, yerli görev çubuğu yalnızca gizliyken onun yüksekliğinden daha azını ayırmaz; bu yüzden OpenTaskbar, dock çalışırken gizlenen görev çubuğunu da otomatik gizlemeye geçirir — dock’un kendisi görünürken bile. Orijinal durum önce kurtarma günlüğüne kaydedilir ve watchdog ya da `--restore` ile geri yüklenir.
+Alt dock, üzerinde bulunduğu her monitörde yalnızca görünür çubuğunu ve alt boşluğunu ayırır. Windows, yerli görev çubuğu yalnızca gizliyken onun yüksekliğinden daha azını ayırmaz; bu yüzden OpenTaskbar, dock çalışırken gizlenen görev çubuğunu da otomatik gizlemeye geçirir, dock’un kendisi görünürken bile. Orijinal durum önce kurtarma günlüğüne kaydedilir ve watchdog ya da `--restore` ile geri yüklenir.
 
 ### Komut satırı
 

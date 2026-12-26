@@ -69,7 +69,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
     TrackMouseEvent, UnregisterHotKey, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LBUTTON,
-    VK_LEFT, VK_LWIN, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_LEFT, VK_LWIN, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_UP,
 };
 use windows_sys::Win32::UI::Shell::DragAcceptFiles;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -143,7 +144,9 @@ use opentaskbar_core::wide;
 
 // Imported names above are shared with the submodules via `use crate::dock::*`.
 
+mod app_volume;
 mod autohide;
+mod badge_motion;
 pub(crate) mod clipboard_history;
 mod drag_hover;
 pub(crate) mod drag_input;
@@ -159,6 +162,7 @@ mod lifecycle;
 mod messages;
 mod metrics;
 mod monitors;
+mod personalize;
 mod reflow;
 mod run;
 mod screen_time;
@@ -168,6 +172,7 @@ mod stacks;
 mod start_panel;
 mod state;
 mod sync;
+mod ui_font;
 mod vsync;
 mod wake_scheduler;
 pub(crate) mod widget_drag_ghost;
@@ -258,6 +263,10 @@ const TIMER_MOTION_SETTLE: usize = 19;
 /// One-shot retry after the graphics recovery backoff.
 const TIMER_GRAPHICS_RECOVERY: usize = 20;
 const TIMER_DRAG_HOVER: usize = 22;
+/// One-shot end of the app volume tooltip.
+const TIMER_APP_VOLUME_TIP: usize = 23;
+/// One-shot redraw of a glass look that changed faster than it may be built.
+const TIMER_GLASS_LOOK: usize = 24;
 /// Cadence of the dock poll (shell state, slots, tray) driven by the coalesced
 /// scheduler.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(800);
@@ -342,11 +351,16 @@ const WM_APP_TRAY_ACTIVATE: u32 = WM_APP + 0x2E;
 const WM_APP_SYSTEM_THEME_CHANGED: u32 = WM_APP + 0x2F;
 /// Dismiss any active flyout or context menu (e.g. when 3D Alt+Tab opens).
 const WM_APP_DISMISS_POPUPS: u32 = WM_APP + 0x34;
+/// The app volume worker answered; see `app_volume`.
+const WM_APP_APP_VOLUME: u32 = WM_APP + 0x40;
 /// Folder snapshot cache TTL for stack hover tooltips and instant stack flyout opens.
 const FOLDER_SNAPSHOT_TTL: Duration = Duration::from_secs(15);
 /// Maximum retries after an initial icon extraction miss (`1.5s -> 5s -> 15s -> 45s`).
 const ICON_RETRY_MAX_ATTEMPTS: u8 = 4;
 const ICON_RETRY_BACKOFF_MS: [u64; 4] = [1_500, 5_000, 15_000, 45_000];
+/// An icon that still has nothing to show after its retries is asked for at this pace:
+/// a drive or share may come up long after sign-in, without a lock or sleep in between.
+const ICON_BLANK_RETRY_INTERVAL: Duration = Duration::from_mins(10);
 const GROUP_FLYOUT_ROW_ID_BASE: u32 = 100;
 const GROUP_FLYOUT_EDIT_ACTION_ID: u32 = 99;
 const GROUP_FLYOUT_TITLE_ID: u32 = 98;
@@ -652,5 +666,7 @@ unsafe extern "system" {
     fn SHFileOperationW(op: *mut ShFileOpStructW) -> i32;
 }
 
+#[cfg(test)]
+mod native_bar_tests;
 #[cfg(test)]
 mod tests;

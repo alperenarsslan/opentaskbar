@@ -1,4 +1,4 @@
-//! I-CHIP 2.4 GHz keyboard receiver (`056D:C077` — Yunzii B87, MageGee Light87).
+//! I-CHIP 2.4 GHz keyboard receiver (`056D:C077`, Yunzii B87, MageGee Light87).
 //!
 //! Implements wire specification §4.17 (1 `implement` entry):
 //! - `iface 1, 0xFF00:0x0001, In == 64 && Out == 64 && Feature == 0`.

@@ -2,6 +2,7 @@ use crate::dock::*;
 
 impl DockState {
     pub(crate) fn update_tray_pin_visuals(&mut self, tray: DipRect, pill: DipRect) {
+        let icons_at_rest = self.icons_at_rest();
         let base = self.size_profile().cell;
         let cell = tray_pin_cell(base);
         let dpi = self.dpi;
@@ -125,16 +126,21 @@ impl DockState {
                 visual.bg.hide();
             }
             let dim = base * 0.64 * visual.hover_scale * visual.press_scale * tray_rem_scale;
-            let scale = dim * dpi / tray_icon_px;
             let (icon_x, icon_y) = axis.point(
                 main_center - dim * 0.5,
                 cross_center - dim * 0.5 + cross_shift,
             );
+            let ((x_px, y_px, w_px, _), _) = flyouts::settle_icon_rect_px(
+                &visual.icon,
+                (icon_x * dpi, icon_y * dpi, dim * dpi, dim * dpi),
+                icons_at_rest,
+                0.0,
+            );
             visual.icon.set_rect_and_opacity(
-                scale,
-                scale,
-                icon_x * dpi,
-                icon_y * dpi,
+                w_px / tray_icon_px,
+                w_px / tray_icon_px,
+                x_px,
+                y_px,
                 tray_rem_opacity,
             );
         }
@@ -154,6 +160,7 @@ impl DockState {
         icon_size: f32,
     ) {
         let dpi = self.dpi;
+        let icons_at_rest = self.icons_at_rest();
         if !self.stack_visuals.is_empty() {
             self.ensure_folder_fallback_surface();
         }
@@ -254,11 +261,18 @@ impl DockState {
                 main_icon_center - dim * glyph_scale * 0.5,
                 cross_icon_center - dim * glyph_scale * 0.5,
             );
+            let drawn_px = dim * glyph_scale * dpi;
+            let ((x_px, y_px, w_px, _), _) = flyouts::settle_icon_rect_px(
+                &visual.icon,
+                (icon_x * dpi, icon_y * dpi, drawn_px, drawn_px),
+                icons_at_rest,
+                0.0,
+            );
             visual.icon.set_rect_and_opacity(
-                dim * glyph_scale * dpi / stack_icon_px,
-                dim * glyph_scale * dpi / stack_icon_px,
-                icon_x * dpi,
-                icon_y * dpi,
+                w_px / stack_icon_px,
+                w_px / stack_icon_px,
+                x_px,
+                y_px,
                 rem_opacity,
             );
         }
@@ -394,11 +408,22 @@ impl DockState {
             1.0
         };
         let surf_px = self.active_bin_surf_px().max(1.0);
+        let ((x_px, y_px, w_px, h_px), _) = flyouts::settle_icon_rect_px(
+            &self.bin_node,
+            (
+                (x + width * (1.0 - glyph_scale) * 0.5) * dpi,
+                (y + height * (1.0 - glyph_scale) * 0.5) * dpi,
+                width * glyph_scale * dpi,
+                height * glyph_scale * dpi,
+            ),
+            self.icons_at_rest(),
+            pose.angle_degrees,
+        );
         self.bin_node.set_rotated_transform(
-            width * glyph_scale * dpi / surf_px,
-            height * glyph_scale * dpi / surf_px,
-            (x + width * (1.0 - glyph_scale) * 0.5) * dpi,
-            (y + height * (1.0 - glyph_scale) * 0.5) * dpi,
+            w_px / surf_px,
+            h_px / surf_px,
+            x_px,
+            y_px,
             pose.angle_degrees,
             center_px,
         );

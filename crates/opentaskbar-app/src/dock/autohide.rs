@@ -103,6 +103,33 @@ pub(crate) fn leave_delay_holds(left_at: Option<Instant>, now: Instant, delay_ms
     })
 }
 
+/// Returns `true` when `tracking_mouse` is stale because Windows dropped
+/// `WM_MOUSELEAVE` after the pointer already left the dock and preview.
+#[must_use]
+const fn should_reconcile_stale_mouse_tracking(
+    tracking_mouse: bool,
+    drag_active: bool,
+    cursor_over_dock_or_preview: bool,
+) -> bool {
+    tracking_mouse && !drag_active && !cursor_over_dock_or_preview
+}
+
+/// Maximum duration an attention flash (`HSHELL_FLASH`) holds an auto-hidden
+/// dock revealed before retracting on its own if ignored.
+const ATTENTION_REVEAL_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Returns `true` when an active attention flash should temporarily reveal an
+/// auto-hidden dock (never over a fullscreen app or Start fallback).
+#[must_use]
+const fn attention_reveal_should_hold(
+    enabled: bool,
+    fullscreen_on_own_monitor: bool,
+    start_menu_fallback: bool,
+    has_recent_attention: bool,
+) -> bool {
+    enabled && !fullscreen_on_own_monitor && !start_menu_fallback && has_recent_attention
+}
+
 /// Checks whether a maximized window (`IsZoomed`) belongs to the dock's monitor.
 /// Prevents a maximized window on Monitor 1 from falsely triggering Smart overlap
 /// on Monitor 2. When `monitor_handle == 0` (synthetic single-monitor fallback),
@@ -379,8 +406,8 @@ pub(crate) const fn start_menu_matches_monitor(
 /// Win-key hold: the short grace window or an open Start menu on this dock's
 /// monitor keeps the dock revealed for the whole menu session, but only while
 /// the setting is on. Holding through the open Start session also covers the
-/// UIPI fallback — an elevated fullscreen app can block the low-level keyboard
-/// hook entirely, while the WinEvent Start hook still fires — and the Windows 11
+/// UIPI fallback (an elevated fullscreen app can block the low-level keyboard
+/// hook entirely, while the WinEvent Start hook still fires) and the Windows 11
 /// bottom-center Start that never anchors above the dock.
 #[must_use]
 pub(crate) const fn effective_win_key_hold(
@@ -727,7 +754,7 @@ impl DockState {
     /// One-shot settle of a native auto-hide flight (`TIMER_MOTION_SETTLE`):
     /// finalizes the slide at its target, re-applies the native window state
     /// (the HWND leaves the screen once a tuck completes) and leaves not one
-    /// timer or wake-up behind — strict 0 FPS idle.
+    /// timer or wake-up behind, strict 0 FPS idle.
     pub(crate) fn on_motion_settle(&mut self) {
         let now = Instant::now();
         self.hide_motion.sample(now);
@@ -757,6 +784,19 @@ impl DockState {
         }
     }
 
+    /// Reveal band of a hidden dock: the display edge, and beside a native
+    /// taskbar also the band next to that bar where the dock really sits.
+    pub(crate) fn cursor_at_dock_edge(&self, edge: DockEdge, x: i32, y: i32) -> bool {
+        cursor_at_monitor_edge(edge, &self.monitor, x, y, self.dpi)
+            || cursor_at_monitor_edge(
+                edge,
+                &self.effective.free_area(&self.monitor),
+                x,
+                y,
+                self.dpi,
+            )
+    }
+
     pub(crate) fn evaluate_auto_hide_inner(&mut self, allow_cross_process: bool) {
         let now = Instant::now();
         // Keep the CPU-side progress fresh while a native flight plays: the
@@ -764,6 +804,16 @@ impl DockState {
         self.hide_motion.sample(now);
         if allow_cross_process {
             self.refresh_fullscreen_state(now);
+        }
+        // Reconcile missed Win32 `WM_MOUSELEAVE` events (e.g. after a modal
+        // flyout or fast cursor exit) so stale `tracking_mouse` never deadlocks
+        // auto-hide open until the next foreground window switch.
+        if should_reconcile_stale_mouse_tracking(
+            self.tracking_mouse,
+            self.any_drag_active(),
+            self.is_cursor_over_dock_or_preview(),
+        ) {
+            self.handle_mouse_leave();
         }
         let pointer_busy = self.tracking_mouse
             || (!self.target_hidden
@@ -792,7 +842,7 @@ impl DockState {
         let mut pt = POINT { x: 0, y: 0 };
         let at_edge = !suppress_launcher_edge
             && unsafe { GetCursorPos(&mut pt) != 0 }
-            && cursor_at_monitor_edge(edge, &self.monitor, pt.x, pt.y, self.dpi);
+            && self.cursor_at_dock_edge(edge, pt.x, pt.y);
         if at_edge {
             // A dock revealed from the edge may never see the pointer enter it, so the
             // auto-hide delay also starts from here.
@@ -834,7 +884,7 @@ impl DockState {
         let start_menu_open_on_own_monitor =
             start_menu_matches_monitor(start_menu_open, start_monitor, self.monitor.handle);
         // Start staying open on this monitor holds the reveal for the whole menu
-        // session — covering the unanchorable Windows 11 Start, and the UIPI
+        // session, covering the unanchorable Windows 11 Start, and the UIPI
         // fallback where an elevated fullscreen app blocks the keyboard hook and
         // `win_key_grace_active` never arms.
         let win_key_hold = effective_win_key_hold(
@@ -868,6 +918,19 @@ impl DockState {
         let manual_hide_win_escape = self.manual_hidden_override == Some(true)
             && (self.win_key_reveal_until.is_some_and(|until| now < until)
                 || start_menu_open_on_own_monitor);
+        let has_recent_attention = self.settings.reveal_dock_on_attention
+            && self.slots.iter().any(|slot| {
+                slot.attention_lit()
+                    && slot.attention_started.is_some_and(|started| {
+                        now.saturating_duration_since(started) < ATTENTION_REVEAL_TIMEOUT
+                    })
+            });
+        let attention_hold = attention_reveal_should_hold(
+            self.settings.reveal_dock_on_attention,
+            self.fullscreen_on_own_monitor,
+            start_fallback,
+            has_recent_attention,
+        );
         let should_hide = if self.manual_hidden_override == Some(true)
             && !win_key_hold
             && !manual_hide_win_escape
@@ -880,17 +943,21 @@ impl DockState {
             {
                 self.manual_hidden_override = None;
             }
-            resolve_auto_hide_should_hide(
-                self.settings.auto_hide,
-                self.fullscreen_on_own_monitor,
-                start_fallback,
-                pointer_busy,
-                at_edge,
-                overlap,
-                start_menu_open_on_own_monitor,
-                interaction_locked,
-                win_key_hold,
-            )
+            if attention_hold {
+                false
+            } else {
+                resolve_auto_hide_should_hide(
+                    self.settings.auto_hide,
+                    self.fullscreen_on_own_monitor,
+                    start_fallback,
+                    pointer_busy,
+                    at_edge,
+                    overlap,
+                    start_menu_open_on_own_monitor,
+                    interaction_locked,
+                    win_key_hold,
+                )
+            }
         };
 
         // Keep `HIDDEN_DOCK_COUNT` synchronized even if a caller toggled
@@ -1085,7 +1152,7 @@ impl DockState {
             if self.show_desktop_corner.is_none() {
                 self.show_desktop_corner = ShowDesktopCorner::new_for_edge(
                     effective_edge(&self.settings),
-                    self.monitor.clone(),
+                    self.dock_area().into_owned(),
                     self.effective.corner_height_dips(&self.settings),
                     self.is_dark,
                     corner_visible,
@@ -1124,7 +1191,7 @@ impl DockState {
             // Revealing from `SW_HIDE` over a fullscreen app, a maximized window
             // or the Start menu: re-assert the topmost band right away so the
             // dock lands on top of the Z-order without stealing keyboard focus.
-            self.raise_dock_topmost();
+            self.raise_dock_topmost_with(self.explicit_fullscreen_reveal_active());
         } else if was_passthrough
             && self.native_window.visibility == NativeDockVisibility::Interactive
         {
@@ -1155,11 +1222,40 @@ impl DockState {
         self.snap_hide_slide();
     }
 
+    /// Whether an explicit user reveal (active Win-key grace, Start menu open
+    /// while Win-key reveal is enabled, or explicit `ShowDock`) authorizes
+    /// raising the dock above a fullscreen foreground window.
+    fn explicit_fullscreen_reveal_active(&self) -> bool {
+        let now = Instant::now();
+        let win_key_grace = win_key_reveal_enabled(
+            self.settings.reveal_dock_on_win_key,
+            self.settings.auto_hide,
+        ) && self.win_key_reveal_until.is_some_and(|until| now < until);
+        effective_win_key_hold(
+            self.settings.reveal_dock_on_win_key,
+            win_key_grace,
+            self.last_start_menu_open,
+        ) || self.manual_hidden_override == Some(false)
+    }
+
     /// Re-asserts `HWND_TOPMOST` membership and promotes the dock to the top of
     /// the topmost band (`HWND_TOP`) without activating it or flickering through
-    /// `HWND_NOTOPMOST`. Never raises a hiding/hidden dock: a tucked or
-    /// fullscreen-suppressed HWND must stay out of Z-order (PR #243).
+    /// `HWND_NOTOPMOST`. Never raises a hiding/hidden dock, and yields to a
+    /// fullscreen foreground app during automatic promotions.
     pub(crate) fn raise_dock_topmost(&self) {
+        // While a Win-key reveal holds the dock up, it also stays above an app that
+        // raises itself again.
+        self.raise_dock_topmost_with(self.win_key_hold);
+    }
+
+    /// Same as [`Self::raise_dock_topmost`] for explicit user gestures (`Win`,
+    /// `Win+B`, dock focus hotkey, `ShowDock`), which must surface the dock
+    /// even over a borderless or fullscreen foreground app.
+    pub(crate) fn raise_dock_topmost_for_user_reveal(&self) {
+        self.raise_dock_topmost_with(true);
+    }
+
+    fn raise_dock_topmost_with(&self, explicit_user_reveal: bool) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE,
             SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
@@ -1169,17 +1265,20 @@ impl DockState {
         }
         // A foreground app covering this monitor owns the top of the topmost
         // band. Even a non-activating promotion during its display-mode switch
-        // can minimize a launching fullscreen game, so only an explicit Win-key
-        // reveal may raise the dock over it.
+        // can minimize a launching fullscreen game, so suppress automatic
+        // raises while allowing explicit user reveals (Win, Win+B, ShowDock).
         let foreground_fullscreen = self.fullscreen_on_own_monitor
             || win32::is_any_fullscreen_on_monitor_cached(&self.monitor, false);
-        if !topmost_promotion_allowed(self.target_hidden, foreground_fullscreen, self.win_key_hold)
-        {
+        if !topmost_promotion_allowed(
+            self.target_hidden,
+            foreground_fullscreen,
+            explicit_user_reveal,
+        ) {
             return;
         }
         // Screen capture (Win+Shift+S): the overlay owns the top of the
         // topmost band. Demote the dock out of the band instead of fighting
-        // for HWND_TOP — otherwise the dock stays visibly and hit-testably
+        // for HWND_TOP, otherwise the dock stays visibly and hit-testably
         // above the snip surface even with input passthrough applied.
         if crate::platform::win32::capture_overlay_present(&self.monitor) {
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
@@ -1394,16 +1493,16 @@ fn covers_monitor(window: (i32, i32, i32, i32), monitor: (i32, i32, i32, i32)) -
     window.0 <= monitor.0 && window.1 <= monitor.1 && window.2 >= monitor.2 && window.3 >= monitor.3
 }
 
-/// Topmost promotion is suppressed while a foreground app owns this monitor.
-/// A fullscreen game must keep the top of the topmost band; promoting the dock
-/// during a display-mode switch can minimize it even without activation. A
-/// Win-key reveal is the user asking for the dock over that app.
+/// Topmost promotion is suppressed while a foreground app owns this monitor,
+/// unless an explicit user gesture (`Win`, `Win+B`, dock hotkey, `ShowDock`)
+/// revealed the dock. A launching fullscreen game keeps the top of the band
+/// against automatic promotions so it is not minimized without activation.
 fn topmost_promotion_allowed(
     target_hidden: bool,
     foreground_fullscreen: bool,
-    win_key_hold: bool,
+    explicit_user_reveal: bool,
 ) -> bool {
-    !target_hidden && (!foreground_fullscreen || win_key_hold)
+    !target_hidden && (!foreground_fullscreen || explicit_user_reveal)
 }
 
 /// Updates the set of monitor-covering windows and reports whether any window
@@ -1509,13 +1608,10 @@ mod tests {
     fn topmost_promotion_yields_to_a_foreground_fullscreen_app() {
         assert!(topmost_promotion_allowed(false, false, false));
         assert!(!topmost_promotion_allowed(false, true, false));
-        assert!(!topmost_promotion_allowed(true, false, false));
-        assert!(!topmost_promotion_allowed(true, true, false));
-    }
-
-    #[test]
-    fn a_win_key_reveal_rises_over_a_fullscreen_app() {
         assert!(topmost_promotion_allowed(false, true, true));
+        assert!(!topmost_promotion_allowed(true, false, false));
+        assert!(!topmost_promotion_allowed(true, false, true));
+        assert!(!topmost_promotion_allowed(true, true, false));
         assert!(!topmost_promotion_allowed(true, true, true));
     }
 
@@ -2648,7 +2744,7 @@ mod tests {
 
             // If the test desktop has no interactive window station (e.g. locked session)
             // or a system modal covers the test rect, WindowFromPoint won't see the
-            // child window at all — skip assertions rather than false-failing.
+            // child window at all, skip assertions rather than false-failing.
             let baseline_dock_pt = WindowFromPoint(dock_pt);
             let baseline_corner_pt = WindowFromPoint(corner_pt);
             if baseline_dock_pt == target_hwnd && baseline_corner_pt == target_hwnd {
@@ -2975,7 +3071,7 @@ mod tests {
         assert!(vel < 0.0, "the reveal is still sliding out");
 
         // An edge hit reverses the slide mid-show: the tuck must continue
-        // from the exact sampled state — no jump in position or velocity.
+        // from the exact sampled state, no jump in position or velocity.
         let HideSlidePlan::Native { progress, .. } =
             plan_hide_slide(&mut motion, true, true, mid, true)
         else {
@@ -3051,5 +3147,22 @@ mod tests {
             plan_hide_slide(&mut motion, true, true, t0, true),
             HideSlidePlan::Snap(1.0)
         );
+    }
+
+    #[test]
+    fn stale_mouse_tracking_reconciles_only_when_pointer_left_and_no_drag() {
+        assert!(should_reconcile_stale_mouse_tracking(true, false, false));
+        assert!(!should_reconcile_stale_mouse_tracking(false, false, false));
+        assert!(!should_reconcile_stale_mouse_tracking(true, true, false));
+        assert!(!should_reconcile_stale_mouse_tracking(true, false, true));
+    }
+
+    #[test]
+    fn attention_reveal_respects_setting_fullscreen_and_start_fallback() {
+        assert!(attention_reveal_should_hold(true, false, false, true));
+        assert!(!attention_reveal_should_hold(false, false, false, true));
+        assert!(!attention_reveal_should_hold(true, true, false, true));
+        assert!(!attention_reveal_should_hold(true, false, true, true));
+        assert!(!attention_reveal_should_hold(true, false, false, false));
     }
 }

@@ -252,7 +252,7 @@ impl Pulse3dPersistentState {
 static PULSE3D_STATES: OnceLock<Mutex<HashMap<String, Pulse3dPersistentState>>> = OnceLock::new();
 
 // ---------------------------------------------------------------------------
-// 2. PlayStation Link (054C:0ECC — PULSE Elite & PULSE Explore)
+// 2. PlayStation Link (054C:0ECC: PULSE Elite & PULSE Explore)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

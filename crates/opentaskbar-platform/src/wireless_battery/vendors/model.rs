@@ -486,7 +486,7 @@ pub fn deduplicate(readings: Vec<BatteryReading>) -> Vec<BatteryReading> {
 
 /// Ranking for two samples of the same physical battery: verified live connection first,
 /// then a known level, then non-stale provenance, then measurement provenance
-/// ([`BatterySource::priority`]) — so a live uncached GATT 42% beats a PnP 80%.
+/// ([`BatterySource::priority`]), so a live uncached GATT 42% beats a PnP 80%.
 pub fn ws_g_prefer(candidate: &BatteryReading, existing: &BatteryReading) -> bool {
     if candidate.is_live() != existing.is_live() {
         return candidate.is_live();

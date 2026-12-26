@@ -204,7 +204,7 @@ pub fn mark_closed() {
 }
 /// The **only** place that claims a verified open. Called from the UNCLOAKED
 /// hook (after the new anchor has been scheduled), never from an open trigger
-/// or its verification worker — that double bump used to cancel the fresh
+/// or its verification worker, that double bump used to cancel the fresh
 /// worker. It also invalidates any close still in flight.
 pub fn mark_opened() {
     let session = CLOSE_SESSION.lock().ok();

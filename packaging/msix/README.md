@@ -9,7 +9,7 @@ usage, finance, developer tools, and user-created custom widgets).
 
 This Microsoft Store package is the same application as the builds published
 on the project GitHub page: identical features, widgets, settings, themes,
-and behaviour. The only differences are platform lifecycle mechanics —
+and behaviour. The only differences are platform lifecycle mechanics:
 installation, removal, signing, and updates are handled by Microsoft Store.
 
 ## Privacy

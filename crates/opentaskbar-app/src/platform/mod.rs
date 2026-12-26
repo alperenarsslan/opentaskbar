@@ -58,7 +58,7 @@ pub mod win32 {
     pub use opentaskbar_ui::context_menu::*;
 }
 
-/// Localized "<Widget> — Settings" label for widget context menus (the app
+/// Localized "<Widget>: Settings" label for widget context menus (the app
 /// widget registry lives here; the context-menu builder in `opentaskbar-ui`
 /// receives the finished label as data).
 pub(crate) fn widget_settings_menu_label(widget_id: &str) -> String {
@@ -70,12 +70,12 @@ pub(crate) fn widget_settings_menu_label(widget_id: &str) -> String {
             localized
         };
         format!(
-            "{widget_label} — {}",
+            "{widget_label}: {}",
             opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::Settings)
         )
     } else {
         format!(
-            "{} — {}",
+            "{}: {}",
             opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::Widgets),
             opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::Settings)
         )

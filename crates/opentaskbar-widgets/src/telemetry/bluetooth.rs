@@ -493,10 +493,11 @@ fn bluetooth_merge_key(id: &str) -> String {
 /// Unified Bluetooth battery snapshot for the Quick Settings flyout worker. Runs on a
 /// background worker only (WinRT + SetupAPI I/O, never the UI thread):
 ///
-/// * `live_cache` — the rows the Wireless Battery widget already filled (`bt_battery`),
+/// * `live_cache`, the rows the Wireless Battery widget already filled (`bt_battery`),
 ///   authoritative when present;
 /// * the last aggregate poll snapshot (`cached_aggregate_outcome`, covering HID++,
-///   Razer, SteelSeries, vendor HID and GATT) so a warm widget still answers instantly;
+///   Razer, SteelSeries, vendor HID and GATT) while it is younger than its max
+///   age, so a warm widget still answers instantly without trusting stale claims;
 /// * a fresh container-aware PnP pass (`bluetooth_pnp_readings`);
 /// * a bounded over-the-air BLE GATT read of Battery Service `0x180F` / Battery Level
 ///   `0x2A19` (`ble_gatt_readings`), so BLE devices show a battery even when the
@@ -540,9 +541,10 @@ pub fn query_bluetooth_battery_unified(
 }
 
 /// Pure merge behind [`query_bluetooth_battery_unified`]: rows for the same physical
-/// device collapse to one, live readings beat stale ones, then lower source-priority
-/// ranks (over-the-air vendor protocols before stack-cached PnP) win; equal ranks keep
-/// the earlier list (`live_cache` first, then aggregate, PnP, GATT).
+/// device collapse to one, fresh rows (`live_cache`, PnP, GATT) outrank the cached
+/// aggregate on equal liveness, live readings beat stale ones, then lower
+/// source-priority ranks (over-the-air vendor protocols before stack-cached PnP) win;
+/// equal ranks keep the earlier list (`live_cache` first, then aggregate, PnP, GATT).
 #[must_use]
 pub fn merge_bluetooth_battery_sources(
     live_cache: &[BluetoothBatteryDevice],
@@ -559,51 +561,71 @@ pub fn merge_bluetooth_battery_sources(
             2
         }
     };
-    let mut merged: HashMap<String, (u8, u8, BluetoothBatteryDevice)> = HashMap::new();
-    let mut consider = |live_rank: u8, source_rank: u8, mut row: BluetoothBatteryDevice| {
-        let key = bluetooth_merge_key(&row.id);
-        match merged.get_mut(&key) {
-            Some((rank, priority, existing)) if (live_rank, source_rank) < (*rank, *priority) => {
-                if row.kind == BluetoothDeviceKind::Generic
-                    && existing.kind != BluetoothDeviceKind::Generic
+    // Freshness tier: live cache, PnP and GATT rows are sampled now, while the
+    // aggregate rows come from the cached outcome. A cached row may only win
+    // when its liveness class is strictly better than a fresh row's.
+    const FRESH_TIER: u8 = 0;
+    const CACHED_AGGREGATE_TIER: u8 = 1;
+    let mut merged: HashMap<String, (u8, u8, u8, BluetoothBatteryDevice)> = HashMap::new();
+    let mut consider =
+        |tier: u8, live_rank: u8, source_rank: u8, mut row: BluetoothBatteryDevice| {
+            let key = bluetooth_merge_key(&row.id);
+            match merged.get_mut(&key) {
+                Some((existing_tier, rank, priority, existing))
+                    if (live_rank, tier, source_rank) < (*rank, *existing_tier, *priority) =>
                 {
-                    row.kind = existing.kind;
+                    if row.kind == BluetoothDeviceKind::Generic
+                        && existing.kind != BluetoothDeviceKind::Generic
+                    {
+                        row.kind = existing.kind;
+                    }
+                    if row.secondary_level.is_none() && !existing.stale {
+                        row.secondary_level = existing.secondary_level;
+                    }
+                    *existing_tier = tier;
+                    *rank = live_rank;
+                    *priority = source_rank;
+                    *existing = row;
                 }
-                if row.secondary_level.is_none() && !existing.stale {
-                    row.secondary_level = existing.secondary_level;
+                Some((_, _, _, existing)) => {
+                    if existing.kind == BluetoothDeviceKind::Generic
+                        && row.kind != BluetoothDeviceKind::Generic
+                    {
+                        existing.kind = row.kind;
+                    }
+                    if existing.secondary_level.is_none() && !row.stale {
+                        existing.secondary_level = row.secondary_level;
+                    }
                 }
-                *rank = live_rank;
-                *priority = source_rank;
-                *existing = row;
+                None => {
+                    merged.insert(key, (tier, live_rank, source_rank, row));
+                }
             }
-            Some((_, _, existing)) => {
-                if existing.kind == BluetoothDeviceKind::Generic
-                    && row.kind != BluetoothDeviceKind::Generic
-                {
-                    existing.kind = row.kind;
-                }
-                if existing.secondary_level.is_none() && !row.stale {
-                    existing.secondary_level = row.secondary_level;
-                }
-            }
-            None => {
-                merged.insert(key, (live_rank, source_rank, row));
-            }
-        }
-    };
+        };
     for row in live_cache {
-        consider(row_live_rank(row), 0, row.clone());
+        consider(FRESH_TIER, row_live_rank(row), 0, row.clone());
     }
-    for list in [aggregate, pnp, gatt] {
+    for (tier, list) in [
+        (CACHED_AGGREGATE_TIER, aggregate),
+        (FRESH_TIER, pnp),
+        (FRESH_TIER, gatt),
+    ] {
         for reading in list {
             let Some(row) = wireless_reading_to_battery_row(reading.clone()) else {
                 continue;
             };
-            consider(row_live_rank(&row), reading.source.priority(), row);
+            let mut live_rank = row_live_rank(&row);
+            if tier == CACHED_AGGREGATE_TIER && live_rank == 0 {
+                // The cached snapshot's "connected, not stale" was captured at
+                // its poll time; it must not outrank a fresh row for the same
+                // device, so treat the claim like a stale row (rank 2).
+                live_rank = 2;
+            }
+            consider(tier, live_rank, reading.source.priority(), row);
         }
     }
     let mut rows: Vec<BluetoothBatteryDevice> =
-        merged.into_values().map(|(_, _, row)| row).collect();
+        merged.into_values().map(|(_, _, _, row)| row).collect();
     rows.sort_by_key(|row| (row.name.to_lowercase(), row.id.to_lowercase()));
     rows
 }
@@ -643,7 +665,7 @@ mod tests {
         assert!(live.is_live());
         assert_eq!(live.kind, BluetoothDeviceKind::Headphones);
 
-        // Registry-fallback row: stale, not connected — present for kind matching but
+        // Registry-fallback row: stale, not connected, present for kind matching but
         // never presentable as a live battery.
         let stale = wireless_reading_to_battery_row(reading(
             "bt:112233445566",
@@ -992,5 +1014,46 @@ mod tests {
         assert!(!merged_spare[0].is_live());
         assert!(merged_spare[0].has_live_spare());
         assert_eq!(merged_spare[0].secondary_level, Some(87));
+    }
+
+    #[test]
+    fn unified_merge_prefers_a_fresh_disconnected_row_over_a_cached_aggregate_live_row() {
+        use opentaskbar_platform::wireless_battery::{
+            BatterySource, WirelessDeviceKind, WirelessReading,
+        };
+        let cached_aggregate = WirelessReading {
+            id: "bt:AABBCCDDEEFF".to_owned(),
+            name: "Buds Pro".to_owned(),
+            level_01: 0.55,
+            sampled_at: Instant::now(),
+            is_connected: true,
+            is_charging: false,
+            source: BatterySource::BluetoothGatt,
+            stale: false,
+            device_kind: WirelessDeviceKind::Headphones,
+            secondary_level: None,
+        };
+        let fresh_pnp = WirelessReading {
+            stale: true,
+            is_connected: false,
+            level_01: 0.20,
+            source: BatterySource::Bluetooth,
+            ..cached_aggregate.clone()
+        };
+        let merged = merge_bluetooth_battery_sources(
+            &[],
+            std::slice::from_ref(&cached_aggregate),
+            &[fresh_pnp],
+            &[],
+        );
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].percent, 20, "fresh PnP row must win");
+        assert!(!merged[0].is_live());
+
+        // Without a fresh row the cached aggregate row stays live as before.
+        let only_cached = merge_bluetooth_battery_sources(&[], &[cached_aggregate], &[], &[]);
+        assert_eq!(only_cached.len(), 1);
+        assert_eq!(only_cached[0].percent, 55);
+        assert!(only_cached[0].is_live());
     }
 }

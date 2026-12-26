@@ -425,6 +425,7 @@ fn request_inner<F: FnMut(&[u8]) -> bool>(
                 (None, None)
             };
             let mut total = 0usize;
+            let mut truncated = false;
             let mut buffer = Vec::new();
             let mut captured = cache_key.as_ref().map(|_| Vec::new());
             'read: loop {
@@ -436,6 +437,10 @@ fn request_inner<F: FnMut(&[u8]) -> bool>(
                 if let Some(limit) = cfg.max_response_bytes
                     && total.saturating_add(to_read) > limit
                 {
+                    // The cap exists so callers never parse a partial body: a
+                    // response that does not fit is a transport failure, not
+                    // data that happens to miss its tail.
+                    truncated = true;
                     captured = None;
                     break 'read;
                 }
@@ -466,6 +471,12 @@ fn request_inner<F: FnMut(&[u8]) -> bool>(
                     captured = None;
                     break 'read;
                 }
+            }
+            if truncated {
+                // Report the truncation instead of a status the body cannot
+                // satisfy: callers turn `None` into their failure state rather
+                // than parsing bytes that stopped mid-document.
+                return None;
             }
             if received_status == 304
                 && let Some(key) = cache_key.as_deref()
@@ -851,22 +862,72 @@ fn response_header_text(handles: &RequestHandles, query: u32) -> Option<String> 
         .filter(|value| !value.is_empty() && !value.contains(['\r', '\n']))
 }
 
+/// RFC 9110 token check for a header field name. A name outside the token
+/// alphabet cannot appear in a well-formed request line, so keeping it would
+/// only enable malformed requests.
+fn valid_header_name(name: &str) -> bool {
+    name.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'!' | b'#'
+                    | b'$'
+                    | b'%'
+                    | b'&'
+                    | b'\''
+                    | b'*'
+                    | b'+'
+                    | b'-'
+                    | b'.'
+                    | b'^'
+                    | b'_'
+                    | b'`'
+                    | b'|'
+                    | b'~'
+            )
+    })
+}
+
+/// A field value stays on one line: any run containing CR or LF collapses to
+/// a single space, so injected header text becomes part of the value instead
+/// of a new header. Leading and trailing whitespace go away with the fold.
+fn sanitize_header_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut pending_space = false;
+    for ch in value.chars() {
+        if ch == '\r' || ch == '\n' {
+            // A fold hides the injected header text behind one space.
+            pending_space = true;
+            continue;
+        }
+        if ch.is_whitespace() {
+            pending_space = true;
+            continue;
+        }
+        if pending_space && !out.is_empty() {
+            out.push(' ');
+        }
+        pending_space = false;
+        out.push(ch);
+    }
+    out
+}
+
 fn request_header_text(cfg: &HttpCfg, extra_headers: &[(String, String)]) -> String {
     let mut text = cfg
         .headers
         .iter()
         .chain(extra_headers)
-        .map(|(key, value)| {
-            format!(
-                "{key}: {value}
-"
-            )
-        })
+        .filter(|(key, _)| valid_header_name(key))
+        .map(|(key, value)| format!("{key}: {}\n", sanitize_header_value(value)))
         .collect::<String>();
-    if !cfg
-        .headers
+    let header_names = cfg.headers.iter().filter(|(key, _)| valid_header_name(key));
+    let extra_names = extra_headers
         .iter()
-        .chain(extra_headers)
+        .filter(|(key, _)| valid_header_name(key));
+    if !header_names
+        .clone()
+        .chain(extra_names)
         .any(|(key, _)| key.eq_ignore_ascii_case("accept-encoding"))
     {
         text.push_str("Accept-Encoding: gzip\n");

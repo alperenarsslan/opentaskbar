@@ -166,6 +166,21 @@ pub enum GlassRimStyle {
     Unknown,
 }
 
+/// Glass look of the dock surface. `Original` follows the shared glass sliders;
+/// the clear looks draw a curved rim and add no tint. Glass menus and
+/// the glass Settings window follow a clear dock with a colourless frosted body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DockGlassMaterial {
+    #[default]
+    Original,
+    ThinClear,
+    LensEdge,
+    LightFrost,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DockContentAlignment {
     Left,
@@ -266,7 +281,7 @@ pub enum NetSpeedAppearance {
     /// Single-line horizontal download and upload flow separated by a divider.
     #[serde(alias = "horizontal")]
     Horizontal,
-    /// Download and upload values paired with 2 px activity hairlines.
+    /// Download and upload values over one bar that grows from the middle to both sides.
     #[serde(
         alias = "bars",
         alias = "direction-bars",
@@ -445,7 +460,7 @@ pub enum SystemStatsAppearance {
     #[default]
     #[serde(alias = "original", alias = "classic", alias = "default")]
     Original,
-    /// Compact side-by-side columns with inline tag/value header, colored bar, and optional temperature chip.
+    /// Upright level bar beside each value and its name, and an optional temperature chip.
     #[serde(alias = "columns")]
     Columns,
     /// Live 60-sample sparklines paired with labels and percentages.
@@ -861,17 +876,20 @@ pub enum ScreenTimeChipStyle {
     Remaining,
     /// Fill-to-level capsule background proportional to daily goal + total + goal percentage.
     FocusCapsule,
+    /// Up to 3 overlapping top-app icons only, with no duration text.
+    IconsOnly,
 }
 
 impl ScreenTimeChipStyle {
-    /// All 6 Screen Time appearance variants in canonical 2x3 card order.
-    pub const ALL: [Self; 6] = [
+    /// All 7 Screen Time appearance variants in canonical picker order.
+    pub const ALL: [Self; 7] = [
         Self::AppStack,
         Self::TimeOnly,
         Self::GoalRing,
         Self::SegmentedBar,
         Self::Remaining,
         Self::FocusCapsule,
+        Self::IconsOnly,
     ];
 
     #[must_use]
@@ -883,6 +901,7 @@ impl ScreenTimeChipStyle {
             Self::SegmentedBar => "segmented-bar",
             Self::Remaining => "remaining",
             Self::FocusCapsule => "focus-capsule",
+            Self::IconsOnly => "icons-only",
         }
     }
 
@@ -895,6 +914,7 @@ impl ScreenTimeChipStyle {
             "segmented-bar" | "segmented_bar" | "segmentedbar" => Some(Self::SegmentedBar),
             "remaining" => Some(Self::Remaining),
             "focus-capsule" | "focus_capsule" | "focuscapsule" => Some(Self::FocusCapsule),
+            "icons-only" | "icons_only" | "iconsonly" => Some(Self::IconsOnly),
             _ => None,
         }
     }
@@ -2068,6 +2088,10 @@ pub struct DockSettings {
     pub animations_enabled: bool,
     #[serde(default)]
     pub genie_effect: bool,
+    /// Short badge and menu transitions (default off). Follows `animations_enabled` and the
+    /// system animation preference.
+    #[serde(default)]
+    pub micro_animations: bool,
     /// Target animation frame rate (`None` = monitor VSync/Hz, `Some(fps)` = `15..=monitor_hz`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation_fps: Option<u32>,
@@ -2080,6 +2104,10 @@ pub struct DockSettings {
     pub fisheye_intensity: FisheyeIntensity,
     #[serde(default)]
     pub middle_click_action: MiddleClickAction,
+    /// Ctrl + wheel, Ctrl + middle click and the matching keys change the volume of the app
+    /// under a dock icon (default off). The plain gestures are never affected.
+    #[serde(default)]
+    pub app_volume_control: bool,
     #[serde(alias = "FocusModeEnabled")]
     pub focus_mode: bool,
     pub show_recycle_bin: bool,
@@ -2102,6 +2130,10 @@ pub struct DockSettings {
     pub show_desktop_mode: ShowDesktopMode,
     pub dock_custom_width_dips: Option<f32>,
     pub reveal_dock_on_win_key: bool,
+    /// Temporarily reveal an auto-hidden dock (up to 15 s, never over fullscreen)
+    /// when a taskbar window flashes for attention (`HSHELL_FLASH`).
+    #[serde(default)]
+    pub reveal_dock_on_attention: bool,
     pub current_desktop_only: bool,
     /// Whether the user answered the first-run prompt that asks before the
     /// Windows taskbar is hidden. Older settings without this key are unknown,
@@ -2146,6 +2178,7 @@ pub struct DockSettings {
     pub theme_pack: String,
     pub clock_24_hour: bool,
     pub clock_show_seconds: bool,
+    pub calendar: CalendarSettings,
     pub date_style: ClockDateStyle,
     pub date_format: ClockDateFormat,
     pub clock_date_layout: ClockDateLayout,
@@ -2423,6 +2456,13 @@ pub struct DockSettings {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub chip_looks: BTreeMap<String, ChipLook>,
+    /// Opt-in chip layouts, visibility rules, widget glass and rotating groups.
+    #[serde(
+        rename = "WidgetPersonalization",
+        default,
+        skip_serializing_if = "WidgetPersonalization::is_empty"
+    )]
+    pub personalization: WidgetPersonalization,
     #[serde(default = "default_true")]
     pub show_start_button: bool,
     pub show_search_button: bool,
@@ -2525,6 +2565,12 @@ pub struct DockSettings {
     /// Optional per-icon bubble container (default `None` = bare icon cells).
     #[serde(default)]
     pub icon_container_style: IconContainerStyle,
+    /// Global look applied to dock app icons (default `Original`).
+    #[serde(default)]
+    pub icon_style: IconStyle,
+    /// Per-app icon look overrides, keyed by launch spec (case-insensitive).
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub app_icon_styles: Vec<AppIconStyle>,
     /// Icon bubble fill opacity (`0.0..=1.0`, default `0.35`).
     #[serde(default = "default_icon_container_opacity")]
     pub icon_container_opacity: f64,
@@ -2534,6 +2580,9 @@ pub struct DockSettings {
     /// Optical rim treatment of the glass surface (default `Sheen`).
     #[serde(default)]
     pub glass_rim_style: GlassRimStyle,
+    /// Glass look of the dock only (default `Original`).
+    #[serde(default)]
+    pub dock_glass_material: DockGlassMaterial,
     /// Fine film-grain intensity mixed into the glass fill (`0.0..=1.0`, default `0.0`).
     #[serde(default)]
     pub glass_noise: f64,
@@ -2542,6 +2591,10 @@ pub struct DockSettings {
     /// limit (default `0.5`). Backdrops darker than the limit are left untouched.
     #[serde(default = "default_glass_readability")]
     pub glass_readability: f64,
+    /// The original glass adapts every pixel to the luminance behind it (default off).
+    /// Replaces `glass_readability` while on; clear and frosted looks are not affected.
+    #[serde(default)]
+    pub smart_glass: bool,
     /// Gallery preset currently applied (`None` = fully custom look). Tracked so the
     /// Settings theme gallery can highlight the active card; not a rendering input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2550,6 +2603,45 @@ pub struct DockSettings {
     /// Unknown keys from other OpenTaskbar builds preserved on round-trip save.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HolidayRegion {
+    Japan,
+    SouthKorea,
+    Singapore,
+    UnitedStates,
+    France,
+    Germany,
+    MainlandChina,
+    HongKong,
+    #[default]
+    #[serde(other)]
+    System,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct CalendarSettings {
+    pub region: HolidayRegion,
+    pub festivals: bool,
+    pub lunar: bool,
+    pub terms: bool,
+    pub schedule: bool,
+    pub auto_update: bool,
+}
+
+impl Default for CalendarSettings {
+    fn default() -> Self {
+        Self {
+            region: HolidayRegion::System,
+            festivals: true,
+            lunar: true,
+            terms: true,
+            schedule: true,
+            auto_update: true,
+        }
+    }
 }
 
 impl Default for DockSettings {
@@ -2572,11 +2664,13 @@ impl Default for DockSettings {
             icon_animations: IconAnimationSettings::default(),
             animations_enabled: true,
             genie_effect: false,
+            micro_animations: false,
             animation_fps: None,
             magnification_enabled: true,
             magnification_expands_dock: true,
             fisheye_intensity: FisheyeIntensity::Normal,
             middle_click_action: MiddleClickAction::NewWindow,
+            app_volume_control: false,
             focus_mode: false,
             show_recycle_bin: true,
             show_tray_button: true,
@@ -2590,6 +2684,7 @@ impl Default for DockSettings {
             show_desktop_mode: ShowDesktopMode::WindowsDefault,
             dock_custom_width_dips: None,
             reveal_dock_on_win_key: true,
+            reveal_dock_on_attention: false,
             current_desktop_only: false,
             taskbar_replacement_consented: false,
             replace_windows_taskbar: true,
@@ -2605,6 +2700,7 @@ impl Default for DockSettings {
             theme_pack: String::new(),
             clock_24_hour: true,
             clock_show_seconds: false,
+            calendar: CalendarSettings::default(),
             date_style: ClockDateStyle::DayAndShortDate,
             date_format: ClockDateFormat::System,
             clock_date_layout: ClockDateLayout::Beside,
@@ -2715,6 +2811,7 @@ impl Default for DockSettings {
             opencode_compact: false,
             ai_widget_styles: BTreeMap::new(),
             chip_looks: BTreeMap::new(),
+            personalization: WidgetPersonalization::default(),
             show_start_button: true,
             show_search_button: true,
             show_task_view_button: true,
@@ -2769,11 +2866,15 @@ impl Default for DockSettings {
             dock_corner_style: DockCornerStyle::Theme,
             island_gap_dips: default_island_gap_dips(),
             icon_container_style: IconContainerStyle::None,
+            icon_style: IconStyle::Original,
+            app_icon_styles: Vec::new(),
             icon_container_opacity: default_icon_container_opacity(),
             active_indicator_style: ActiveIndicatorStyle::Dot,
             glass_rim_style: GlassRimStyle::Sheen,
+            dock_glass_material: DockGlassMaterial::Original,
             glass_noise: 0.0,
             glass_readability: default_glass_readability(),
+            smart_glass: false,
             active_shell_preset: None,
 
             extra: Map::new(),
@@ -2825,6 +2926,20 @@ impl DockSettings {
             Some(TemperatureUnit::Celsius) => TemperatureUnit::Celsius,
             Some(TemperatureUnit::Unknown) | None => self.weather_unit,
         }
+    }
+
+    /// Whether the user chose one of the clear glass looks for a glass dock. Glass menus
+    /// and the glass Settings window follow this choice; everything else keeps the
+    /// original glass.
+    #[must_use]
+    pub fn uses_clear_glass(&self) -> bool {
+        self.dock_background == SurfaceBackground::Glass
+            && matches!(
+                self.dock_glass_material,
+                DockGlassMaterial::ThinClear
+                    | DockGlassMaterial::LensEdge
+                    | DockGlassMaterial::LightFrost
+            )
     }
 
     /// Returns a normalized uppercase drive letter (`'A'..='Z'`) when a single drive

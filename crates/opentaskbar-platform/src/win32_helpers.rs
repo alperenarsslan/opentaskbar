@@ -55,7 +55,7 @@ pub(crate) fn current_user_sid() -> Option<String> {
     use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    // SAFETY: every call below is paired with its documented ownership rule —
+    // SAFETY: every call below is paired with its documented ownership rule:
     // the token is closed once, the SID string is LocalFree'd exactly once,
     // and the token buffer outlives the SID read.
     unsafe {
@@ -374,6 +374,12 @@ pub fn forced_colors_enabled() -> bool {
         )
     };
     hc.dwFlags & 0x0000_0001 != 0
+}
+
+/// Whether this session is shown over Remote Desktop.
+pub fn is_remote_session() -> bool {
+    // SAFETY: SM_REMOTESESSION is a read-only system metric with no pointer arguments.
+    unsafe { GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_REMOTESESSION) != 0 }
 }
 
 /// Opaque text/background pair selected by the current Windows contrast theme.

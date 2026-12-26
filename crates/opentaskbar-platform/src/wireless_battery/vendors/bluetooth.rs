@@ -271,23 +271,47 @@ fn ble_notify_signal() -> &'static (Mutex<u64>, std::sync::Condvar) {
     BLE_NOTIFY_SIGNAL.get_or_init(|| (Mutex::new(0), std::sync::Condvar::new()))
 }
 
+/// Hard bound on the GATT notification registry. A long session of fresh
+/// readings must not grow it past this: stale entries are purged first and the
+/// oldest entry is evicted when the cap is still reached.
+const BLE_NOTIFY_REGISTRY_CAP: usize = 128;
+
+/// Records one GATT battery notification into `values`, keeping the registry
+/// bounded. Returns nothing; the caller owns the lock and the dirty flag.
+fn ble_notify_record(
+    values: &mut HashMap<(String, u16), (u8, Instant)>,
+    key: (String, u16),
+    level: u8,
+    now: Instant,
+) {
+    if !values.contains_key(&key) && values.len() >= BLE_NOTIFY_REGISTRY_CAP {
+        // Drop entries no device has refreshed within the stale window first.
+        values.retain(|_, (_, ts)| now.saturating_duration_since(*ts) <= STALE_WINDOW);
+        // Still full of fresh entries: evict the oldest so the cap holds.
+        while values.len() >= BLE_NOTIFY_REGISTRY_CAP {
+            let Some(oldest) = values
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            values.remove(&oldest);
+        }
+    }
+    values.insert(key, (level, now));
+}
+
 fn record_ble_notified_level(device_key: &str, char_handle: u16, level: u8) {
     if level > 100 {
         return;
     }
     if let Ok(mut reg) = ble_notify_registry().lock() {
-        if reg.values.len() >= 128
-            && !reg
-                .values
-                .contains_key(&(device_key.to_owned(), char_handle))
-        {
-            let now = Instant::now();
-            reg.values
-                .retain(|_, (_, ts)| now.saturating_duration_since(*ts) <= STALE_WINDOW);
-        }
-        reg.values.insert(
+        ble_notify_record(
+            &mut reg.values,
             (device_key.to_owned(), char_handle),
-            (level, Instant::now()),
+            level,
+            Instant::now(),
         );
     }
     BLE_EVENT_DIRTY.store(true, Ordering::Release);
@@ -2707,5 +2731,49 @@ mod pnp_property_tests {
         mark_bluetooth_change_pending_for_test();
         assert!(take_bluetooth_change_pending());
         assert!(!take_bluetooth_change_pending());
+    }
+}
+
+#[cfg(test)]
+mod ble_notify_registry_tests {
+    use super::{BLE_NOTIFY_REGISTRY_CAP, ble_notify_record};
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_registry_never_grows_past_its_cap() {
+        // Regression: the purge only dropped stale entries, so a map full of
+        // fresh readings grew one entry past the cap on every insert.
+        let mut values = HashMap::new();
+        let base = Instant::now();
+        for index in 0..(BLE_NOTIFY_REGISTRY_CAP + 40) {
+            ble_notify_record(&mut values, (format!("dev-{index}"), 0x0001), 50, base);
+        }
+        assert!(values.len() <= BLE_NOTIFY_REGISTRY_CAP);
+    }
+
+    #[test]
+    fn refreshing_an_existing_entry_does_not_grow_the_registry() {
+        let mut values = HashMap::new();
+        let base = Instant::now();
+        for _ in 0..5 {
+            ble_notify_record(&mut values, ("dev".to_owned(), 1u16), 50, base);
+        }
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[&("dev".to_owned(), 1u16)].0, 50);
+    }
+
+    #[test]
+    fn stale_entries_are_purged_before_evicting_fresh_ones() {
+        let mut values = HashMap::new();
+        let base = Instant::now();
+        let now = base + Duration::from_secs(3600);
+        // One entry a stale window older than the fresh batch, then the batch.
+        ble_notify_record(&mut values, ("stale".to_owned(), 1u16), 10, base);
+        for index in 0..BLE_NOTIFY_REGISTRY_CAP {
+            ble_notify_record(&mut values, (format!("dev-{index}"), 1u16), 50, now);
+        }
+        assert!(!values.contains_key(&("stale".to_owned(), 1u16)));
+        assert!(values.len() <= BLE_NOTIFY_REGISTRY_CAP);
     }
 }

@@ -1,4 +1,5 @@
 use opentaskbar_core::i18n as loc;
+use opentaskbar_core::l10n_format;
 use opentaskbar_core::settings::DockSettings;
 use std::sync::{Arc, Mutex};
 
@@ -313,7 +314,7 @@ fn period_label(period_hours: u32) -> String {
 
 pub(crate) fn format_quote_price(value: f64, quote: &str) -> String {
     if !value.is_finite() || value <= 0.0 {
-        return "—".to_owned();
+        return "–".to_owned();
     }
     let decimals = if value >= 1.0 && value.fract().abs() < 0.005 {
         0
@@ -342,7 +343,7 @@ pub(crate) fn format_quote_price(value: f64, quote: &str) -> String {
 
 fn format_percent(value: f64) -> String {
     if !value.is_finite() {
-        return "—".to_owned();
+        return "–".to_owned();
     }
     let sign = if value >= 0.0 { "+" } else { "−" };
     let percent = loc::t(loc::Key::Percent.arg(&format_decimal(value.abs(), 2)));
@@ -394,10 +395,7 @@ fn group_separator() -> char {
 }
 
 fn locale_uses_decimal_comma() -> bool {
-    let language = loc::language().to_ascii_lowercase();
-    ["de", "es", "fr", "it", "nl", "pl", "pt", "ru", "tr", "uk"]
-        .iter()
-        .any(|prefix| language.starts_with(prefix))
+    l10n_format::number_symbols(loc::language()).decimal == ','
 }
 
 fn format_utc_time(unix_seconds: u64) -> String {

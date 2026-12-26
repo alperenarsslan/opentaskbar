@@ -1250,3 +1250,40 @@ fn logitech_hidpp_headset_collections_and_adc_measurement() {
         &[0x11, 0xFF, 0x00, HIDPP_SOFTWARE_ID, 0x1F, 0x20]
     );
 }
+
+#[test]
+fn cached_aggregate_outcome_expires_after_its_max_age() {
+    let sampled_at = std::time::Instant::now();
+    let reading = WirelessReading {
+        id: "bt:AABBCCDDEEFF".to_owned(),
+        name: "Buds Pro".to_owned(),
+        level_01: 0.55,
+        sampled_at,
+        is_connected: true,
+        is_charging: false,
+        source: BatterySource::BluetoothGatt,
+        stale: false,
+        device_kind: WirelessDeviceKind::Headphones,
+        secondary_level: None,
+    };
+    *LAST_AGGREGATE.lock().expect("aggregate lock") = Some((sampled_at, vec![reading], false));
+    assert!(
+        cached_aggregate_outcome_at(sampled_at + std::time::Duration::from_secs(1)).is_some(),
+        "fresh snapshot is served"
+    );
+    assert!(
+        cached_aggregate_outcome_at(
+            sampled_at + AGGREGATE_CACHE_MAX_AGE.saturating_sub(std::time::Duration::from_secs(1))
+        )
+        .is_some(),
+        "snapshot inside the max age is still served"
+    );
+    assert!(
+        cached_aggregate_outcome_at(sampled_at + AGGREGATE_CACHE_MAX_AGE).is_none(),
+        "snapshot at the max age expires"
+    );
+    assert!(
+        LAST_AGGREGATE.lock().expect("aggregate lock").is_none(),
+        "expired snapshot must be dropped from the cache"
+    );
+}

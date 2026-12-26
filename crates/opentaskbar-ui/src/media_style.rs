@@ -55,7 +55,7 @@ pub fn media_chip_width_dips(
     has_media: bool,
 ) -> f32 {
     if style == MediaChipStyle::Original {
-        return 244.0;
+        return if has_media { 244.0 } else { 124.0 };
     }
     if !has_media {
         return match style {
@@ -242,7 +242,7 @@ mod tests {
         );
         assert_eq!(
             media_chip_width_dips(MediaChipStyle::Original, MediaTitleWidth::Wide, false),
-            244.0
+            124.0
         );
         assert!(media_supports_timeline_scrub(MediaChipStyle::Original));
         assert!(!media_supports_timeline_scrub(

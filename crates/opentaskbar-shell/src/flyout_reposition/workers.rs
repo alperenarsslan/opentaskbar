@@ -846,8 +846,8 @@ fn cached_canvas_target(
     panel_target_within_work_bounds(work, target, panel).then_some((entry, target))
 }
 /// Moves a previously measured Start canvas to its anchored position
-/// synchronously, on the caller's thread. Two call sites, one purpose —
-/// never let the menu be *seen* at its resting (centered) origin:
+/// synchronously, on the caller's thread. Two call sites, one purpose:
+/// never let the menu be *seen* at its resting (centered) origin.
 ///
 /// - the dock's Start-button press, before the open syscommand is sent,
 ///   while the canvas is still cloaked; and
@@ -859,7 +859,7 @@ fn cached_canvas_target(
 /// visible. This is one bounded SetWindowPos on a validated cached HWND;
 /// it does not touch generations, so the queued worker still runs its
 /// verification/monitor pass afterwards. Returns false when no usable
-/// cached panel exists (first ever open, geometry changed) — callers then
+/// cached panel exists (first ever open, geometry changed), callers then
 /// rely on the regular worker path unchanged.
 pub fn apply_cached_start_canvas(anchor: Anchor) -> bool {
     // The synchronous paths must honor the same master switch as the queued
@@ -1414,7 +1414,7 @@ pub(crate) fn search_monitor_action(
 /// Last successfully anchored Search window, for synchronous
 /// pre-positioning on the next open. SearchHost's window persists
 /// cloaked between opens (like the Start canvas), so it can be moved
-/// while still hidden — the same lever as `apply_cached_start_canvas`.
+/// while still hidden, the same lever as `apply_cached_start_canvas`.
 #[derive(Clone, Copy)]
 struct CachedSearchWindow {
     hwnd: usize,

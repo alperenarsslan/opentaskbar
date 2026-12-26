@@ -414,12 +414,7 @@ pub fn build_awake_flyout(snapshot: &AwakeSnapshot, menu_open: bool, is_dark: bo
     let active = snapshot.mood.is_active();
     // While a session runs its own preset is selected; otherwise the saved default.
     let selected = snapshot.preset_minutes.unwrap_or(snapshot.default_minutes);
-    let value = match snapshot.mood {
-        CaffeineMood::ActiveTimed => {
-            remaining_label(snapshot).unwrap_or_else(|| option_label(selected))
-        }
-        _ => option_label(selected),
-    };
+    let value = option_label(selected);
     let select = GallerySelect {
         id: AWAKE_ACTION_SELECT,
         value,
@@ -434,14 +429,23 @@ pub fn build_awake_flyout(snapshot: &AwakeSnapshot, menu_open: bool, is_dark: bo
     let mut spec = gallery_spec(GallerySurface::Neutral, 360.0);
     spec.blocks.push(gallery(
         GalleryItem::Head {
-            glyph: 0xe7e8,
-            tone: crate::flyout_detail::gallery_tones(is_dark).blue,
+            glyph: AWAKE_GLYPH,
+            tone: crate::flyout_detail::gallery_tones(is_dark).accent,
             title: loc::t(loc::Key::WidgetAwake).to_owned(),
             right: None,
             select: None,
         },
         16.0,
     ));
+    if let Some(seconds) = snapshot.remaining_secs.filter(|_| active) {
+        spec.blocks.push(FlyoutBlock::Hero {
+            value: countdown_clock(seconds),
+            caption: None,
+            right_meta: None,
+            centered: true,
+            large: true,
+        });
+    }
     spec.blocks.push(gallery(
         GalleryItem::SelectRow {
             label: loc::t(loc::Key::AwakeDuration).to_owned(),

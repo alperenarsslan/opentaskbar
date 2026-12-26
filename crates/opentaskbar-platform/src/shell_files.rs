@@ -291,6 +291,20 @@ pub fn classify_result(hr: i32, aborted: bool) -> FileOperationOutcome {
     }
 }
 
+/// `FOF_NOCONFIRMATION` answers "yes" to the replace prompt, so without the
+/// rename flag a same-named file at the destination would be overwritten silently.
+fn operation_flags(ui: UIOption) -> u16 {
+    let mut flags = FOF_ALLOWUNDO
+        | FOF_RENAMEONCOLLISION
+        | windows_sys::Win32::UI::Shell::FOF_NOCONFIRMATION as u16
+        | FOF_NOCONFIRMMKDIR;
+    if ui == UIOption::OnlyErrorDialogs {
+        // AllDialogs keeps the progress UI; OnlyErrorDialogs suppresses it.
+        flags |= windows_sys::Win32::UI::Shell::FOF_SILENT as u16;
+    }
+    flags
+}
+
 fn shell_operation(
     operation: u32,
     from: &[String],
@@ -311,13 +325,6 @@ fn shell_operation(
     } else {
         double_nul(to)
     };
-    let mut flags = FOF_ALLOWUNDO
-        | windows_sys::Win32::UI::Shell::FOF_NOCONFIRMATION as u16
-        | windows_sys::Win32::UI::Shell::FOF_NOCONFIRMMKDIR as u16;
-    if ui == UIOption::OnlyErrorDialogs {
-        // AllDialogs keeps the progress UI; OnlyErrorDialogs suppresses it.
-        flags |= windows_sys::Win32::UI::Shell::FOF_SILENT as u16;
-    }
     let mut op: windows_sys::Win32::UI::Shell::SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
     op.hwnd = std::ptr::null_mut();
     op.wFunc = operation;
@@ -327,7 +334,7 @@ fn shell_operation(
     } else {
         to_w.as_ptr()
     };
-    op.fFlags = flags;
+    op.fFlags = operation_flags(ui);
     let hr = unsafe { windows_sys::Win32::UI::Shell::SHFileOperationW(&mut op) };
     classify_result(hr, op.fAnyOperationsAborted != 0)
 }

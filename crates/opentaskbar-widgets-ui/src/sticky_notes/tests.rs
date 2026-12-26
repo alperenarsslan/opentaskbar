@@ -272,6 +272,21 @@ fn panel_adds_edits_renames_reorders_and_deletes() {
 }
 
 #[test]
+fn checklist_tab_retains_existing_notes_and_keeps_edit_actions_separate() {
+    let mut book = NoteBook::default();
+    book.add("List").unwrap();
+    let panel = NotesPanel::default();
+    let spec = panel.spec(&book, true);
+    assert!(
+        matches!(&spec.blocks[1], FlyoutBlock::SegmentedTabs {items, disabled:false}
+        if items[0].0 == crate::local_widgets::TEXT_NOTES_TAB && !items[0].2 && items[1].0 == crate::local_widgets::CHECKLIST_TAB && items[1].2)
+    );
+    assert!(spec.blocks.iter().any(
+        |b| matches!(b, FlyoutBlock::GlyphActionRow {id: NOTE_BASE,title,..} if title == "List")
+    ));
+}
+
+#[test]
 fn panel_spec_heads_the_note_with_its_title_and_lists_items_as_checks() {
     let path = temp_file("spec");
     let mut service = NoteService::with_path(path.clone());

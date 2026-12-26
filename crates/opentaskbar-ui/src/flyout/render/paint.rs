@@ -28,7 +28,7 @@ impl FlyoutState<'_> {
         }
     }
 
-    pub(crate) fn paint_surface(&mut self, d2d: &mut DcD2d, w: i32, h: i32, has_dcomp_fg: bool) {
+    pub(crate) fn paint_surface(&mut self, d2d: &mut DcD2d, w: i32, h: i32, alpha_surface: bool) {
         let dpi = self.dpi;
         let sf = |v: f32| v * dpi;
         let s = |v: f32| (v * dpi).round() as i32;
@@ -60,8 +60,12 @@ impl FlyoutState<'_> {
             .background
                 == opentaskbar_core::settings::SurfaceBackground::TrueBlack;
         let is_dark = self.is_dark || true_black;
-        let border = self.border;
-        let use_spatial_glass = has_dcomp_fg && border.glass_config.enabled;
+        let mut border = self.border;
+        let use_spatial_glass =
+            alpha_surface && !self.hwnd.is_null() && border.glass_config.enabled;
+        // A native GDI blit presents premultiplied RGB without compositing its alpha.
+        // Only a live backdrop or an alpha-aware preview can display the glass tint.
+        border.glass_mode &= alpha_surface && border.glass_config.enabled;
         let focused_id = self
             .keyboard_index
             .and_then(|index| self.targets.get(index))
@@ -93,6 +97,7 @@ impl FlyoutState<'_> {
         let strip_content_w_px = self.strip_content_w_px;
         let process_bounds = self.process_bounds;
         let process_scroll_y = self.process_scroll_y;
+        let calendar_offset = self.calendar_scroll.offset();
         let spatial_glass = &mut self.spatial_glass;
         let icon_bitmaps = &mut self.icon_bitmaps;
         let screen_time_anim = self.screen_time_anim.as_deref();
@@ -100,7 +105,13 @@ impl FlyoutState<'_> {
         let tooltip_fit = &mut self.tray_ui.tooltip;
         let _ = self.shadow_rings;
 
-        let pal = opentaskbar_design::active_palette_with_border(is_dark, Some(border.rgb));
+        let mut pal = opentaskbar_design::active_palette(is_dark);
+        if use_spatial_glass && border.glass_config.frosted.is_some() {
+            // The frosted body lets more of the backdrop through than the stock palette
+            // expects from its secondary text.
+            pal.text_secondary = FrostedBody::secondary_ink(is_dark);
+        }
+        let pal = pal;
         // Theme packs / editor tokens tint glass cards and hovers with the live palette;
         // the stock theme keeps the neutral white veils below.
         let themed = opentaskbar_design::theme::has_active_theme_customization();
@@ -141,7 +152,7 @@ impl FlyoutState<'_> {
             d2d_rgba(pal.hover, 1.0)
         };
         let border_col = d2d_rgba(pal.border_rgb, if is_dark { 0.85 } else { 1.0 });
-        let subtle_border = d2d_rgba(pal.border_rgb, if is_dark { 0.55 } else { 0.85 });
+        let subtle_border = d2d_rgba(pal.text_primary, if is_dark { 0.12 } else { 0.08 });
         let accent = d2d_rgba(pal.widget_accent, 1.0);
         let interaction_accent = d2d_rgba(pal.accent, 1.0);
         let sel_fill = d2d_rgba(pal.selected_fill, 1.0);
@@ -249,7 +260,7 @@ impl FlyoutState<'_> {
         let danger_fg = d2d_rgba(pal.danger_fg, 1.0);
         let sep_col = d2d_rgba(pal.sep_rgb, if is_dark { 0.85 } else { 1.0 });
         let scroll_col = d2d_rgba(pal.text_secondary, 0.45);
-        let track_col = d2d_rgba(pal.border_rgb, 1.0);
+        let track_col = d2d_rgba(pal.text_primary, if is_dark { 0.14 } else { 0.09 });
         let thumb_core = d2d_rgba((0xff, 0xff, 0xff), 1.0);
         let thumb_halo = d2d_rgba(pal.widget_accent, 0.22);
 
@@ -264,6 +275,46 @@ impl FlyoutState<'_> {
             let hf_win = h as f32;
             let content_w = (w - pad - right_pad).max(s(120.0));
             let content_wf = content_w as f32;
+            let control_bg = |hot: f32| {
+                d2d_rgba(
+                    pal.text_primary,
+                    if is_dark { 0.11 } else { 0.065 } + 0.05 * hot,
+                )
+            };
+            let draw_control =
+                |d2d: &mut DcD2d, top: f32, glyph: char, ratio: f32, enabled: bool, id: u32| {
+                    let h = sf(CONTROL_HEIGHT);
+                    let (l, r) = control_slider_bounds(pad, content_w, dpi);
+                    let ink = if enabled {
+                        interaction_accent
+                    } else {
+                        muted_fg
+                    };
+                    d2d.fill_rrect(
+                        pad_f,
+                        top,
+                        pad_f + content_wf,
+                        top + h,
+                        h * 0.5,
+                        control_bg(hover_t(id)),
+                    );
+                    d2d.draw_glyph(
+                        glyph,
+                        d2d_rect(pad_f, top, pad_f + h, top + h),
+                        sf(17.0),
+                        ink,
+                    );
+                    draw_panel_slider(
+                        d2d,
+                        l as f32,
+                        (r - l) as f32,
+                        top + h * 0.5,
+                        if enabled { ratio } else { 0.0 },
+                        dpi,
+                        ink,
+                        track_col,
+                    );
+                };
             let mut team_b_ctx = super::team_b::TeamBPaintCtx::new(
                 dpi,
                 is_dark,
@@ -304,7 +355,7 @@ impl FlyoutState<'_> {
                     &pal,
                     atmosphere,
                 );
-            } else if use_spatial_glass {
+            } else if alpha_surface {
                 d2d.clear(d2d_rgba((0, 0, 0), 0.0));
                 d2d.fill_rrect(0.0, 0.0, wf, hf_win, sf(14.0), surface_c);
             } else {
@@ -387,50 +438,14 @@ impl FlyoutState<'_> {
             // Header title + optional subtitle. Reserve a right-hand pocket only for
             // Prayer motifs (Clock and Weather render beside the hero).
             let has_header_motif = matches!(spec.atmosphere, Some(SurfaceAtmosphere::Prayer(_)));
-            let header_action = spec.blocks.iter().find_map(|block| match block {
-                FlyoutBlock::HeaderAction { id, glyph, label } => Some((*id, *glyph, label)),
-                _ => None,
-            });
             let dir = crate::direction::direction();
             let header_right = if has_header_motif {
                 wf - sf(54.0)
-            } else if header_action.is_some() {
-                wf - pad_f - sf(30.0)
             } else {
                 wf - pad_f - cell_width
             };
             let (header_l, header_r) =
                 crate::direction::mirror_span(dir, 0.0, wf, pad_f, header_right);
-            if let Some((id, glyph, _)) = header_action {
-                let rect = header_action_rect(w, pad, dpi);
-                let active = hovered_id.or(focused_id) == Some(id);
-                // A resting chip keeps the header action (e.g. the grid/list
-                // switch) visible as a control instead of appearing only on
-                // hover; hovering or focusing deepens it.
-                d2d.fill_rrect_bordered(
-                    rect.left as f32,
-                    rect.top as f32,
-                    rect.right as f32,
-                    rect.bottom as f32,
-                    sf(7.0),
-                    if active { hover_bg } else { card_bg },
-                    if active { subtle_border } else { border_col },
-                    sf(1.0),
-                );
-                if let Some(glyph) = char::from_u32(u32::from(glyph)) {
-                    d2d.draw_glyph(
-                        glyph,
-                        d2d_rect(
-                            rect.left as f32,
-                            rect.top as f32,
-                            rect.right as f32,
-                            rect.bottom as f32,
-                        ),
-                        sf(14.0),
-                        if active { text_fg } else { muted_fg },
-                    );
-                }
-            }
             if !spec.title.is_empty() {
                 d2d.draw_text(
                     &spec.title,
@@ -443,33 +458,6 @@ impl FlyoutState<'_> {
                 );
                 let action_label: Option<std::borrow::Cow<'_, str>> =
                     spec.blocks.iter().find_map(|block| match block {
-                        FlyoutBlock::AppRow {
-                            identity,
-                            pin_id,
-                            stop_id,
-                            close_id,
-                            pinned,
-                            ..
-                        } => {
-                            let active = hovered_id.or(focused_id);
-                            let is_tray_row = identity.is_some() || stop_id.is_some();
-                            if active == Some(*pin_id) && is_tray_row {
-                                Some(std::borrow::Cow::Borrowed(loc::t(if *pinned {
-                                    "UnpinTrayIcon"
-                                } else {
-                                    "PinTrayIcon"
-                                })))
-                            } else if active.is_some() && active == *stop_id {
-                                Some(std::borrow::Cow::Borrowed(loc::t(loc::Key::Terminate)))
-                            } else if is_tray_row && active.is_some() && active == *close_id {
-                                Some(std::borrow::Cow::Borrowed(loc::t(loc::Key::CloseWindow)))
-                            } else {
-                                None
-                            }
-                        }
-                        FlyoutBlock::HeaderAction { id, label, .. } => (hovered_id.or(focused_id)
-                            == Some(*id))
-                        .then_some(std::borrow::Cow::Borrowed(label.as_str())),
                         FlyoutBlock::QuoteRow { pin_id, pinned, .. } => {
                             let active = hovered_id.or(focused_id);
                             (active == Some(*pin_id)).then(|| {
@@ -762,18 +750,6 @@ impl FlyoutState<'_> {
                             crate::direction::mirror_span(dir, pad_f, pad_f + content_wf, l, r)
                         };
                         let (well_l, well_r) = m_hero(pad_f, pad_f + well);
-                        let well_fill = d2d_rgba(icon_rgb, if is_dark { 0.16 } else { 0.13 });
-                        let well_stroke = d2d_rgba(icon_rgb, if is_dark { 0.34 } else { 0.28 });
-                        d2d.fill_rrect_bordered(
-                            well_l,
-                            yf,
-                            well_r,
-                            yf + well,
-                            sf(12.0),
-                            well_fill,
-                            well_stroke,
-                            1.0,
-                        );
                         let drew_brand = brand_logo.is_some_and(|(path, _)| {
                             let inset = sf(10.0);
                             d2d.draw_brand_path(
@@ -809,9 +785,12 @@ impl FlyoutState<'_> {
                                 let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E706}');
                                 d2d.draw_glyph(
                                     ch,
-                                    d2d_rect(well_l, yf, well_r, yf + well),
-                                    sf(22.0),
-                                    d2d_rgba(icon_rgb, 1.0),
+                                    {
+                                        let (l, r) = m_hero(pad_f, pad_f + sf(16.0));
+                                        d2d_rect(l, yf, r, yf + well)
+                                    },
+                                    sf(16.0),
+                                    text_fg,
                                 );
                             }
                         }
@@ -839,7 +818,8 @@ impl FlyoutState<'_> {
                                 }
                                 chosen
                             });
-                        let raw_text_l = pad_f + well + sf(12.0);
+                        let raw_text_l =
+                            pad_f + if is_finance_glyph { well } else { sf(16.0) } + sf(8.0);
                         let raw_text_r =
                             (pad_f + content_wf - right_w - art_reserve).max(raw_text_l + sf(40.0));
                         let raw_value_l = raw_text_r;
@@ -892,6 +872,7 @@ impl FlyoutState<'_> {
                     FlyoutBlock::CalendarGrid {
                         year,
                         month,
+                        weeks,
                         today,
                         selected,
                         view,
@@ -902,6 +883,7 @@ impl FlyoutState<'_> {
                         marked_cells,
                         note_cells,
                         ics_cells,
+                        labels,
                         ..
                     } if is_team_b => {
                         super::team_b::paint_team_b_calendar_grid(
@@ -910,6 +892,8 @@ impl FlyoutState<'_> {
                             &mut y,
                             *year,
                             *month,
+                            *weeks,
+                            calendar_offset,
                             *today,
                             *selected,
                             *view,
@@ -920,11 +904,13 @@ impl FlyoutState<'_> {
                             *marked_cells,
                             *note_cells,
                             *ics_cells,
+                            labels,
                         );
                     }
                     FlyoutBlock::CalendarGrid {
                         year,
                         month,
+                        weeks,
                         today,
                         selected,
                         view,
@@ -937,6 +923,7 @@ impl FlyoutState<'_> {
                         marked_cells,
                         note_cells,
                         ics_cells,
+                        labels,
                     } => {
                         let nav_h = s(30.0);
                         let nav_hf = nav_h as f32;
@@ -1052,7 +1039,7 @@ impl FlyoutState<'_> {
                             CalendarView::Days => {
                                 // Weekday headers follow the user's culture (`FirstDayOfWeek`).
                                 let cell_w = content_w / 7;
-                                let first_day = telemetry::first_day_of_week();
+                                let first_day = weeks.first_weekday();
                                 let cal_dir = crate::direction::direction();
                                 let order = calendar_weekday_order(first_day);
                                 for (i, &dow_idx) in order.iter().enumerate() {
@@ -1074,8 +1061,6 @@ impl FlyoutState<'_> {
                                 }
                                 y += s(20.0);
 
-                                let grid =
-                                    telemetry::CalendarGridInfo::new(*year, *month, first_day);
                                 let cell_h = s(32.0);
                                 let cell_r = sf(8.0);
 
@@ -1084,8 +1069,10 @@ impl FlyoutState<'_> {
                                     let col =
                                         crate::direction::grid_col(cal_dir, (cell % 7) as usize, 7)
                                             as i32;
-                                    let ((cy, cm, cd), in_month) =
-                                        grid.cell_date(*year, *month, cell);
+                                    let Some((cy, cm, cd)) = weeks.date(cell as u32) else {
+                                        continue;
+                                    };
+                                    let in_month = (cy, cm) == (*year, *month);
                                     let is_today = (cy, cm, cd) == *today;
                                     let is_sel = selected.is_some_and(|sel| sel == (cy, cm, cd))
                                         && !is_today;
@@ -1145,6 +1132,31 @@ impl FlyoutState<'_> {
                                         fg,
                                         true,
                                     );
+                                    if in_month && let Some(label) = labels.get(cd as usize - 1) {
+                                        if !label.badge.is_empty() {
+                                            d2d.draw_text(
+                                                label.badge,
+                                                d2d_rect(r - sf(12.0), t, r, t + sf(13.0)),
+                                                sf(9.0),
+                                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                                TextAlign::Center,
+                                                fg,
+                                                false,
+                                            );
+                                        }
+                                        if label.highlighted {
+                                            d2d.fill_circle(
+                                                l + sf(5.0),
+                                                t + sf(5.0),
+                                                sf(2.0),
+                                                if is_today {
+                                                    primary_fg
+                                                } else {
+                                                    interaction_accent
+                                                },
+                                            );
+                                        }
+                                    }
                                     let has_note = note_cells & (1 << cell) != 0;
                                     let has_rem = marked_cells & (1 << cell) != 0;
                                     let dot_y = b - sf(3.8);
@@ -1274,7 +1286,7 @@ impl FlyoutState<'_> {
                         ratio,
                         muted,
                         mute_id,
-                        slider_id: _,
+                        slider_id,
                         icon,
                         compact,
                     } => {
@@ -1400,19 +1412,13 @@ impl FlyoutState<'_> {
                             let has_picker = audio_slider_has_picker(*mute_id);
                             let picker_hot = has_picker
                                 && (hovered_id == Some(picker_id) || focused_id == Some(picker_id));
-                            d2d.fill_rrect_bordered(
+                            d2d.fill_rrect(
                                 pad_f,
                                 well_t,
                                 pad_f + content_wf,
                                 well_t + well_h,
-                                pill_r,
-                                if picker_hot { hover_bg } else { well_bg },
-                                if picker_hot {
-                                    border_col
-                                } else {
-                                    subtle_border
-                                },
-                                1.0,
+                                well_h * 0.5,
+                                control_bg(if picker_hot { 1.0 } else { 0.0 }),
                             );
                             let text_r = if has_picker {
                                 pad_f + content_wf - sf(28.0)
@@ -1443,7 +1449,15 @@ impl FlyoutState<'_> {
                             }
 
                             let row_t = yf + sf(70.0);
-                            let row_h = sf(34.0);
+                            let row_h = sf(CONTROL_HEIGHT);
+                            d2d.fill_rrect(
+                                pad_f,
+                                row_t,
+                                pad_f + content_wf - sf(AUDIO_OUTPUT_W_DIPS),
+                                row_t + row_h,
+                                row_h * 0.5,
+                                control_bg(hover_t(*slider_id)),
+                            );
                             let mute_sz = sf(AUDIO_DEVICE_MUTE_DIPS);
                             let mute_t = row_t + (row_h - mute_sz) * 0.5;
                             if mute_hov {
@@ -1529,40 +1543,19 @@ impl FlyoutState<'_> {
                         supported,
                         unavailable_hint,
                     } => {
-                        let card_h = if *supported { s(64.0) } else { s(54.0) };
-                        let card_hf = card_h as f32;
-                        d2d.fill_rrect_bordered(
-                            pad_f,
-                            yf,
-                            pad_f + content_wf,
-                            yf + card_hf,
-                            card_r,
-                            card_bg,
-                            subtle_border,
-                            1.0,
-                        );
                         let icon_sz = sf(20.0);
                         let icon_l = pad_f + sf(10.0);
                         let icon_t = yf + sf(7.0);
-                        let icon_bg = if *supported {
-                            d2d_rgba(pal.accent, if is_dark { 0.18 } else { 0.13 })
-                        } else {
-                            d2d_rgba(pal.text_secondary, if is_dark { 0.14 } else { 0.12 })
-                        };
-                        d2d.fill_rrect(
-                            icon_l,
-                            icon_t,
-                            icon_l + icon_sz,
-                            icon_t + icon_sz,
-                            sf(6.0),
-                            icon_bg,
-                        );
                         let mon_glyph = if *is_internal { '\u{E7F8}' } else { '\u{E7F4}' };
                         d2d.draw_glyph(
                             mon_glyph,
                             d2d_rect(icon_l, icon_t, icon_l + icon_sz, icon_t + icon_sz),
-                            sf(11.0),
-                            if *supported { accent } else { muted_fg },
+                            sf(15.0),
+                            if *supported {
+                                interaction_accent
+                            } else {
+                                muted_fg
+                            },
                         );
 
                         let val_l = pad_f + content_wf - sf(52.0);
@@ -1621,36 +1614,7 @@ impl FlyoutState<'_> {
                         );
 
                         if *supported {
-                            let row_top_f = yf + sf(32.0);
-                            let row_h_f = sf(26.0);
-                            d2d.draw_glyph(
-                                '\u{E706}',
-                                d2d_rect(
-                                    pad_f + sf(10.0),
-                                    row_top_f,
-                                    pad_f + sf(30.0),
-                                    row_top_f + row_h_f,
-                                ),
-                                sf(12.5),
-                                muted_fg,
-                            );
-                            let slider_l = pad_f + sf(36.0);
-                            let slider_w = (pad_f + content_wf - sf(10.0) - slider_l).max(sf(40.0));
-                            let slider_hot_t = hover_t(*slider_id);
-                            draw_slider_track(
-                                d2d,
-                                slider_l,
-                                slider_w,
-                                row_top_f + sf(13.0),
-                                *ratio,
-                                slider_hot_t,
-                                dpi,
-                                track_col,
-                                accent,
-                                accent,
-                                thumb_core,
-                                thumb_halo,
-                            );
+                            draw_control(d2d, yf + sf(32.0), '\u{E706}', *ratio, true, *slider_id);
                         } else if let Some(hint) = unavailable_hint.as_deref() {
                             d2d.draw_glyph(
                                 '\u{E706}',
@@ -2718,7 +2682,13 @@ impl FlyoutState<'_> {
                             );
                         }
                         let text_l = pad_f + sf(22.0) + sf(9.0);
-                        let val_w = sf(78.0);
+                        let val_w = (d2d.measure_text_width(
+                            value,
+                            sf(12.0),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            true,
+                        ) + sf(8.0))
+                        .clamp(sf(32.0), content_wf * 0.45);
                         let mid_r = (pad_f + content_wf - val_w).max(text_l + sf(40.0));
                         let combined = match detail {
                             Some(d) if !d.is_empty() => format!("{label} · {d}"),
@@ -3014,8 +2984,8 @@ impl FlyoutState<'_> {
                             let cell_w = (cell_r - cell_l).max(0.0);
                             if let Some(share) = row.share.filter(|s| s.is_finite() && *s > 0.0) {
                                 let bar_w = (cell_w * share.clamp(0.0, 1.0)).max(sf(2.0));
-                                let bar_t = cy + sf(9.5);
-                                let bar_b = cy + row_h - sf(9.5);
+                                let bar_t = cy + row_h - sf(4.0);
+                                let bar_b = cy + row_h - sf(2.0);
                                 d2d.fill_rrect(
                                     cell_l,
                                     bar_t,
@@ -3491,37 +3461,16 @@ impl FlyoutState<'_> {
                         let tile_wf = tile_w as f32;
                         let btn_h = sf(QUICK_TILE_BUTTON_DIPS);
                         let more_w = sf(QUICK_TILE_MORE_W_DIPS);
-                        let tile_r = sf(9.0);
-                        let active_fill = if is_dark {
-                            d2d_rgba((0x34, 0x47, 0x60), 1.0)
-                        } else {
-                            sel_fill
+                        let tile_r = btn_h * 0.5;
+                        let active_fill = team_b_ctx.accent_color(pal.accent, 1.0);
+                        let active_hover = team_b_ctx.accent_color(pal.accent, 0.86);
+                        let active_fg = team_b_ctx.on_fill_fg(pal.accent);
+                        let active_bd = D2D1_COLOR_F {
+                            a: 0.32,
+                            ..active_fg
                         };
-                        let active_hover = if is_dark {
-                            d2d_rgba((0x41, 0x57, 0x75), 1.0)
-                        } else {
-                            sel_fill
-                        };
-                        let active_bd = if is_dark {
-                            d2d_rgba((0x82, 0xb4, 0xff), 0.46)
-                        } else {
-                            sel_stroke
-                        };
-                        let active_fg = if is_dark {
-                            d2d_rgba((0xa6, 0xcb, 0xff), 1.0)
-                        } else {
-                            sel_fg
-                        };
-                        let idle_fill = if is_dark {
-                            d2d_rgba((0xff, 0xff, 0xff), 0.022)
-                        } else {
-                            card_bg
-                        };
-                        let idle_hover = if is_dark {
-                            d2d_rgba((0xff, 0xff, 0xff), 0.078)
-                        } else {
-                            hover_bg
-                        };
+                        let idle_fill = control_bg(0.0);
+                        let idle_hover = control_bg(1.0);
 
                         for (index, tile) in tiles.iter().enumerate() {
                             let (left_px, top_px) =
@@ -3545,9 +3494,7 @@ impl FlyoutState<'_> {
 
                             if tile.more_id.is_some() {
                                 let split_x = (r - more_w).max(l + sf(24.0));
-                                d2d.fill_rrect_bordered(
-                                    l, t, r, b, tile_r, base_fill, base_bd, 1.0,
-                                );
+                                d2d.fill_rrect(l, t, r, b, tile_r, base_fill);
                                 if main_hot {
                                     d2d.fill_rrect(
                                         l + 1.0,
@@ -3556,7 +3503,7 @@ impl FlyoutState<'_> {
                                         b - 1.0,
                                         tile_r - 1.0,
                                         if tile.active {
-                                            active_hover
+                                            d2d_rgba(pal.text_primary, 0.12)
                                         } else {
                                             idle_hover
                                         },
@@ -3570,13 +3517,20 @@ impl FlyoutState<'_> {
                                         b - 1.0,
                                         tile_r - 1.0,
                                         if tile.active {
-                                            active_hover
+                                            d2d_rgba(pal.text_primary, 0.12)
                                         } else {
                                             idle_hover
                                         },
                                     );
                                 }
-                                d2d.draw_line(split_x, t + 1.0, split_x, b - 1.0, base_bd, 1.0);
+                                d2d.draw_line(
+                                    split_x,
+                                    t + sf(9.0),
+                                    split_x,
+                                    b - sf(9.0),
+                                    base_bd,
+                                    1.0,
+                                );
                                 let ch =
                                     char::from_u32(u32::from(tile.glyph)).unwrap_or('\u{E713}');
                                 d2d.draw_glyph(ch, d2d_rect(l, t, split_x, b), sf(20.0), icon_fg);
@@ -3594,7 +3548,7 @@ impl FlyoutState<'_> {
                                 } else {
                                     idle_fill
                                 };
-                                d2d.fill_rrect_bordered(l, t, r, b, tile_r, fill, base_bd, 1.0);
+                                d2d.fill_rrect(l, t, r, b, tile_r, fill);
                                 let ch =
                                     char::from_u32(u32::from(tile.glyph)).unwrap_or('\u{E713}');
                                 d2d.draw_glyph(ch, d2d_rect(l, t, r, b), sf(20.0), icon_fg);
@@ -3618,7 +3572,7 @@ impl FlyoutState<'_> {
                         y += total_h;
                     }
                     FlyoutBlock::InlineSlider {
-                        id: _,
+                        id,
                         glyph,
                         label,
                         value_text,
@@ -3648,33 +3602,9 @@ impl FlyoutState<'_> {
                             if *enabled { text_fg } else { muted_fg },
                             true,
                         );
-                        let row_t = yf + sf(24.0);
-                        let row_h = sf(24.0);
                         let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E706}');
-                        d2d.draw_glyph(
-                            ch,
-                            d2d_rect(pad_f, row_t, pad_f + sf(22.0), row_t + row_h),
-                            sf(18.0),
-                            if *enabled { text_fg } else { muted_fg },
-                        );
-                        let slider_l = pad_f + sf(28.0);
-                        let slider_w = (pad_f + content_wf - slider_l).max(sf(40.0));
-                        let fill_c = if *enabled {
-                            interaction_accent
-                        } else {
-                            muted_fg
-                        };
-                        draw_panel_slider(
-                            d2d,
-                            slider_l,
-                            slider_w,
-                            row_t + row_h * 0.5,
-                            if *enabled { *ratio } else { 0.0 },
-                            dpi,
-                            fill_c,
-                            track_col,
-                        );
-                        y += s(52.0);
+                        draw_control(d2d, yf + sf(24.0), ch, *ratio, *enabled, *id);
+                        y += block_h;
                     }
                     FlyoutBlock::RadioHeader {
                         back_id,
@@ -3731,10 +3661,8 @@ impl FlyoutState<'_> {
                             hovered_id == Some(*toggle_id) || focused_id == Some(*toggle_id);
                         let track_fill = if *enabled {
                             d2d_rgba(*tone_rgb, 1.0)
-                        } else if is_dark {
-                            d2d_rgba((0x66, 0x70, 0x7c), 1.0)
                         } else {
-                            d2d_rgba((0x9a, 0xa3, 0xb0), 1.0)
+                            d2d_rgba(pal.switch_off, 1.0)
                         };
                         d2d.fill_rrect(sw_l, sw_t, sw_l + sw_w, sw_t + sw_h, sw_r, track_fill);
                         if sw_hot {
@@ -4123,159 +4051,6 @@ impl FlyoutState<'_> {
                         }
                         y += h + s(4.0);
                     }
-                    FlyoutBlock::AppRow {
-                        id,
-                        identity,
-                        title,
-                        icon,
-                        pin_id,
-                        pinned,
-                        stop_id,
-                        close_id,
-                    } => {
-                        let [app, pin, stop, close] = app_row_targets_for(
-                            pad,
-                            pad + content_w,
-                            y,
-                            dpi,
-                            stop_id.is_some(),
-                            close_id.is_some(),
-                        );
-                        let row_hovered = hovered_id == Some(*id)
-                            || focused_id == Some(*id)
-                            || hovered_id == Some(*pin_id)
-                            || (*stop_id).is_some_and(|sid| hovered_id == Some(sid))
-                            || (*close_id).is_some_and(|cid| hovered_id == Some(cid));
-                        if row_hovered {
-                            // The hover pill bleeds 4 DIP into the side margins so the
-                            // icon and the action pills stay aligned with the header.
-                            d2d.fill_rrect(
-                                app.left as f32 - sf(4.0),
-                                yf,
-                                close.right as f32 + sf(4.0),
-                                app.bottom as f32,
-                                pill_r,
-                                hover_bg,
-                            );
-                        }
-                        let is_text_only_row =
-                            identity.is_none() && stop_id.is_none() && icon.is_none();
-                        let icon_size = sf(22.0);
-                        let icon_x = app.left as f32;
-                        let icon_y = yf + ((app.bottom - y) as f32 - icon_size) * 0.5;
-                        if let Some(icon) = icon {
-                            icon_bitmaps.draw_revision_icon(
-                                d2d,
-                                icon.width,
-                                icon.height,
-                                &icon.bgra,
-                                d2d_rect(icon_x, icon_y, icon_x + icon_size, icon_y + icon_size),
-                            );
-                        } else if !is_text_only_row {
-                            d2d.draw_glyph(
-                                '\u{E81E}',
-                                d2d_rect(icon_x, icon_y, icon_x + icon_size, icon_y + icon_size),
-                                sf(15.0),
-                                muted_fg,
-                            );
-                        }
-                        let text_left = if is_text_only_row {
-                            app.left as f32 + sf(4.0)
-                        } else {
-                            app.left as f32 + sf(32.0)
-                        };
-                        let text_right = if is_text_only_row && !row_hovered {
-                            if *pinned {
-                                pin.left as f32 - sf(6.0)
-                            } else {
-                                close.right as f32 - sf(4.0)
-                            }
-                        } else {
-                            app.right as f32 - sf(6.0)
-                        };
-                        d2d.draw_text(
-                            title,
-                            d2d_rect(text_left, yf, text_right, app.bottom as f32),
-                            sf(12.5),
-                            // NORMAL (400), not MEDIUM: the 500-weight Inter
-                            // face is the one that resolves to symbol-like
-                            // glyphs on Windows 10 (issue #424); 400 is the
-                            // face that renders correctly there.
-                            DWRITE_FONT_WEIGHT_NORMAL,
-                            TextAlign::Start,
-                            text_fg,
-                            false,
-                        );
-
-                        for (btn_id, rect, glyph, selected, fill, ink) in [
-                            (
-                                Some(*pin_id),
-                                pin,
-                                if *pinned { '\u{E718}' } else { '\u{E840}' },
-                                *pinned,
-                                sel_fill,
-                                sel_fg,
-                            ),
-                            // Stop is the explicit force-terminate action. It uses the
-                            // Power glyph (same as the "Terminate" context-menu icon)
-                            // on a danger (red) fill so it reads as destructive at a
-                            // glance, distinct from the graceful-close X beside it.
-                            (*stop_id, stop, '\u{E7E8}', false, danger_bg, danger_fg),
-                            (
-                                *close_id,
-                                close,
-                                '\u{E711}',
-                                false,
-                                if identity.is_none() && stop_id.is_none() {
-                                    danger_bg
-                                } else {
-                                    hover_bg
-                                },
-                                if identity.is_none() && stop_id.is_none() {
-                                    danger_fg
-                                } else {
-                                    text_fg
-                                },
-                            ),
-                        ] {
-                            let Some(btn_id) = btn_id else { continue };
-                            if is_text_only_row && !row_hovered && !selected {
-                                continue;
-                            }
-                            let active = hovered_id == Some(btn_id) || focused_id == Some(btn_id);
-                            // 30x30 DIP pill: full target width, 6 DIP vertical inset
-                            // inside the 42 DIP row. Stop uses the danger (red) fill;
-                            // graceful close stays neutral.
-                            let inset = sf(6.0);
-                            if active || selected {
-                                d2d.fill_rrect(
-                                    rect.left as f32,
-                                    yf + inset,
-                                    rect.right as f32,
-                                    rect.bottom as f32 - inset,
-                                    sf(7.0),
-                                    fill,
-                                );
-                            }
-                            d2d.draw_glyph(
-                                glyph,
-                                d2d_rect(
-                                    rect.left as f32,
-                                    yf,
-                                    rect.right as f32,
-                                    rect.bottom as f32,
-                                ),
-                                if *stop_id == Some(btn_id) {
-                                    sf(13.0)
-                                } else {
-                                    sf(12.0)
-                                },
-                                if active || selected { ink } else { muted_fg },
-                            );
-                        }
-                        y = app.bottom + s(3.0);
-                    }
-                    FlyoutBlock::HeaderAction { .. } => {}
                     FlyoutBlock::TrayIconGrid(cells) => {
                         let grid = tray_grid_metrics_px(cells.len(), content_w, dpi);
                         for (index, cell) in cells.iter().enumerate() {
@@ -4468,49 +4243,26 @@ impl FlyoutState<'_> {
                                 tone,
                                 ..
                             } = button;
-                            let (offset, bw) = if peer_actions {
-                                peer_button_bounds(buttons, i, content_w, dpi)
-                            } else {
-                                (i as i32 * (bw + gap), bw)
-                            };
-                            let left = (pad + offset) as f32;
+                            let left = (pad + i as i32 * (bw + gap)) as f32;
                             let bwf = bw as f32;
                             let pad_x = sf(if peer_actions { 10.0 } else { 12.0 })
                                 .min((bwf - sf(8.0)).max(0.0) * 0.5);
                             let hovered =
                                 !*disabled && (hovered_id == Some(*id) || focused_id == Some(*id));
-                            let stopwatch_tint = stopwatch_dial
-                                .filter(|_| *primary && !*disabled && tone.is_none())
-                                .map(|(_, sky, _)| sky.accent);
                             let alpha = if *disabled { 0.45 } else { 1.0 };
-                            let (fill, bd, fg) = if let Some(rgb) = tone {
-                                let rgb = system_ink.unwrap_or(*rgb);
-                                if *primary {
-                                    let luma = 0.299 * f32::from(rgb.0)
-                                        + 0.587 * f32::from(rgb.1)
-                                        + 0.114 * f32::from(rgb.2);
-                                    let ink = if luma > 140.0 {
-                                        (0x18, 0x16, 0x10)
-                                    } else {
-                                        (0xff, 0xff, 0xff)
-                                    };
-                                    let bg_alpha = if *disabled {
-                                        0.45
-                                    } else if hovered {
-                                        0.92
-                                    } else {
-                                        1.0
-                                    };
-                                    (
-                                        d2d_rgba(rgb, bg_alpha),
-                                        d2d_rgba(rgb, bg_alpha),
-                                        d2d_rgba(ink, alpha),
-                                    )
-                                } else {
+                            let fg = if *primary {
+                                team_b_ctx.draw_primary_button(
+                                    d2d,
+                                    (left, yf, left + bwf, yf + hf),
+                                    button.accent_override.or(*tone),
+                                    *disabled,
+                                    hovered,
+                                )
+                            } else {
+                                let (fill, bd, fg) = if let Some(rgb) = tone {
+                                    let rgb = system_ink.unwrap_or(*rgb);
                                     let fill = if hovered {
                                         d2d_rgba(rgb, if is_dark { 0.12 } else { 0.10 })
-                                    } else if is_dark {
-                                        d2d_rgba((255, 255, 255), 0.03)
                                     } else {
                                         card_bg
                                     };
@@ -4519,58 +4271,31 @@ impl FlyoutState<'_> {
                                         d2d_rgba(rgb, if is_dark { 0.28 } else { 0.42 } * alpha),
                                         d2d_rgba(rgb, alpha),
                                     )
-                                }
-                            } else if let Some(tint) = stopwatch_tint {
-                                // Stopwatch Start/Pause wears the mood colour (turquoise
-                                // running, amber paused, blue ready) as a tinted glass pill.
-                                let fill_alpha = match (is_dark, hovered) {
-                                    (true, true) => 0.44,
-                                    (true, false) => 0.32,
-                                    (false, true) => 0.3,
-                                    (false, false) => 0.2,
-                                };
-                                (
-                                    d2d_rgba(tint, fill_alpha),
-                                    d2d_rgba(tint, if is_dark { 0.85 } else { 1.0 }),
-                                    if is_dark { primary_fg } else { text_fg },
-                                )
-                            } else if *primary {
-                                let mut f = if hovered && is_dark {
-                                    d2d_rgba((0x2b, 0x40, 0x61), 1.0)
+                                } else if hovered {
+                                    (hover_bg, border_col, text_fg)
                                 } else {
-                                    primary_fill
+                                    let mut f = card_bg;
+                                    let mut b = subtle_border;
+                                    let mut t = text_fg;
+                                    if *disabled {
+                                        f.a *= 0.45;
+                                        b.a *= 0.45;
+                                        t.a *= 0.45;
+                                    }
+                                    (f, b, t)
                                 };
-                                let mut b = primary_stroke;
-                                let mut t = primary_fg;
-                                if *disabled {
-                                    f.a *= 0.45;
-                                    b.a *= 0.45;
-                                    t.a *= 0.45;
-                                }
-                                (f, b, t)
-                            } else if hovered {
-                                (hover_bg, border_col, text_fg)
-                            } else {
-                                let mut f = card_bg;
-                                let mut b = subtle_border;
-                                let mut t = text_fg;
-                                if *disabled {
-                                    f.a *= 0.45;
-                                    b.a *= 0.45;
-                                    t.a *= 0.45;
-                                }
-                                (f, b, t)
+                                d2d.fill_rrect_bordered(
+                                    left,
+                                    yf,
+                                    left + bwf,
+                                    yf + hf,
+                                    hf * 0.5,
+                                    fill,
+                                    bd,
+                                    border_w,
+                                );
+                                fg
                             };
-                            d2d.fill_rrect_bordered(
-                                left,
-                                yf,
-                                left + bwf,
-                                yf + hf,
-                                pill_r,
-                                fill,
-                                bd,
-                                border_w,
-                            );
                             // A button with a glyph draws it as a small icon before the text,
                             // the pair centred together.
                             if let Some(glyph) =
@@ -4644,43 +4369,25 @@ impl FlyoutState<'_> {
                         let h = s(38.0);
                         let hf = h as f32;
                         let hot = hovered_id == Some(*id) || focused_id == Some(*id);
-                        let (fill, bd, fg) = if *primary {
-                            if is_dark {
-                                (
-                                    d2d_rgba((0xa6, 0xcb, 0xff), if hot { 1.0 } else { 0.94 }),
-                                    d2d_rgba((0xa6, 0xcb, 0xff), 1.0),
-                                    d2d_rgba((0x11, 0x22, 0x38), 1.0),
-                                )
-                            } else {
-                                (
-                                    d2d_rgba(pal.accent, if hot { 0.92 } else { 1.0 }),
-                                    d2d_rgba(pal.accent, 1.0),
-                                    d2d_rgba((0xff, 0xff, 0xff), 1.0),
-                                )
-                            }
-                        } else if is_dark {
-                            (
-                                d2d_rgba((0xff, 0xff, 0xff), if hot { 0.078 } else { 0.031 }),
-                                d2d_rgba((0xff, 0xff, 0xff), 0.09),
-                                text_fg,
+                        let fg = if *primary {
+                            team_b_ctx.draw_primary_button(
+                                d2d,
+                                (pad_f, yf, pad_f + content_wf, yf + hf),
+                                None,
+                                false,
+                                hot,
                             )
                         } else {
-                            (
-                                d2d_rgba((0x00, 0x00, 0x00), if hot { 0.08 } else { 0.04 }),
-                                d2d_rgba((0x00, 0x00, 0x00), if hot { 0.18 } else { 0.12 }),
-                                text_fg,
-                            )
+                            d2d.fill_rrect(
+                                pad_f,
+                                yf,
+                                pad_f + content_wf,
+                                yf + hf,
+                                hf * 0.5,
+                                control_bg(if hot { 1.0 } else { 0.0 }),
+                            );
+                            text_fg
                         };
-                        d2d.fill_rrect_bordered(
-                            pad_f,
-                            yf,
-                            pad_f + content_wf,
-                            yf + hf,
-                            sf(8.0),
-                            fill,
-                            bd,
-                            1.0,
-                        );
                         d2d.draw_text(
                             label,
                             d2d_rect(pad_f + sf(12.0), yf, pad_f + content_wf - sf(12.0), yf + hf),
@@ -5875,7 +5582,7 @@ impl FlyoutState<'_> {
                     }
                     FlyoutBlock::PanelHeader {
                         glyph,
-                        glyph_color,
+                        glyph_color: _,
                         title,
                         subtitle,
                         action_id,
@@ -5890,49 +5597,14 @@ impl FlyoutState<'_> {
                         } else {
                             23.0
                         });
-                        let icon_rgb = system_ink.unwrap_or(*glyph_color);
-                        let icon_sz = sf(20.0);
-                        if let Some(ch) = char::from_u32(u32::from(*glyph)) {
-                            d2d.draw_glyph(
-                                ch,
-                                d2d_rect(pad_f, yf, pad_f + icon_sz, yf + row_h),
-                                sf(20.0),
-                                d2d_rgba(icon_rgb, 1.0),
-                            );
-                        }
                         let right_reserve = if action_id.is_some() { sf(40.0) } else { 0.0 };
-                        let text_l = pad_f + icon_sz + sf(10.0);
-                        let text_r = (pad_f + content_wf - right_reserve).max(text_l + sf(24.0));
-                        if let Some(sub) = subtitle {
-                            d2d.draw_text(
-                                title,
-                                d2d_rect(text_l, yf, text_r, yf + sf(22.0)),
-                                sf(15.82),
-                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                TextAlign::Start,
-                                text_fg,
-                                false,
-                            );
-                            d2d.draw_text(
-                                sub,
-                                d2d_rect(text_l, yf + sf(22.0), text_r, yf + row_h),
-                                sf(11.5),
-                                DWRITE_FONT_WEIGHT_NORMAL,
-                                TextAlign::Start,
-                                muted_fg,
-                                false,
-                            );
-                        } else {
-                            d2d.draw_text(
-                                title,
-                                d2d_rect(text_l, yf, text_r, yf + row_h),
-                                sf(15.82),
-                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                TextAlign::Start,
-                                text_fg,
-                                false,
-                            );
-                        }
+                        team_b_ctx.draw_flyout_header(
+                            d2d,
+                            *glyph,
+                            title,
+                            subtitle.as_deref(),
+                            (pad_f, yf, pad_f + content_wf - right_reserve, yf + row_h),
+                        );
                         if let (Some(aid), Some(ag)) = (action_id, action_glyph) {
                             let btn_sz = sf(34.0);
                             let bl = pad_f + content_wf - btn_sz;
@@ -5981,26 +5653,25 @@ impl FlyoutState<'_> {
                             for (i, tab) in tabs.iter().enumerate() {
                                 let left = (pad + (i as i32) * (col_w + gap)) as f32;
                                 let hov = hovered_id == Some(tab.id) || focused_id == Some(tab.id);
-                                let accent_rgb = system_ink.unwrap_or(tab.accent);
-                                if tab.selected || hov {
-                                    let fill = if tab.selected {
-                                        if is_dark {
-                                            d2d_rgba((255, 255, 255), 0.031)
-                                        } else {
-                                            card_bg
-                                        }
-                                    } else {
-                                        hover_bg
-                                    };
-                                    d2d.fill_rrect_bordered(
+                                let accent_rgb = system_ink.unwrap_or(if tab.selected {
+                                    pal.accent
+                                } else {
+                                    tab.accent
+                                });
+                                if tab.selected {
+                                    team_b_ctx.draw_selected_row(
+                                        d2d,
+                                        (left, yf, left + col_wf, yf + card_hf),
+                                        1.0,
+                                    );
+                                } else if hov {
+                                    d2d.fill_rrect(
                                         left,
                                         yf,
                                         left + col_wf,
                                         yf + card_hf,
                                         sf(8.0),
-                                        fill,
-                                        subtle_border,
-                                        1.0,
+                                        hover_bg,
                                     );
                                 }
                                 if tab.selected {
@@ -6315,10 +5986,9 @@ impl FlyoutState<'_> {
                                 .filter(|v| v.is_finite() && *v >= 0.0)
                                 .fold(0.0_f32, f32::max);
                             let scale = if peak > 0.0 { peak } else { 1.0 };
-                            let norm: Vec<f32> = if col.samples.is_empty() {
-                                vec![0.05, 0.05]
-                            } else {
-                                col.samples
+                            if col.has_graph() {
+                                let norm: Vec<f32> = col
+                                    .samples
                                     .iter()
                                     .map(|v| {
                                         if peak > 0.0 && v.is_finite() {
@@ -6328,33 +5998,38 @@ impl FlyoutState<'_> {
                                             0.06
                                         }
                                     })
-                                    .collect()
-                            };
-                            let plot_t = yf + sf(55.0);
-                            let plot_b = yf + sf(105.0);
-                            let dot_pad = col_w * 3.0 / 340.0;
-                            draw_area_curve(
-                                d2d,
-                                &norm,
-                                (cx + dot_pad, plot_t + sf(2.0), cx + col_w - dot_pad, plot_b),
-                                accent_rgb,
-                                0.22,
-                                0.0,
-                                sf(1.1).max(1.0),
-                            );
-                            if let Some(&last_v) = norm.last() {
-                                let dot_y =
-                                    plot_b - last_v.clamp(0.0, 1.0) * (plot_b - (plot_t + sf(2.0)));
-                                d2d.fill_circle(
-                                    cx + col_w - dot_pad,
-                                    dot_y,
-                                    sf(1.6).max(1.0),
-                                    d2d_rgba(accent_rgb, 1.0),
+                                    .collect();
+                                let plot_t = yf + sf(55.0);
+                                let plot_b = yf + sf(105.0);
+                                let dot_pad = col_w * 3.0 / 340.0;
+                                draw_area_curve(
+                                    d2d,
+                                    &norm,
+                                    (cx + dot_pad, plot_t + sf(2.0), cx + col_w - dot_pad, plot_b),
+                                    accent_rgb,
+                                    0.22,
+                                    0.0,
+                                    sf(1.1).max(1.0),
                                 );
+                                if let Some(&last_v) = norm.last() {
+                                    let dot_y = plot_b
+                                        - last_v.clamp(0.0, 1.0) * (plot_b - (plot_t + sf(2.0)));
+                                    d2d.fill_circle(
+                                        cx + col_w - dot_pad,
+                                        dot_y,
+                                        sf(1.6).max(1.0),
+                                        d2d_rgba(accent_rgb, 1.0),
+                                    );
+                                }
                             }
                             d2d.draw_text(
                                 &col.total,
-                                d2d_rect(cx, yf + sf(111.0), cx + col_w, yf + sf(129.0)),
+                                d2d_rect(
+                                    cx,
+                                    yf + block_h as f32 - sf(18.0),
+                                    cx + col_w,
+                                    yf + block_h as f32,
+                                ),
                                 sf(12.6),
                                 DWRITE_FONT_WEIGHT_NORMAL,
                                 TextAlign::Start,
@@ -7860,7 +7535,7 @@ impl FlyoutState<'_> {
                 let rim = if is_dark {
                     d2d_rgba((0xff, 0xff, 0xff), 0.122)
                 } else {
-                    d2d_rgba((0x00, 0x00, 0x00), 0.12)
+                    d2d_rgba((0x00, 0x00, 0x00), 0.08)
                 };
                 d2d.stroke_rrect(0.5, 0.5, wf - 0.5, h as f32 - 0.5, sf(14.0), rim, 1.0);
             } else if !use_spatial_glass {
@@ -7980,6 +7655,15 @@ pub fn render_flyout_spec_offscreen(
         strip_scroll_x: 0,
         process_bounds,
         process_scroll_y: 0,
+        calendar_scroll: calendar::CalendarScroll::default(),
+        scroll_target_y: 0.0,
+        scroll_pos_y: 0.0,
+        process_scroll_target_y: 0.0,
+        process_scroll_pos_y: 0.0,
+        strip_scroll_target_x: 0.0,
+        strip_scroll_pos_x: 0.0,
+        scroll_anim: false,
+        scroll_frame: Instant::now(),
         targets,
         tray_click: TrayClickState::default(),
         hovered_id: None,
@@ -8003,6 +7687,7 @@ pub fn render_flyout_spec_offscreen(
         wireless_battery_frame: Instant::now(),
         row_drag: None,
         dragging_slider: None,
+        last_slider_dispatch: None,
         editing: None,
         editing_all_selected: false,
         revealed_password: None,
@@ -8204,8 +7889,8 @@ unsafe fn fill_area_under_curve(
 
 /// Renders a `FlyoutSpec` offscreen via the exact live Direct2D flyout painter
 /// without creating a Win32 window. Returns `(width_px, height_px, bgra_pixels)`
-/// in straight BGRA32 format (opaque alpha = 255) suitable for PNG export or
-/// visual regression tests.
+/// in BGRA32 format. Explicit surfaces preserve premultiplied alpha for
+/// compositing over a preview backdrop. Default PNG exports are opaque.
 pub fn render_spec_to_bgra(
     spec: &FlyoutSpec,
     is_dark: bool,
@@ -8213,13 +7898,10 @@ pub fn render_spec_to_bgra(
     hover_pt: Option<(f32, f32)>,
     border_override: Option<BorderStyle>,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    render_offscreen_state(offscreen_state(
-        spec,
-        is_dark,
-        dpi,
-        hover_pt,
-        border_override,
-    ))
+    render_offscreen_state(
+        offscreen_state(spec, is_dark, dpi, hover_pt, border_override),
+        border_override.is_some(),
+    )
 }
 
 pub(crate) fn offscreen_state<'a>(
@@ -8363,6 +8045,15 @@ pub(crate) fn offscreen_state<'a>(
         strip_scroll_x: 0,
         process_bounds: process_table_bounds(spec, width_px, safe_dpi),
         process_scroll_y: 0,
+        calendar_scroll: calendar::CalendarScroll::default(),
+        scroll_target_y: 0.0,
+        scroll_pos_y: 0.0,
+        process_scroll_target_y: 0.0,
+        process_scroll_pos_y: 0.0,
+        strip_scroll_target_x: 0.0,
+        strip_scroll_pos_x: 0.0,
+        scroll_anim: false,
+        scroll_frame: now,
         targets,
         tray_click: TrayClickState::default(),
         hovered_id,
@@ -8378,6 +8069,7 @@ pub(crate) fn offscreen_state<'a>(
         wireless_battery_frame: now,
         row_drag: None,
         dragging_slider: None,
+        last_slider_dispatch: None,
         editing: None,
         editing_all_selected: false,
         revealed_password: None,
@@ -8396,7 +8088,10 @@ pub(crate) fn offscreen_state<'a>(
     }
 }
 
-fn render_offscreen_state(mut state: FlyoutState<'_>) -> Option<(u32, u32, Vec<u8>)> {
+fn render_offscreen_state(
+    mut state: FlyoutState<'_>,
+    preserve_alpha: bool,
+) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::Foundation::RECT as WinRect;
     use windows::Win32::Graphics::Gdi::HDC as WinHdc;
     let (width_px, height_px) = (state.width_px, state.height_px);
@@ -8416,14 +8111,18 @@ fn render_offscreen_state(mut state: FlyoutState<'_>) -> Option<(u32, u32, Vec<u
             .BindDC(WinHdc(buffer.dc() as _), &win_rc)
             .ok()?;
         d2d.target().BeginDraw();
-        state.paint_surface(&mut d2d, width_px, height_px, false);
+        state.paint_surface(&mut d2d, width_px, height_px, preserve_alpha);
         d2d.target().EndDraw(None, None).ok()?;
     }
     // SAFETY: `buffer.bits()` points to `buffer.byte_len()` valid initialized BGRA bytes.
     let raw = unsafe { std::slice::from_raw_parts(buffer.bits().cast::<u8>(), buffer.byte_len()) };
     let mut bgra = raw.to_vec();
-    for px in bgra.as_chunks_mut::<4>().0 {
-        px[3] = 255;
+    // A glass preview is composited over the caller's backdrop. Preserve its
+    // premultiplied alpha instead of treating the tint as an opaque colour.
+    if !preserve_alpha {
+        for px in bgra.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
     }
     drop(state);
     drop(d2d);

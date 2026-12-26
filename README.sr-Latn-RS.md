@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — dok za Windows, kao onaj na macOS-u." width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: dok za Windows, kao onaj na macOS-u." width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar menja Windows traku zadataka lebdećim nizom ikona aplikacija. Pređite mišem preko ikone i ona raste; kliknite na nju i aplikacija se otvara. Radi na Windows 10 i 11. Preuzmite ga iz [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8), koristite MSI instalaciju da ga smestite u koju god fasciklu želite ili jednostavno pokrenite prenosivu EXE datoteku — nijedna opcija ne zahteva administratorska prava.
+OpenTaskbar menja Windows traku zadataka lebdećim nizom ikona aplikacija. Pređite mišem preko ikone i ona raste; kliknite na nju i aplikacija se otvara. Radi na Windows 10 i 11. Preuzmite ga iz [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8), koristite MSI instalaciju da ga smestite u koju god fasciklu želite ili jednostavno pokrenite prenosivu EXE datoteku, nijedna opcija ne zahteva administratorska prava.
 
 ## Šta možete da radite s njim
 
@@ -31,7 +31,7 @@ OpenTaskbar menja Windows traku zadataka lebdećim nizom ikona aplikacija. Pređ
 - **Držite aplikacije pri ruci.** Prevucite aplikaciju na dok da je prikujete. Pomerajte ikone, stavite povezane aplikacije u grupu ili napravite skup foldera. Prevucite ikonu sa doka da je otkujete.
 - **Dostignite Windows kontrole.** Start, Pretraga, Prikaz zadataka i Korpa za otpatke imaju sopstvene dugmiće. Dajte ikonama Start, Pretraga i Prikaz zadataka sopstvene boje ili ih ostavite da prate vašu temu. Korpa za otpatke je iste veličine kao ikone vaših aplikacija i uvećava se i animira kao one. Kliknite desnim tasterom miša na aplikaciju da vidite njen Windows Jump List (prikovane zadatke i nedavne datoteke).
 - **Sakrijte ga kada želite.** Izaberite da uvek bude vidljiv, da se sakrije kada ga prozor prekrije ili da se sakrije dok ne pomerite miš na njegovu ivicu. Takođe se sklanja radi igara i video snimaka na celom ekranu.
-- **Učinite ga svojim.** Pomerite ga na dno, levu ili desnu stranu ekrana; promenite veličinu, uglove i providan izgled; izaberite jednu od dvanaest tema boja ili dodajte svoju. Učinite dok mnogo manjim ili većim, posebno podesite veličinu njegovih ikona i približite ih jedne drugima — pogledajte [Prilagodite svoj dok](#prilagodite-svoj-dok). Možete čak i da promenite ikone aplikacija — pogledajte [Teme](docs/guides/themes.md).
+- **Učinite ga svojim.** Pomerite ga na dno, levu ili desnu stranu ekrana; promenite veličinu, uglove i providan izgled; izaberite jednu od dvanaest tema boja ili dodajte svoju. Učinite dok mnogo manjim ili većim, posebno podesite veličinu njegovih ikona i približite ih jedne drugima, pogledajte [Prilagodite svoj dok](#prilagodite-svoj-dok). Možete čak i da promenite ikone aplikacija, pogledajte [Teme](docs/guides/themes.md).
 - **Animirajte svoje ikone.** Podesite koliko se ikone uvećavaju i izaberite šta se dešava kada pokažete na aplikaciju, otvorite je, vratite ili zatvorite, ili kada aplikacija zahteva pažnju.
 - **Vidite korisne stvari na prvi pogled.** 62 ugrađena vidžeta pojavljuju se u katalogu (ukupno 65, uključujući pomoćnike samo za dok Skupovi foldera i Grupe aplikacija, kao i shell akciju Prikaži radnu površinu), uključujući sat i datum, vreme, napredak dana, štopericu, odbrojavanje, sistemsku statistiku, brzinu mreže, bateriju, Bluetooth bateriju, skladište, devet provajdera AI kvota, medije, zvuk, brza podešavanja, raspored tastature, fokus, vreme ispred ekrana, režim napajanja i snimak ekrana. Možete i da [dodate prilagođene vidžete](docs/guides/custom-widgets.md), koji se učitavaju dinamički. Uključite **Kompaktnu AI potrošnju** da biste svaku AI kvotu smanjili na njen logo i ono što je ostalo od petočasovnog ograničenja; pokažite na nju da je proširite. **Kompaktni mediji** rade isto za vidžet medija: smanjuje se na omot albuma i zvučni talas koji se kreće sa muzikom, a otvara se na naslov, izvođača i preostalo vreme.
 - **Iskoristite ceo ekran.** Kada je dok na dnu, maksimizirani prozori se završavaju tačno na njegovom vrhu, čak i kada je dok niži od Windows trake zadataka, i prate ga kada promenite veličinu.
@@ -89,7 +89,7 @@ Sam prozor podešavanja ima ravan, neutralan izgled: mali uglovi, sive boje foku
 1. Idite na [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) i preuzmite MSI instalaciju: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (većina računara) ili [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (32-bitni Windows).
 2. Dvaput kliknite na nju i izaberite koju god fasciklu želite na stranici **Odredišna fascikla**. Instalira se samo za vašeg korisnika, dodaje prečicu u meni Start i može se ukloniti iz Podešavanja → Aplikacije. Nisu potrebna administratorska prava ni dodatni softver.
 
-Radije ne biste ništa instalirali? Preuzmite umesto toga [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (ili x86 verziju) i dvaput kliknite na nju — radi iz bilo kog foldera u koji je stavite. Prenosiva verzija sama proverava da li ima novih verzija. Izdanja uključuju i prenosivi ZIP, MSIX paket spreman za Store i `checksums.txt` (SHA-256) za proveru.
+Radije ne biste ništa instalirali? Preuzmite umesto toga [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (ili x86 verziju) i dvaput kliknite na nju, radi iz bilo kog foldera u koji je stavite. Prenosiva verzija sama proverava da li ima novih verzija. Izdanja uključuju i prenosivi ZIP, MSIX paket spreman za Store i `checksums.txt` (SHA-256) za proveru.
 
 Potreban vam je Windows 10 (verzija 2004 ili noviji) ili Windows 11. Pogledajte [Instalacija](docs/guides/installing.md) za transformacije jezika, tihu instalaciju i napomene o menadžerima paketa, i [Distribucija](docs/guides/distribution.md) za sve zvanične kanale (Microsoft Store, GitHub Releases, WinGet izvori) i status kataloga trećih strana.
 
@@ -99,12 +99,12 @@ Ako imate problema sa vraćanjem prozora koji rade kao administrator, MSI i pren
 
 ## Privatnost i licenca
 
-OpenTaskbar ne prikuplja ništa o vama. Prenosiva verzija podrazumevano proverava ažuriranja; isključite to u podešavanjima ako ne želite proveru. U suprotnom odlazi na internet samo kada uključite funkciju koja to zahteva, kao što je vreme, a vaši kredencijali ostaju na vašem računaru. Pogledajte [PRIVACY.md](PRIVACY.md). Besplatan je pod MIT licencom — pogledajte [LICENSE](LICENSE).
+OpenTaskbar ne prikuplja ništa o vama. Prenosiva verzija podrazumevano proverava ažuriranja; isključite to u podešavanjima ako ne želite proveru. U suprotnom odlazi na internet samo kada uključite funkciju koja to zahteva, kao što je vreme, a vaši kredencijali ostaju na vašem računaru. Pogledajte [PRIVACY.md](PRIVACY.md). Besplatan je pod MIT licencom, pogledajte [LICENSE](LICENSE).
 
 <details>
 <summary><strong>Tehnički detalji (za programere)</strong></summary>
 
-Verzija **v0.3.6-stable** (stabilni kanal; razvojna izdanja koriste `vX.Y.Z-<8-character Git HEAD SHA>`). Koren repozitorijuma je Cargo radni prostor; pokrenite sve komande ispod iz njega.
+Verzija **v0.3.8-stable** (stabilni kanal; razvojna izdanja koriste `vX.Y.Z-<8-character Git HEAD SHA>`). Koren repozitorijuma je Cargo radni prostor; pokrenite sve komande ispod iz njega.
 
 ### Izgradite i proverite
 

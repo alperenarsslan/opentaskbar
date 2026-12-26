@@ -84,9 +84,9 @@ pub fn ai_provider_meta(id: &str) -> Option<&'static AiProviderMeta> {
     AI_PROVIDERS.iter().find(|p| p.id.eq_ignore_ascii_case(id))
 }
 
-/// Providers that read an existing local CLI/OAuth sign-in — local credential
+/// Providers that read an existing local CLI/OAuth sign-in, local credential
 /// files, the GitHub CLI (`gh auth token` / hosts file), Cursor session
-/// storage, or the related environment variables — instead of only a key
+/// storage, or the related environment variables, instead of only a key
 /// saved inside OpenTaskbar. Reading those local credentials requires the
 /// user's explicit consent (see [`ai_local_consent_granted`]); a manually
 /// pasted DPAPI key never does. API-key-only providers (DeepSeek, Kimi,
@@ -833,7 +833,7 @@ pub struct AiUsageCache {
     pub providers: HashMap<String, AiUsageSnapshot>,
 }
 
-/// `AiSecretStore.EntropyBytes` — must never change or old blobs become unreadable.
+/// `AiSecretStore.EntropyBytes`, must never change or old blobs become unreadable.
 pub const AI_SECRET_ENTROPY: &[u8; 28] = b"OpenTaskbar.AiSecretStore.v1";
 
 /// Reads an encrypted per-user DPAPI secret stored by `AiSecretStore.cs` (never logged).
@@ -1199,25 +1199,19 @@ pub fn opencode_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Opt
     {
         return Some(token);
     }
-    let paths = [
-        // XDG_DATA_HOME is authoritative when the CLI is configured with it.
-        std::env::var_os("XDG_DATA_HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|root| root.is_absolute())
-            .map(|root| root.join("opencode").join("auth.json")),
-        home.map(|h| h.join(".opencode").join("auth.json")),
-        home.map(|h| {
-            h.join(".local")
-                .join("share")
-                .join("opencode")
-                .join("auth.json")
-        }),
-        local.map(|l| l.join("opencode").join("auth.json")),
-    ];
-    paths.into_iter().flatten().find_map(|path| {
+    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    opencode_token_from_files(home, local, xdg.as_deref())
+}
+
+fn opencode_token_from_files(
+    home: Option<&Path>,
+    local: Option<&Path>,
+    xdg: Option<&Path>,
+) -> Option<String> {
+    fn read_auth(dir: &Path) -> Option<serde_json::Value> {
         use std::io::Read as _;
         const MAX_AUTH_FILE_BYTES: u64 = 256 * 1024;
-        let file = std::fs::File::open(path).ok()?;
+        let file = std::fs::File::open(dir.join("auth.json")).ok()?;
         let mut text = String::new();
         file.take(MAX_AUTH_FILE_BYTES + 1)
             .read_to_string(&mut text)
@@ -1225,9 +1219,25 @@ pub fn opencode_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Opt
         if text.len() as u64 > MAX_AUTH_FILE_BYTES {
             return None;
         }
-        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-        opencode_auth_token(&v)
-    })
+        serde_json::from_str(&text).ok()
+    }
+
+    let token_in = |dir: &Path| opencode_auth_token(&read_auth(dir)?);
+    // An explicit CLI data directory takes precedence over the default paths.
+    if let Some(root) = xdg.filter(|root| root.is_absolute())
+        && let Some(token) = token_in(&root.join("opencode"))
+    {
+        return Some(token);
+    }
+
+    // A stale ~/.opencode login must not mask Go in the CLI's default data
+    // directory. Keep the previous fallback order when that Go entry is absent.
+    let cli = home.and_then(|h| read_auth(&h.join(".local/share/opencode")));
+    cli.as_ref()
+        .and_then(|auth| opencode_provider_token(auth, "opencode-go"))
+        .or_else(|| token_in(&home?.join(".opencode")))
+        .or_else(|| cli.as_ref().and_then(opencode_auth_token))
+        .or_else(|| token_in(&local?.join("opencode")))
 }
 
 /// One OpenCode credential entry. OAuth access tokens are skipped once expired;
@@ -1263,7 +1273,13 @@ fn opencode_entry_token(entry: &serde_json::Value) -> Option<String> {
 /// top-level `token` / `access_token` shape. The array form exported by newer
 /// tooling is accepted without changing the object-form precedence.
 fn opencode_auth_token(v: &serde_json::Value) -> Option<String> {
-    const PROVIDERS: [&str; 3] = ["opencode-go", "opencode", "opencode-zen"];
+    ["opencode-go", "opencode", "opencode-zen"]
+        .into_iter()
+        .find_map(|provider| opencode_provider_token(v, provider))
+        .or_else(|| opencode_entry_token(v))
+}
+
+fn opencode_provider_token(v: &serde_json::Value, provider: &str) -> Option<String> {
     if let Some(items) = v.as_array() {
         fn provider_name(item: &serde_json::Value) -> &str {
             item.get("integrationID")
@@ -1271,19 +1287,12 @@ fn opencode_auth_token(v: &serde_json::Value) -> Option<String> {
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
         }
-        return PROVIDERS.iter().find_map(|provider| {
-            items
-                .iter()
-                .filter(|item| provider_name(item) == *provider)
-                .find_map(|item| opencode_entry_token(item.get("value").unwrap_or(item)))
-        });
+        return items
+            .iter()
+            .filter(|item| provider_name(item) == provider)
+            .find_map(|item| opencode_entry_token(item.get("value").unwrap_or(item)));
     }
-    let entries = v.as_object()?;
-    PROVIDERS
-        .iter()
-        .find_map(|provider| entries.get(*provider).and_then(opencode_entry_token))
-        // Legacy files kept a single token at the top level.
-        .or_else(|| opencode_entry_token(v))
+    opencode_entry_token(v.get(provider)?)
 }
 
 pub fn copilot_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Option<String> {
@@ -2071,27 +2080,44 @@ pub fn format_reset_iso(iso: &str) -> String {
         }
         return hm;
     }
-    "—".to_owned()
+    "–".to_owned()
 }
 
 pub fn format_reset_from_ms_or_dash(ms: Option<i64>) -> String {
     let Some(ms) = ms.filter(|&v| v > 0) else {
-        return "—".to_owned();
+        return "–".to_owned();
     };
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    countdown_from_unix(ms / 1000, now_secs).unwrap_or_else(|| "—".to_owned())
+    countdown_from_unix(ms / 1000, now_secs).unwrap_or_else(|| "–".to_owned())
+}
+
+pub(super) fn copilot_reset_ms(root: &serde_json::Value) -> Option<i64> {
+    ["quota_reset_date_utc", "quota_reset_date"]
+        .into_iter()
+        .find_map(|key| parse_reset_ms(root.get(key)?.as_str()).filter(|&ms| ms > 0))
 }
 
 /// Formats Copilot's real quota reset timestamp (`quota_reset_date_utc` / `quota_reset_date`).
 /// Never fabricates a fallback duration when the provider omits reset data.
 pub fn copilot_reset_text(root: &serde_json::Value) -> String {
-    root.get("quota_reset_date_utc")
-        .or_else(|| root.get("quota_reset_date"))
-        .and_then(|v| v.as_str())
-        .map(format_reset_iso)
-        .unwrap_or_else(|| "—".to_owned())
+    format_reset_from_ms_or_dash(copilot_reset_ms(root))
+}
+
+pub(super) fn copilot_window(root: &serde_json::Value) -> Option<AiWindowData> {
+    let rem = root
+        .get("quota_snapshots")?
+        .get("premium_interactions")?
+        .get("percent_remaining")?
+        .as_f64()?;
+    let reset_unix_ms = copilot_reset_ms(root);
+    Some(AiWindowData {
+        label: loc::t(loc::Key::AiUsageMonthly).to_owned(),
+        used: ((100.0 - rem) / 100.0).clamp(0.0, 1.0) as f32,
+        reset_text: format_reset_from_ms_or_dash(reset_unix_ms),
+        reset_unix_ms,
+    })
 }
 
 /// A usage share from an API that always reports whole percent (0–100), such as
@@ -2291,7 +2317,7 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
                         let resets_at = obj.get("resets_at").and_then(|v| v.as_str());
                         let reset = resets_at
                             .map(format_reset_iso)
-                            .unwrap_or_else(|| "—".to_owned());
+                            .unwrap_or_else(|| "–".to_owned());
                         snap.windows.push(AiWindowData {
                             label: lbl.to_owned(),
                             used,
@@ -2339,7 +2365,7 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
                                 .or_else(|| w.get("resets_at"))
                                 .and_then(|v| v.as_str())
                                 .map(format_reset_iso)
-                                .unwrap_or_else(|| "—".to_owned())
+                                .unwrap_or_else(|| "–".to_owned())
                         };
                         snap.windows.push(AiWindowData {
                             label: lbl.to_owned(),
@@ -2404,20 +2430,9 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             }
             if let Some((200, body)) = response
                 && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
-                && let Some(rem) = root
-                    .get("quota_snapshots")
-                    .and_then(|q| q.get("premium_interactions"))
-                    .and_then(|p| p.get("percent_remaining"))
-                    .and_then(|v| v.as_f64())
+                && let Some(window) = copilot_window(&root)
             {
-                let used = ((100.0 - rem) / 100.0).clamp(0.0, 1.0) as f32;
-                let reset = copilot_reset_text(&root);
-                snap.windows.push(AiWindowData {
-                    label: loc::t(loc::Key::AiUsageMonthly).to_owned(),
-                    used,
-                    reset_text: reset,
-                    reset_unix_ms: None,
-                });
+                snap.windows.push(window);
             }
         }
         "aiusage_cursor" => {
@@ -2634,7 +2649,7 @@ fn fetch_ai_detail_inner(id: &str, include_usage: bool) -> AiFullDetail {
     let mut out = AiFullDetail {
         provider_id: id.to_owned(),
         label: "5h".to_owned(),
-        reset_text: "—".to_owned(),
+        reset_text: "–".to_owned(),
         ..Default::default()
     };
 

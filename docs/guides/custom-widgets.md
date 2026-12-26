@@ -154,7 +154,7 @@ Resolution order, first hit wins:
 1. Per-widget override from Settings → Widgets → the **Icons** button
    (stored as `CustomWidgetIcons` in `settings.json`; inline `M…` path data works too).
 2. Active theme's `Themes\<theme>\widgets\icons\pack.json`, keyed by the widget's
-   slug — the id without the `custom:` prefix:
+   slug, the id without the `custom:` prefix:
    `{"icons":{"widget:usd-try":"icons/usd.png"},
      "pathData":{"widget:groups":"M3 3 L21 3 L21 21 L3 21 Z"}}`
 3. `<widget folder>\icon.png`.

@@ -1,4 +1,4 @@
-//! Sinowealth 2.4 GHz receiver (`258A:002F` — Redragon M602-KS / M690 Pro).
+//! Sinowealth 2.4 GHz receiver (`258A:002F`, Redragon M602-KS / M690 Pro).
 //!
 //! Implements wire specification §4.12 (1 `implement` entry):
 //! - Strict descriptor gate (widely shared PID): `iface 1, 0xFF00:0x0001, Feature == 8 && Input == 0 && Output == 0`.

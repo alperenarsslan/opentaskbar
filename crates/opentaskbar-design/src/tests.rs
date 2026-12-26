@@ -32,6 +32,32 @@ fn unrelated_accent_override_does_not_override_danger() {
 }
 
 #[test]
+fn opposite_polarity_palette_does_not_inherit_custom_text_primary() {
+    use super::theme::{apply_pack_tokens_to_palette, apply_token_overrides, theme_test_guard};
+    use super::tokens::{Rgba, TokenMap, TokenValue};
+
+    let _guard = theme_test_guard();
+    let mut settings = opentaskbar_core::settings::DockSettings::default();
+    settings.theme = opentaskbar_core::settings::AppTheme::Dark;
+    super::theme::sync_from_settings(&settings);
+    let mut overrides = TokenMap::new();
+    overrides.insert(
+        "TextPrimary".to_owned(),
+        TokenValue::Solid(Rgba::from_rgb(250, 250, 252)),
+    );
+    apply_token_overrides(overrides);
+
+    assert_eq!(super::active_palette(true).text_primary, (250, 250, 252));
+    assert_eq!(
+        super::active_palette(false).text_primary,
+        super::LIGHT.text_primary
+    );
+
+    apply_pack_tokens_to_palette(TokenMap::new());
+    apply_token_overrides(TokenMap::new());
+}
+
+#[test]
 fn shared_palette_primitive_keeps_semantic_overrides_independent() {
     use super::theme::{apply_pack_tokens_to_palette, apply_token_overrides, theme_test_guard};
     use super::tokens::{Rgba, TokenMap, TokenValue};
@@ -103,6 +129,20 @@ fn light_palette_meets_wcag_aa_contrast_on_neutral_surfaces() {
     let secondary = rgb(light.text_secondary);
     for bg in [light.canvas, light.surface, light.sidebar, light.elevated] {
         let surface = rgb(bg);
+        for role in [
+            light.widget_accent,
+            light.accent,
+            light.widget_blue,
+            light.success,
+            light.warning,
+            light.danger_fg,
+        ] {
+            assert!(
+                rgb(role).contrast_ratio(surface) >= 4.5,
+                "{role:?} on {bg:?}"
+            );
+        }
+        assert!(rgb(light.switch_off).contrast_ratio(surface) >= 3.0);
         assert!(
             primary.contrast_ratio(surface) >= 4.5,
             "primary text contrast below WCAG AA on {bg:?}"

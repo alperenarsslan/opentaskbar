@@ -1122,6 +1122,21 @@ impl ThemeReader<'_> {
         }
     }
 
+    /// Whether the active snapshot was explicitly synchronized from settings.
+    pub fn is_initialized(&self) -> bool {
+        self.to.initialized
+    }
+
+    /// Whether the target snapshot polarity matches `is_dark`.
+    pub fn matches_polarity(&self, is_dark: bool) -> bool {
+        let wanted = if is_dark {
+            AppTheme::Dark
+        } else {
+            AppTheme::Light
+        };
+        self.to.effective == wanted
+    }
+
     /// Authored value for an alias group from the pack/override layers.
     pub fn custom(&self, keys: &[&str]) -> Option<TokenValue> {
         Self::blend(

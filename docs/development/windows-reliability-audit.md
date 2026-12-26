@@ -1,6 +1,6 @@
 # Windows reliability and UX verification matrix
 
-> **What this is:** a checklist for testers, not a guide for users. It lists the situations to try on a real Windows computer before a release — for example, what happens if the app is force-closed while the Windows taskbar is hidden.
+> **What this is:** a checklist for testers, not a guide for users. It lists the situations to try on a real Windows computer before a release, for example, what happens if the app is force-closed while the Windows taskbar is hidden.
 >
 > **How to read it:** "not run" means nobody has tried it yet. A passing automated test does not count as a real Windows check. Keep a way to restore the normal taskbar handy while testing.
 
@@ -63,7 +63,7 @@ All paths are Rust-only, from the workspace root:
 
 ## P1/P2: performance, security, delivery
 
-- **PERF-01:** Record idle/active CPU, private bytes, handles, GDI objects, GPU usage and frame time at 10/30/60 windows, 1–3 displays and 1h/8h uptime. No Rust baseline script exists yet — capture a fresh baseline with Windows tools and record OS build, EXE architecture, topology and widget set.
+- **PERF-01:** Record idle/active CPU, private bytes, handles, GDI objects, GPU usage and frame time at 10/30/60 windows, 1–3 displays and 1h/8h uptime. No Rust baseline script exists yet, capture a fresh baseline with Windows tools and record OS build, EXE architecture, topology and widget set.
 - **PERF-02:** Profile window tracking, thumbnails, image decoding, widget timers and allocations before optimizing. Old managed-build memory figures do not apply to the Rust EXE.
 - **SEC-01:** Theme ZIP traversal, duplicate entries, reserved Windows names, size limits, import/export symmetry.
 - **SEC-02:** Update asset selection, SHA-256 verification, signing, atomic replacement, backup/rollback.
@@ -125,8 +125,8 @@ The Rust workspace applies the same three regression classes above through deter
 
 | Risk class | Rust source-level check | Live Windows evidence still required |
 |---|---|---|
-| Lifecycle races | `shell_recovery.rs` — journal parsing, retry backoff, watchdog args, modifier release, 3-attempt restore | Explorer restart, `TaskbarCreated`, watchdog heartbeat, flyout repositioning |
-| Layout loops | `dock_layout_extra.rs` — spring, falloff, overlap guard, gap/height units, group order | Vertical dock, DPI changes, multi-monitor edges, fullscreen overlays |
+| Lifecycle races | `shell_recovery.rs`: journal parsing, retry backoff, watchdog args, modifier release, 3-attempt restore | Explorer restart, `TaskbarCreated`, watchdog heartbeat, flyout repositioning |
+| Layout loops | `dock_layout_extra.rs`: spring, falloff, overlap guard, gap/height units, group order | Vertical dock, DPI changes, multi-monitor edges, fullscreen overlays |
 | Simulation gaps | `full_backup.rs`, `wireless_battery_vendors.rs`, `media_timeline.rs`, `audio_mixer.rs`, `ai_usage_logic.rs`, `i18n_parity.rs`, `telemetry_parity.rs` | HID reports, WinRT radio toggles, CoreAudio, LibreWolf UIA, OAuth/quota refreshes |
 
 ## Rust live smoke list
@@ -144,4 +144,4 @@ Run every row on a real Windows session before signing off a release candidate. 
 | S7 | Full backup | Export, inspect, then import on a temp profile; edit the manifest `Version` to `2` and retry; craft `../` and `.exe` entries. | Version 1 round-trips settings and pins (theme packs are installed separately and are not in the archive); other versions are rejected; traversal/`.exe` entries never leave staging. | not run |
 | S8 | Updater and single instance | Run the portable updater with a Unicode path containing `%`; launch a second dock process. | Script keeps the path intact, has no BOM, and replaces atomically; second instance exits via the named mutex. | not run |
 
-Reliability-related flags and their real defaults are documented in `README.md`: `enable_live_tray_host=false` keeps the native tray untouched; `native_flyout_reposition=true` is the default because Start/Search/Control Center repositioning is generation-cancelled and journal-backed — set it to `false` to fall back to journal-read-only positioning if a live regression appears. Release-level reproducibility is enforced by generated `checksums.txt` (no stale rows are tracked in the repository), a schemaVersion 4 `release-manifest.json` (CI technical artifact, not a published asset), `actions/attest` SLSA provenance and the optional VirusTotal step in `.github/workflows/release.yml`, all covering the Rust-only artifacts.
+Reliability-related flags and their real defaults are documented in `README.md`: `enable_live_tray_host=false` keeps the native tray untouched; `native_flyout_reposition=true` is the default because Start/Search/Control Center repositioning is generation-cancelled and journal-backed; set it to `false` to fall back to journal-read-only positioning if a live regression appears. Release-level reproducibility is enforced by generated `checksums.txt` (no stale rows are tracked in the repository), a schemaVersion 4 `release-manifest.json` (CI technical artifact, not a published asset), `actions/attest` SLSA provenance and the optional VirusTotal step in `.github/workflows/release.yml`, all covering the Rust-only artifacts.

@@ -11,7 +11,7 @@ use crate::telemetry::*;
 // ============================================================================================
 
 // ============================================================================================
-// Full AI detail (`AiUsageService.Parse` parity — used by The AI flyout).
+// Full AI detail (`AiUsageService.Parse` parity, used by The AI flyout).
 // ============================================================================================
 
 /// Pay-as-you-go spend block (`AiUsageSpend`).
@@ -126,6 +126,23 @@ pub fn full_unix_ms(v: &serde_json::Value, keys: &[&str]) -> Option<i64> {
     None
 }
 
+fn first_reset_ms(obj: &serde_json::Value, keys: &[&str]) -> Option<i64> {
+    keys.iter()
+        .find_map(|key| parse_reset_ms(obj.get(*key)?.as_str()).filter(|&ms| ms > 0))
+}
+
+fn cursor_billing_ms(fields: &[(&serde_json::Value, &[&str])]) -> Option<i64> {
+    // Preserve numeric timestamps across both objects before trying ISO dates.
+    fields
+        .iter()
+        .find_map(|(obj, keys)| full_unix_ms(obj, keys))
+        .or_else(|| {
+            fields
+                .iter()
+                .find_map(|(obj, keys)| first_reset_ms(obj, keys))
+        })
+}
+
 pub fn full_reset_from_ms(ms: Option<i64>) -> String {
     ms.map(|_| {
         // Keep a compact, locale-neutral string: the flyout only needs the date/time hint.
@@ -136,7 +153,7 @@ pub fn full_reset_from_ms(ms: Option<i64>) -> String {
         let (h, m) = (rem / 3600, (rem % 3600) / 60);
         format!("{month:02}-{day:02} {h:02}:{m:02}")
     })
-    .unwrap_or_else(|| "—".to_owned())
+    .unwrap_or_else(|| "–".to_owned())
 }
 
 pub fn civil_from_days(z: i64) -> (i32, i32) {
@@ -234,7 +251,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             if best.is_none()
                 && let Some(used) = full_pct_100(&root, &["utilization", "used_percent", "used"])
             {
-                best = Some((used, "5h".to_owned(), None));
+                best = Some((used, "five_hour".to_owned(), None));
             }
             let (used, label, ms) = best?;
             out.used = used;
@@ -333,9 +350,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 .map(|rem| ((100.0 - rem) / 100.0).clamp(0.0, 1.0) as f32)?;
             out.used = used;
             out.label = loc::t(loc::Key::AiUsageMonthly).to_owned();
-            let raw_reset = full_str(&root, "quota_reset_date_utc")
-                .or_else(|| full_str(&root, "quota_reset_date"));
-            let ms = parse_reset_ms(raw_reset.as_deref());
+            let ms = super::ai::copilot_reset_ms(&root);
             out.reset_unix_ms = ms;
             out.reset_text = full_reset_from_ms(ms);
             out.plan = full_plan_label(full_str(&root, "copilot_plan"));
@@ -380,12 +395,8 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                     .map(|v| (balance / v).clamp(0.0, 1.0) as f32);
                 out.used = out.credit_ratio.map_or(0.0, |v| 1.0 - v);
                 out.reset_unix_ms = [included, &root].into_iter().find_map(|obj| {
-                    parse_reset_ms(
-                        obj["reset_at"]
-                            .as_str()
-                            .or(obj["renews_at"].as_str())
-                            .or(obj["period"]["until"].as_str()),
-                    )
+                    first_reset_ms(obj, &["reset_at", "renews_at"])
+                        .or_else(|| first_reset_ms(&obj["period"], &["until"]))
                 });
                 out.reset_text = full_reset_from_ms(out.reset_unix_ms);
                 out.limit_reached = balance <= 0.0 && purchased.unwrap_or_default() <= 0.0;
@@ -402,9 +413,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                     .find_map(|key| full_num(window, key))
                     {
                         let used = (1.0 - percent / 100.0).clamp(0.0, 1.0) as f32;
-                        let ms = parse_reset_ms(
-                            window["reset_at"].as_str().or(window["resets_at"].as_str()),
-                        );
+                        let ms = first_reset_ms(window, &["reset_at", "resets_at"]);
                         if out.windows.is_empty() || used > out.used {
                             out.label = label.to_owned();
                             out.used = used;
@@ -435,7 +444,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             out.label = loc::t(loc::Key::AiUsageBalance).to_owned();
             out.credits = Some(balance);
             out.plan = Some(format!("{balance:.2} {currency}"));
-            out.reset_text = "—".to_owned();
+            out.reset_text = "–".to_owned();
             out.limit_reached = !full_bool(&root, "is_available") || balance <= 0.0;
         }
         "aiusage_openrouter" | "openrouter" => {
@@ -451,35 +460,21 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             out.label = loc::t(loc::Key::AiUsageCreditsLabel).to_owned();
             out.credits = Some(remaining);
             out.plan = Some(format!("${remaining:.2}"));
-            out.reset_text = "—".to_owned();
+            out.reset_text = "–".to_owned();
             out.limit_reached = total > 0.0 && remaining <= 0.0;
         }
         "aiusage_cursor" | "cursor" => {
             let usage = full_obj(&root, "planUsage").unwrap_or(&root);
-            let total = full_pct(usage, &["totalPercentUsed", "used_percent", "used"])?;
+            let total = full_pct_100(usage, &["totalPercentUsed"])
+                .or_else(|| full_pct(usage, &["used_percent", "used"]))?;
             out.used = total;
             out.label = "30d".to_owned();
-            let start = full_unix_ms(&root, &["billingCycleStart", "billing_cycle_start"])
-                .or_else(|| full_unix_ms(usage, &["billingCycleStart", "billing_cycle_start"]));
-            let end = full_unix_ms(&root, &["billingCycleEnd", "billing_cycle_end"])
-                .or_else(|| {
-                    full_unix_ms(
-                        usage,
-                        &[
-                            "billingCycleEnd",
-                            "billing_cycle_end",
-                            "resetAt",
-                            "reset_at",
-                        ],
-                    )
-                })
-                .or_else(|| {
-                    full_str(&root, "billingCycleEnd")
-                        .or_else(|| full_str(&root, "billing_cycle_end"))
-                        .or_else(|| full_str(usage, "billingCycleEnd"))
-                        .or_else(|| full_str(usage, "resetAt"))
-                        .and_then(|s| parse_reset_ms(Some(&s)))
-                });
+            let starts = &["billingCycleStart", "billing_cycle_start"];
+            let ends = &["billingCycleEnd", "billing_cycle_end"];
+            let resets = &["resetAt", "reset_at"];
+            let start = cursor_billing_ms(&[(&root, starts), (usage, starts)]);
+            let end = cursor_billing_ms(&[(&root, ends), (usage, ends), (usage, resets)])
+                .or_else(|| cursor_billing_ms(&[(&root, resets)]));
             out.reset_unix_ms = end;
             out.reset_text = full_reset_from_ms(end);
             let seconds = match (start, end) {

@@ -354,7 +354,7 @@ const ICON_MAX_ALLOC: u64 = 8 * 1024 * 1024;
 ///
 /// `image::open` decoded the whole file first, so an oversized `icon.png` (a stray screenshot,
 /// or a hostile theme pack) allocated `w * h * 4` bytes before the [`MAX_ICON_DIMENSION`] check
-/// could reject it — enough to abort the dock process on allocation failure.
+/// could reject it, enough to abort the dock process on allocation failure.
 fn decode_icon_rgba(path: &Path) -> Option<image::RgbaImage> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_ICON_DIMENSION);

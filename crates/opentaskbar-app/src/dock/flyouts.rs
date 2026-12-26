@@ -7,10 +7,12 @@
     clippy::redundant_closure_for_method_calls
 )]
 use crate::design::spatial_glass::GlassRect;
+use crate::dock::badge_motion::BadgePose;
 use crate::dock::dcomp::color_rgba;
 use crate::dock::*;
 use crate::ui::flyout::FlyoutButton;
 use opentaskbar_core::settings::DockShellStyle;
+use opentaskbar_ui::chip_look::TailAction;
 use opentaskbar_ui::motion::snap_if_rest;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_MEDIUM;
 use windows_sys::Win32::Foundation::SIZE;
@@ -79,16 +81,24 @@ impl WidgetVisual {
             .as_ref()
             .is_none_or(|hover| hover.size_px != size_px || hover.radius_px != radius_px);
         if needs_surface {
-            let Ok(surface) = dcomp.create_rounded_rect_surface(
+            let surface = match dcomp.create_rounded_rect_surface(
                 size_px.0,
                 size_px.1,
                 radius_px,
                 (255, 255, 255, 0.075),
-            ) else {
-                self.bg.hide();
-                return;
+            ) {
+                Ok(surface) => surface,
+                Err(error) => {
+                    dcomp::log_graphics_error(
+                        "Glass hover surface creation failed",
+                        format_args!("({}x{}): {error}", size_px.0, size_px.1),
+                    );
+                    self.bg.hide();
+                    return;
+                }
             };
-            if self.bg.try_set_content(Some(&surface)).is_err() {
+            if let Err(error) = self.bg.try_set_content(Some(&surface)) {
+                dcomp::log_graphics_error("Glass hover SetContent failed", &error);
                 self.bg.hide();
                 return;
             }
@@ -120,6 +130,19 @@ impl WidgetVisual {
         }
         self.bg.set_transform(1.0, 1.0, rect.x_px, rect.y_px);
     }
+}
+
+/// Places a count or dot badge at its corner (physical px), scaled about its center.
+fn place_badge(badge: &VisualNode, corner: (f32, f32), size_px: f32, small: f32, pose: BadgePose) {
+    let scale = small * pose.scale;
+    let inset = size_px * (1.0 - pose.scale) * 0.5;
+    badge.set_rect_and_opacity(
+        scale,
+        scale,
+        corner.0.round() + inset,
+        corner.1.round() + inset,
+        pose.opacity,
+    );
 }
 
 impl DockState {
@@ -179,6 +202,7 @@ impl DockState {
             self.ensure_animation();
         }
         let animations = self.icon_animations;
+        let badge_motion_on = micro_animations_effective(&self.settings);
         let dpi = self.dpi;
         let profile = self.size_profile();
         let base = profile.cell;
@@ -275,15 +299,29 @@ impl DockState {
         if let Some(glass) = &mut self.spatial_glass {
             #[cfg(nui_counters)]
             let material_started = std::time::Instant::now();
-            glass.sync_rects(
+            if let Err(error) = glass.sync_rects_paced(
                 apps_rect,
                 tray_rect,
                 dpi,
                 (hide_x_px, hide_y_px),
                 glass_animating,
-            );
+            ) {
+                self.dcomp.note_failure(&error);
+                if glass.keeps_failing() {
+                    dcomp::recovery::use_plain_surface();
+                    // SAFETY: posts to this dock's own window on its UI thread;
+                    // the switch must not run in the middle of a frame.
+                    unsafe { PostMessageW(self.hwnd as HWND, WM_APP_GRAPHICS_FAULT, 0, 0) };
+                }
+            }
             #[cfg(nui_counters)]
             crate::dock::dcomp::counters::record_material_update(material_started.elapsed());
+            if let Some(wait) = glass.pending_look() {
+                let wait = wait.as_millis() as u32 + 1;
+                // SAFETY: a one-shot timer on this dock's own window; arming it
+                // again only moves it.
+                unsafe { SetTimer(self.hwnd as HWND, TIMER_GLASS_LOOK, wait, None) };
+            }
             // The hover light only moves composition properties (offset +
             // intensity); the sheen surface itself is never re-rasterized.
             self.glass_light.apply(glass);
@@ -328,6 +366,7 @@ impl DockState {
         } else {
             1.0
         };
+        let icons_at_rest = self.icons_at_rest();
         let show_dividers = layout::dock_separators_visible(self.settings.dock_shell_style);
         for kind in ShellButton::ALL {
             let i = kind.index();
@@ -763,12 +802,18 @@ impl DockState {
                         let h = ch * glyph_scale;
                         let x = cx0 + cw * (1.0 - glyph_scale) * 0.5;
                         let y = cy0 + ch * (1.0 - glyph_scale) * 0.5;
+                        let ((x_px, y_px, w_px, h_px), _) = settle_icon_rect_px(
+                            node,
+                            (x * dpi, y * dpi, w * dpi, h * dpi),
+                            icons_at_rest,
+                            pose.angle_degrees,
+                        );
                         node.set_opacity(desired_opacity);
                         node.set_rotated_transform(
-                            w * dpi / cell_icon_px,
-                            h * dpi / cell_icon_px,
-                            x * dpi,
-                            y * dpi,
+                            w_px / cell_icon_px,
+                            h_px / cell_icon_px,
+                            x_px,
+                            y_px,
                             pose.angle_degrees,
                             ((x + w * 0.5) * dpi, (y + h * 0.5) * dpi),
                         );
@@ -867,10 +912,18 @@ impl DockState {
                 } else {
                     (ix, iy, pri_w, pri_h)
                 };
-                let icon_width_px = icon_w0 * glyph_scale * dpi;
-                let icon_height_px = icon_h0 * glyph_scale * dpi;
-                let icon_x_px = (icon_x0 + icon_w0 * (1.0 - glyph_scale) * 0.5) * dpi;
-                let icon_y_px = (icon_y0 + icon_h0 * (1.0 - glyph_scale) * 0.5) * dpi;
+                let (icon_rect, icon_still) = settle_icon_rect_px(
+                    &self.slot_visuals[idx].icon,
+                    (
+                        (icon_x0 + icon_w0 * (1.0 - glyph_scale) * 0.5) * dpi,
+                        (icon_y0 + icon_h0 * (1.0 - glyph_scale) * 0.5) * dpi,
+                        icon_w0 * glyph_scale * dpi,
+                        icon_h0 * glyph_scale * dpi,
+                    ),
+                    icons_at_rest,
+                    pose.angle_degrees,
+                );
+                let (icon_x_px, icon_y_px, icon_width_px, icon_height_px) = icon_rect;
                 let icon_center_px = (
                     (icon_x0 + icon_w0 * 0.5) * dpi,
                     (icon_y0 + icon_h0 * 0.5) * dpi,
@@ -896,8 +949,13 @@ impl DockState {
                 {
                     let bubble_scale = (pri_w / icon_size).max(0.01);
                     let drawn = bubble_px * bubble_scale;
-                    let x = (ix + pri_w * 0.5) * dpi - drawn * 0.5;
-                    let y = (iy + pri_h * 0.5) * dpi - drawn * 0.5;
+                    let (mut x, mut y) = (
+                        (ix + pri_w * 0.5) * dpi - drawn * 0.5,
+                        (iy + pri_h * 0.5) * dpi - drawn * 0.5,
+                    );
+                    if icon_still {
+                        (x, y) = (x.round(), y.round());
+                    }
                     if let Some(bg) = &self.slot_visuals[idx].bg {
                         bg.set_rect_and_opacity(bubble_scale, bubble_scale, x, y, desired_opacity);
                     }
@@ -1031,6 +1089,8 @@ impl DockState {
                             badge.set_content(Some(&surface));
                             visuals.badge_overlay = bound;
                         }
+                        // An interrupted count transition must not leave the overlay faded.
+                        badge.set_opacity(1.0);
                         if visuals.badge_overlay == bound {
                             // Same corner as the numbered pill, which is also 18 DIPs tall.
                             let badge_px = OVERLAY_BADGE_DIPS * small;
@@ -1089,6 +1149,14 @@ impl DockState {
                 } else {
                     0
                 };
+                let (badge_count, badge_pose) = if badge_motion_on {
+                    self.badge_motion
+                        .observe(&self.slots[idx].key, badge_count, now, || {
+                            crate::platform::win32_helpers::client_area_animations_enabled()
+                        })
+                } else {
+                    (badge_count, BadgePose::REST)
+                };
                 let badge_surface = if badge_count > 0
                     && badge_count != UNREAD_DOT_BADGE
                     && self.slot_visuals[idx].badge_count != badge_count
@@ -1113,12 +1181,11 @@ impl DockState {
                                 icon_cross_center
                                     + bounce_direction(edge) * (height * 0.5 - badge_px * 0.5),
                             );
-                            badge.set_transform(
-                                small,
-                                small,
-                                (center.0 * dpi - badge_px * dpi * 0.5).round(),
-                                (center.1 * dpi - badge_px * dpi * 0.5).round(),
+                            let corner = (
+                                center.0 * dpi - badge_px * dpi * 0.5,
+                                center.1 * dpi - badge_px * dpi * 0.5,
                             );
+                            place_badge(badge, corner, badge_px * dpi, small, badge_pose);
                         } else {
                             let bx = if rtl_horiz {
                                 ix - 7.0 * small
@@ -1126,12 +1193,8 @@ impl DockState {
                                 pri_cx + width * 0.5 - 7.0 * small
                             };
                             let by = iy - 2.0 * small;
-                            badge.set_transform(
-                                small,
-                                small,
-                                (bx * dpi).round(),
-                                (by * dpi).round(),
-                            );
+                            let corner = (bx * dpi, by * dpi);
+                            place_badge(badge, corner, 14.0 * small * dpi, small, badge_pose);
                         }
                     } else {
                         if let Some(ref surface) = badge_surface {
@@ -1144,12 +1207,11 @@ impl DockState {
                                 icon_cross_center
                                     + bounce_direction(edge) * (height * 0.5 - badge_px * 0.5),
                             );
-                            badge.set_transform(
-                                small,
-                                small,
-                                (center.0 * dpi - badge_px * dpi * 0.5).round(),
-                                (center.1 * dpi - badge_px * dpi * 0.5).round(),
+                            let corner = (
+                                center.0 * dpi - badge_px * dpi * 0.5,
+                                center.1 * dpi - badge_px * dpi * 0.5,
                             );
+                            place_badge(badge, corner, badge_px * dpi, small, badge_pose);
                         } else {
                             let bx = if rtl_horiz {
                                 ix + badge_px * 0.6 - badge_px
@@ -1157,17 +1219,17 @@ impl DockState {
                                 pri_cx + width * 0.5 - badge_px * 0.6
                             };
                             let by = iy - 4.0 * small;
-                            badge.set_transform(
-                                small,
-                                small,
-                                (bx * dpi).round(),
-                                (by * dpi).round(),
-                            );
+                            let corner = (bx * dpi, by * dpi);
+                            place_badge(badge, corner, badge_px * dpi, small, badge_pose);
                         }
                     }
                 }
                 self.slot_visuals[idx].badge_count = badge_count;
             }
+        }
+        if badge_motion_on {
+            self.badge_motion
+                .prune(self.slots.iter().map(|slot| slot.key.as_str()));
         }
 
         self.update_stack_visuals(stack_rects, pill_rect, pill_h, icon_size);
@@ -1558,7 +1620,7 @@ impl DockState {
                 );
             }
         }
-        self.sync_keyboard_focus_visual(content, dpi);
+        self.sync_keyboard_focus_visual(content, pill_span, dpi);
         self.sync_edit_visuals(content, pill_rect, &sm);
 
         // 4b. Scroll edge scrim + chevron overlays (only visible when dock content overflows).
@@ -1780,10 +1842,7 @@ impl DockState {
             }
             let ghost_lift = pose.lift.clamp(0.0, 1.0);
             let dim = icon_size * (1.0 + 0.12 * ghost_lift);
-            let drag_cx = pose.center.clamp(
-                sm.vp_left + dim * 0.5,
-                (sm.vp_right - dim * 0.5).max(sm.vp_left),
-            );
+            let drag_cx = pose.ghost_center(sm.vp_left, sm.vp_right, dim);
             let s = (dim * glyph_scale * dpi) / stack_ghost_icon_px;
             if vertical {
                 let (ghost_x, ghost_y) = axis.point(
@@ -1829,6 +1888,7 @@ impl DockState {
         let (win_x, win_y, _, _) = self
             .last_window_rect
             .unwrap_or_else(|| self.window_rect_for_layout());
+        let focus_tip = self.focused_tip();
         // Borrow text from existing state; allocate only when the surface actually changes.
         // Cow keeps borrowed label strings allocation-free; only localized strings whose source
         // is produced by `loc::t` need an owned buffer.
@@ -1849,6 +1909,12 @@ impl DockState {
                 axis.phys_main_x(pill_span, center),
                 pill_top - 8.0,
             ))
+        } else if let Some((idx, text)) = self.app_volume.tip_in(&self.slots) {
+            let slot = &self.slots[idx];
+            let lift = self.slot_lift(slot.scale, pill_top, pill_h);
+            let icon_top = icon_base_bottom - lift - icon_size * slot.scale;
+            let center_x = app_centers.get(idx).copied().unwrap_or(sm.apps_start_x) + slot.slide_x;
+            Some((Cow::Borrowed(text), center_x, icon_top.min(pill_top) - 8.0))
         } else if let Some(is_next) = self.hovered_scroll {
             let cx = if is_next {
                 sm.vp_right - SCROLL_EDGE_W_DIPS * 0.5
@@ -1885,11 +1951,7 @@ impl DockState {
                 let (l, r) = axis.main_span(rc);
                 (l + r) * 0.5
             });
-            Some((
-                Cow::Borrowed(loc::t(loc::Key::TrayApps)),
-                cx,
-                pill_top - 8.0,
-            ))
+            Some((Cow::Owned(tray::button_tooltip()), cx, pill_top - 8.0))
         } else if let Some(index) = self.hovered_tray_pin
             && self.active_tray_pins.get(index).is_some()
             && let Some(tray) = self.tray_button_rect_in(content, pill_rect)
@@ -1912,10 +1974,9 @@ impl DockState {
                 .get(index)
                 .and_then(|path| self.folder_snapshots.get(path))
                 .and_then(|snap| snap.total_count);
-            let tooltip = cached_count.map_or_else(
-                || Cow::Borrowed(label),
-                |count| Cow::Owned(format!("{label} ({count})")),
-            );
+            let tooltip = cached_count.map_or(Cow::Borrowed(label), |count| {
+                Cow::Owned(format!("{label} ({count})"))
+            });
             let (l, r) = axis.main_span(pin_rc);
             Some((tooltip, (l + r) * 0.5, pill_top - 8.0))
         } else if let Some(index) = self.hovered_stack
@@ -1932,7 +1993,7 @@ impl DockState {
                 .get(index)
                 .map_or(0.0, |sv| icon_size * (sv.scale - 1.0).max(0.0));
             Some((Cow::Owned(text), cx, (pill_top - lift).min(pill_top) - 8.0))
-        } else if let Some(wid) = self.hovered_widget.as_deref()
+        } else if let Some(wid) = self.hovered_widget.as_deref().or(focus_tip.as_deref())
             && let Some((span_start, span_end)) = content.iter().find_map(|cell| {
                 let layout::ContentItem::Widget(index) = cell.item else {
                     return None;
@@ -1946,15 +2007,26 @@ impl DockState {
             // A fast sweep can leave the hovered chip behind the pointer (chips that
             // resize or slide under a still cursor are not hit-tested again): never
             // show one chip's label while the pointer is over another.
-            && self
-                .cursor_main_dips(axis)
-                .is_none_or(|main| main >= span_start - 1.0 && main <= span_end + 1.0)
+            && (focus_tip.is_some()
+                || self
+                    .cursor_main_dips(axis)
+                    .is_none_or(|main| main >= span_start - 1.0 && main <= span_end + 1.0))
         {
             let cx = (span_start + span_end) * 0.5;
             let settings = &self.settings;
-            let label = self
-                .widget_runtime
-                .hover_tooltip(wid, self.hovered_widget_sub, settings);
+            let sub = if focus_tip.is_some() {
+                self.focused_button(wid)
+            } else {
+                self.hovered_widget_sub
+            };
+            // Without room to expand, the details of the chip are in its tooltip.
+            let opens_details = sub.is_none_or(|zone| zone == TailAction::Expand.zone());
+            let label = if opens_details && self.personal.details_in_tooltip(wid) {
+                self.widget_runtime
+                    .detail_tooltip(wid, settings, self.is_dark)
+            } else {
+                self.widget_runtime.hover_tooltip(wid, sub, settings)
+            };
             Some((Cow::Borrowed(label), cx, pill_top - 8.0))
         } else if let Some(shell) = self.hovered_shell {
             Some((
@@ -2089,6 +2161,10 @@ impl DockState {
         }
 
         self.frame_scratch = scratch;
+        // A badge that changed during this frame needs the next ones.
+        if badge_motion_on && self.badge_motion.active() {
+            self.ensure_animation();
+        }
         self.dcomp.commit_if_dirty();
         if let Some(glass) = self.spatial_glass.as_ref() {
             glass.commit_if_dirty();
@@ -2337,7 +2413,8 @@ impl DockState {
                     self.settings.dock_opacity,
                     self.is_dark,
                     false,
-                ),
+                )
+                .adaptive_when(self.system_colors.is_none()),
             );
             preview.show_anchored(&key, &items, anchor, self.is_dark);
             // DWM Aero Peek is user-controlled: HKCU\...\DWM\EnableAeroPeek = 0
@@ -3620,9 +3697,12 @@ impl DockState {
             } else {
                 WidgetInteraction::Idle
             };
-            let spec = self
-                .widget_runtime
-                .chip_spec(wv.id.as_str(), &self.settings, self.is_dark);
+            let spec = personalize::dock_spec_for(
+                &self.widget_runtime,
+                wv.id.as_str(),
+                &self.settings,
+                self.is_dark,
+            );
             changed |= paint.repaint(
                 &self.dcomp,
                 wv,
@@ -3637,6 +3717,7 @@ impl DockState {
     /// The dock-wide inputs of a chip repaint, read before a flyout borrows the runtime.
     pub(crate) fn chip_paint<'a>(&self, settings: &'a DockSettings) -> ChipPaint<'a> {
         ChipPaint {
+            settings,
             vertical_settings: layout::is_vertical(effective_edge(settings)).then_some(settings),
             widget_h: self.size_profile().cell,
             fit: self.widget_fit_scale(),
@@ -3655,6 +3736,7 @@ impl DockState {
 
 /// What repainting one dock chip needs besides its spec and interaction state.
 pub(crate) struct ChipPaint<'a> {
+    settings: &'a DockSettings,
     vertical_settings: Option<&'a DockSettings>,
     widget_h: f32,
     fit: f32,
@@ -3669,6 +3751,7 @@ pub(crate) struct ChipPaint<'a> {
 fn vertical_chip_repaints_use_the_cell_width_and_widget_extent() {
     let settings = DockSettings::default();
     let mut paint = ChipPaint {
+        settings: &settings,
         vertical_settings: Some(&settings),
         widget_h: 40.0,
         fit: 0.8,
@@ -3682,6 +3765,10 @@ fn vertical_chip_repaints_use_the_cell_width_and_widget_extent() {
     paint.vertical_settings = None;
     assert_eq!(paint.surface_size(60.0), (60.0, 40.0));
 }
+
+#[cfg(test)]
+#[path = "widget_perf_tests.rs"]
+mod widget_perf_tests;
 
 impl ChipPaint<'_> {
     fn surface_size(&self, extent: f32) -> (f32, f32) {
@@ -3702,6 +3789,15 @@ impl ChipPaint<'_> {
         key: &mut String,
     ) -> bool {
         let (width, height) = self.surface_size(wv.width_dips);
+        let vertical = self.vertical_settings.is_some();
+        // A live stream draws its own moving backdrop instead of a card.
+        let glass = personalize::chip_glass(wv.id.as_str(), self.settings)
+            .filter(|_| spec.dock_live_ambient(vertical).is_none());
+        let is_dark = glass.map_or(self.is_dark, |glass| glass.is_dark(self.is_dark));
+        let skin = dcomp::ChipSkin {
+            chrome: self.chrome,
+            glass,
+        };
         // Instance chips such as `currency:EUR-TRY` draw with their widget's icon.
         let cell_id = self
             .vertical_settings
@@ -3712,7 +3808,7 @@ impl ChipPaint<'_> {
                 id,
                 spec,
                 (width, height),
-                self.is_dark,
+                is_dark,
                 (self.border_rgb, self.border_width),
                 interaction,
                 self.chrome,
@@ -3721,11 +3817,15 @@ impl ChipPaint<'_> {
             spec.write_dock_surface_key(
                 key,
                 (width, height),
-                self.is_dark,
+                is_dark,
                 (self.border_rgb, self.border_width),
                 interaction,
                 self.chrome,
             );
+        }
+        if let Some(glass) = glass {
+            use std::fmt::Write as _;
+            let _ = write!(key, "|gl={:?}@{}", glass.rgb, glass.opacity);
         }
         let awake_crossfade = wv.awake_anim.as_ref().map(AwakeChipTransition::crossfade);
         let wireless_motion = wv
@@ -3774,6 +3874,13 @@ impl ChipPaint<'_> {
                 (wm.ratios[5] * 100.0).round() as u32,
             );
         }
+        let clock_hand_lag = if cell_id.is_none() && wv.clock_hand.active() {
+            use std::fmt::Write as _;
+            let _ = write!(key, "|ch={}", wv.clock_hand.step());
+            Some(wv.clock_hand.lag_degrees())
+        } else {
+            None
+        };
         if *key == wv.last_key {
             dcomp::counters::record(dcomp::counters::Counter::SurfaceReused);
             return false;
@@ -3787,36 +3894,49 @@ impl ChipPaint<'_> {
                 width,
                 height,
                 self.dpi,
-                self.is_dark,
+                is_dark,
                 interaction,
                 self.border_rgb,
                 self.border_width,
-                self.chrome,
+                skin,
                 |engine, w, h, paint| dcomp::OwnedSurface::draw_into(slot, engine, w, h, paint),
             )
         } else {
-            let paint_data = match (awake_crossfade, power_mode_transition, wireless_motion) {
-                (Some(cf), _, _) => dcomp::ChipPaintData::AwakeTransition(cf),
-                (_, Some(tr), _) => dcomp::ChipPaintData::PowerModeTransition(tr),
-                (_, _, Some(wm)) => dcomp::ChipPaintData::WirelessMotion(wm),
-                (None, None, None) => dcomp::ChipPaintData::Live,
+            let paint_data = match (
+                awake_crossfade,
+                power_mode_transition,
+                wireless_motion,
+                clock_hand_lag,
+            ) {
+                (Some(cf), _, _, _) => dcomp::ChipPaintData::AwakeTransition(cf),
+                (_, Some(tr), _, _) => dcomp::ChipPaintData::PowerModeTransition(tr),
+                (_, _, Some(wm), _) => dcomp::ChipPaintData::WirelessMotion(wm),
+                (_, _, _, Some(lag_degrees)) => dcomp::ChipPaintData::ClockHand { lag_degrees },
+                (None, None, None, None) => dcomp::ChipPaintData::Live,
             };
             engine.paint_widget_chip_surface(
                 spec,
                 width / self.fit,
                 height / self.fit,
                 self.dpi * self.fit,
-                self.is_dark,
+                is_dark,
                 interaction,
                 self.border_rgb,
                 self.border_width,
-                self.chrome,
+                skin,
                 &paint_data,
                 |engine, w, h, paint| dcomp::OwnedSurface::draw_into(slot, engine, w, h, paint),
             )
         };
-        let Ok(replaced) = result else {
-            return false;
+        let replaced = match result {
+            Ok(replaced) => replaced,
+            Err(error) => {
+                dcomp::log_graphics_error(
+                    "Widget chip repaint failed",
+                    format_args!("(id={}, {width:.1}x{height:.1}): {error}", wv.id),
+                );
+                return false;
+            }
         };
         if replaced && let Some(owned) = wv.surface.as_ref() {
             wv.node.set_content(Some(owned.surface()));
@@ -3844,6 +3964,43 @@ pub(crate) fn shell_glyph_origin_px(
     } else {
         pos
     }
+}
+
+/// Device-pixel rectangle `(x, y, width, height)` an icon is composed at.
+///
+/// A resting icon covers whole pixels: the compositor samples linearly, so a
+/// fractional origin smears every edge over two pixels and a surface that
+/// matches the drawn size would still not be shown 1:1. Moving icons keep their
+/// sub-pixel path, and one that has vanished keeps its size.
+///
+/// "Resting" is decided per icon: `node` wanted the same rectangle in the previous
+/// frame, or the whole dock is parked. One hovered icon therefore never nudges its
+/// neighbours between snapped and sub-pixel positions. Returns the rectangle and
+/// whether the icon rests.
+pub(crate) fn settle_icon_rect_px(
+    node: &VisualNode,
+    rect: DipRect,
+    dock_at_rest: bool,
+    angle_degrees: f32,
+) -> (DipRect, bool) {
+    let held = node.state.holds_rect([rect.0, rect.1, rect.2, rect.3]);
+    let still = (held || dock_at_rest) && angle_degrees == 0.0;
+    (icon_rect_px(rect, still), still)
+}
+
+/// Whole-pixel form of `rect` while `still`; see [`settle_icon_rect_px`].
+pub(crate) fn icon_rect_px(rect: DipRect, still: bool) -> DipRect {
+    let (x, y, width, height) = rect;
+    if !still || width < 1.0 || height < 1.0 {
+        return rect;
+    }
+    let (whole_width, whole_height) = (width.round(), height.round());
+    (
+        (x + (width - whole_width) * 0.5).round(),
+        (y + (height - whole_height) * 0.5).round(),
+        whole_width,
+        whole_height,
+    )
 }
 
 // ---- Dock tooltip popup ----------------------------------------------------

@@ -1,6 +1,6 @@
 # Themes
 
-A theme changes OpenTaskbar's colors, fonts and widget looks. The app ships with the Windows default appearance plus twelve color themes: Ayu Mirage, Catppuccin Mocha, Dracula, Everforest, Gruvbox Material, Kanagawa, Nord, One Dark, Prism, Rosé Pine, Solarized and Tokyo Night. Windows and app icons always stay as they are — themes do not replace them. On first launch the Rust app installs the bundled themes from the repository's `resources/themes/` folder into `%LOCALAPPDATA%\OpenTaskbar\Themes`.
+A theme changes OpenTaskbar's colors, fonts and widget looks. The app ships with the Windows default appearance plus twelve color themes: Ayu Mirage, Catppuccin Mocha, Dracula, Everforest, Gruvbox Material, Kanagawa, Nord, One Dark, Prism, Rosé Pine, Solarized and Tokyo Night. Windows and app icons always stay as they are; themes do not replace them. On first launch the Rust app installs the bundled themes from the repository's `resources/themes/` folder into `%LOCALAPPDATA%\OpenTaskbar\Themes`.
 
 ## Choose a theme
 
@@ -17,7 +17,7 @@ my-theme\
         └── pack.json   ← `widget:<slug>` and `pathData` entries
 ```
 
-The optional `widgets` folder is picked up automatically. A starter example — including `widgets\icons\pack.json` — is in [theme-template](theme-template); the shipped packs are in [themes](../../resources/themes).
+The optional `widgets` folder is picked up automatically. A starter example, including `widgets\icons\pack.json`, is in [theme-template](theme-template); the shipped packs are in [themes](../../resources/themes).
 
 ## Change widget looks
 
@@ -59,7 +59,7 @@ A per-widget override set from **Settings → Widgets → the card's Icons butto
 
 ## Sharing themes
 
-Only include pictures you're allowed to share — logos may be trademarks. Theme files are data only: JSON design tokens and images. No scripts or executables are loaded from a theme pack, no credentials are stored in theme JSON, and archive entries that traverse outside the staging folder or use reserved Windows names are rejected on import. Attribution and license notes for the third-party color palettes used by the bundled themes are in [resources/themes/LICENSES.md](../../resources/themes/LICENSES.md).
+Only include pictures you're allowed to share; logos may be trademarks. Theme files are data only: JSON design tokens and images. No scripts or executables are loaded from a theme pack, no credentials are stored in theme JSON, and archive entries that traverse outside the staging folder or use reserved Windows names are rejected on import. Attribution and license notes for the third-party color palettes used by the bundled themes are in [resources/themes/LICENSES.md](../../resources/themes/LICENSES.md).
 
 <details>
 <summary><strong>Technical details</strong></summary>

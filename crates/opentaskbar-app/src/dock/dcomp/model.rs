@@ -13,6 +13,131 @@ pub use opentaskbar_ui::chip_spec::{
     WidgetChipSpec, WidgetIcon, WidgetInteraction, ai_dual_percent_dips, email_count_label,
 };
 
+const GRAPHICS_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+const GRAPHICS_LOG_MAX_CATEGORIES: usize = 64;
+
+/// Emits a bounded graphics error log entry so a lost device or repeatedly
+/// failing surface cannot flood the rotating log file.
+pub(crate) fn log_graphics_error(category: &'static str, detail: impl std::fmt::Display) {
+    thread_local! {
+        static STATE: std::cell::RefCell<HashMap<&'static str, (std::time::Instant, u32)>> =
+            std::cell::RefCell::new(HashMap::new());
+    }
+    let suppressed = STATE.with_borrow_mut(|map| {
+        should_emit_throttled_log_in(map, category, std::time::Instant::now())
+    });
+    if let Some(suppressed) = suppressed {
+        if suppressed > 0 {
+            opentaskbar_core::log::error(format!(
+                "{category}: {detail} (suppressed {suppressed} similar)"
+            ));
+        } else {
+            opentaskbar_core::log::error(format!("{category}: {detail}"));
+        }
+    }
+}
+
+/// Decides whether `category` may log now. Returns `Some(suppressed_count)`
+/// when emission is allowed, or `None` while inside the cooldown window.
+pub(crate) fn should_emit_throttled_log_in(
+    map: &mut HashMap<&'static str, (std::time::Instant, u32)>,
+    category: &'static str,
+    now: std::time::Instant,
+) -> Option<u32> {
+    if let Some((last, suppressed)) = map.get_mut(category) {
+        if now.saturating_duration_since(*last) < GRAPHICS_LOG_INTERVAL {
+            *suppressed = suppressed.saturating_add(1);
+            return None;
+        }
+        let count = *suppressed;
+        *last = now;
+        *suppressed = 0;
+        return Some(count);
+    }
+    if map.len() >= GRAPHICS_LOG_MAX_CATEGORIES {
+        map.clear();
+    }
+    map.insert(category, (now, 0));
+    Some(0)
+}
+
+/// The user's own fill for one widget card, drawn over the card and under its content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChipGlass {
+    pub(crate) rgb: Rgb,
+    /// `1..=100`.
+    pub(crate) opacity: u8,
+}
+
+impl ChipGlass {
+    /// Text on the glass must keep the contrast of normal-size text.
+    const MIN_INK_CONTRAST: f64 = 4.5;
+
+    pub(crate) fn from_settings(glass: &opentaskbar_core::settings::WidgetGlass) -> Option<Self> {
+        let rgb = glass.rgb()?;
+        (glass.opacity > 0).then(|| Self {
+            rgb,
+            opacity: glass.opacity.min(100),
+        })
+    }
+
+    /// Whether the chip is drawn for a dark surface. The dock's own choice stays unless its
+    /// ink would be hard to read on this fill and the other ink reads better.
+    pub(crate) fn is_dark(self, dock_is_dark: bool) -> bool {
+        use opentaskbar_design::tokens::Rgba;
+
+        let shade = |dark: bool| if dark { 24 } else { 250 };
+        let ink = |dark: bool| {
+            let (r, g, b) = opentaskbar_design::active_palette(dark).text_primary;
+            Rgba::from_rgb(r, g, b)
+        };
+        let backdrop = shade(dock_is_dark);
+        let (r, g, b) = self.rgb;
+        let surface = Rgba::new(r, g, b, (f32::from(self.opacity) * 2.55).round() as u8)
+            .composite_over(Rgba::from_rgb(backdrop, backdrop, backdrop));
+        let current = surface.contrast_ratio(ink(dock_is_dark));
+        if current >= Self::MIN_INK_CONTRAST
+            || surface.contrast_ratio(ink(!dock_is_dark)) <= current
+        {
+            dock_is_dark
+        } else {
+            !dock_is_dark
+        }
+    }
+
+    /// Fill alpha; hover and press stay visible on a tinted card.
+    pub(crate) fn alpha(self, interaction: WidgetInteraction) -> f32 {
+        let raise = match interaction {
+            WidgetInteraction::Idle => 0.0,
+            WidgetInteraction::Hovered(_) => 0.08,
+            WidgetInteraction::Pressed(_) => 0.14,
+        };
+        let alpha = f32::from(self.opacity) / 100.0;
+        // An almost opaque card answers by letting more of the dock through instead.
+        if alpha + raise > 1.0 {
+            alpha - raise
+        } else {
+            alpha + raise
+        }
+    }
+}
+
+/// Chrome of a chip card plus the user's fill, if the widget has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChipSkin {
+    pub(crate) chrome: ChipChrome,
+    pub(crate) glass: Option<ChipGlass>,
+}
+
+impl From<ChipChrome> for ChipSkin {
+    fn from(chrome: ChipChrome) -> Self {
+        Self {
+            chrome,
+            glass: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IslandButton {
     Prev,
@@ -68,17 +193,36 @@ pub(crate) enum ChipCardOrientation {
 
 impl ChipCardStyle {
     pub(crate) fn resolve(chrome: ChipChrome) -> Self {
-        Self::resolve_for(chrome, ChipCardOrientation::Horizontal)
+        Self::resolve_for(chrome, ChipCardOrientation::Horizontal, None)
     }
 
     pub(crate) fn resolve_vertical(chrome: ChipChrome) -> Self {
-        Self::resolve_for(chrome, ChipCardOrientation::Vertical)
+        Self::resolve_for(chrome, ChipCardOrientation::Vertical, None)
     }
 
-    fn resolve_for(chrome: ChipChrome, orientation: ChipCardOrientation) -> Self {
+    pub(crate) fn resolve_for_polarity(chrome: ChipChrome, is_dark: bool) -> Self {
+        Self::resolve_for(chrome, ChipCardOrientation::Horizontal, Some(is_dark))
+    }
+
+    pub(crate) fn resolve_vertical_for_polarity(chrome: ChipChrome, is_dark: bool) -> Self {
+        Self::resolve_for(chrome, ChipCardOrientation::Vertical, Some(is_dark))
+    }
+
+    fn resolve_for(
+        chrome: ChipChrome,
+        orientation: ChipCardOrientation,
+        polarity: Option<bool>,
+    ) -> Self {
         // One locked snapshot for every role this style needs (fill/hover/pressed/
         // stroke/radius/surface) instead of one lock per lookup.
         let (themed, surface) = design::theme::read(|reader| {
+            // Skip custom fills/styles authored for the opposite polarity so a
+            // dark theme pack never paints dark cards on a Light preview surface.
+            if polarity
+                .is_some_and(|is_dark| reader.is_initialized() && !reader.matches_polarity(is_dark))
+            {
+                return (None, design::theme::SurfaceStyle::default());
+            }
             let themed = if reader.has_customization() {
                 let card = ThemedChipCard {
                     fill: reader
@@ -260,6 +404,17 @@ pub struct NodeState {
     pub(crate) alpha: Cell<Option<f32>>,
     pub(crate) content: Cell<Option<usize>>,
     pub(crate) clip: Cell<Option<usize>>,
+    /// Unsnapped rectangle of the previous frame, for [`Self::holds_rect`].
+    pub(crate) rect: Cell<Option<[f32; 4]>>,
+}
+
+impl NodeState {
+    /// Records the rectangle this frame wants and returns whether the previous
+    /// frame wanted the same one, so a node knows it stands still even while
+    /// others animate.
+    pub(crate) fn holds_rect(&self, rect: [f32; 4]) -> bool {
+        self.rect.replace(Some(rect)) == Some(rect)
+    }
 }
 pub struct ClipState {
     pub(crate) dirty: Weak<Cell<bool>>,
@@ -367,10 +522,13 @@ impl VisualNode {
         };
         // SAFETY: `self.transform` is a live COM object owned by the UI thread.
         unsafe {
-            if self.transform.SetMatrix(&mat).is_ok() {
-                self.state.matrix.set(Some(key));
-                self.dirty.set(true);
-                record(Counter::PropertyUpdated);
+            match self.transform.SetMatrix(&mat) {
+                Ok(()) => {
+                    self.state.matrix.set(Some(key));
+                    self.dirty.set(true);
+                    record(Counter::PropertyUpdated);
+                }
+                Err(error) => log_graphics_error("VisualNode::SetMatrix failed", &error),
             }
         }
     }
@@ -385,7 +543,9 @@ impl VisualNode {
     }
 
     pub fn set_content(&self, surface: Option<&IDCompositionSurface>) {
-        let _ = self.try_set_content(surface);
+        if let Err(error) = self.try_set_content(surface) {
+            log_graphics_error("VisualNode::SetContent failed", &error);
+        }
     }
     pub fn try_set_content(&self, surface: Option<&IDCompositionSurface>) -> Result<()> {
         // SAFETY: `self.visual` is a live COM object owned by the UI thread.
@@ -418,10 +578,13 @@ impl VisualNode {
         if let Some(visual) = &self.opacity {
             // SAFETY: The visual belongs to the UI thread and opacity is normalized by the caller.
             unsafe {
-                if visual.SetOpacity2(opacity).is_ok() {
-                    self.state.alpha.set(Some(opacity));
-                    self.dirty.set(true);
-                    record(Counter::PropertyUpdated);
+                match visual.SetOpacity2(opacity) {
+                    Ok(()) => {
+                        self.state.alpha.set(Some(opacity));
+                        self.dirty.set(true);
+                        record(Counter::PropertyUpdated);
+                    }
+                    Err(error) => log_graphics_error("VisualNode::SetOpacity2 failed", &error),
                 }
             }
         }
@@ -434,26 +597,31 @@ impl VisualNode {
                 record(Counter::PropertyDeduplicated);
                 return;
             }
-            if self.visual.SetClip(clip).is_ok() {
-                self.state.clip.set(Some(key));
-                self.dirty.set(true);
-                record(Counter::PropertyUpdated);
+            match self.visual.SetClip(clip) {
+                Ok(()) => {
+                    self.state.clip.set(Some(key));
+                    self.dirty.set(true);
+                    record(Counter::PropertyUpdated);
+                }
+                Err(error) => log_graphics_error("VisualNode::SetClip failed", &error),
             }
         }
     }
 
     pub fn remove_all_children(&self) {
         unsafe {
-            if self.visual.RemoveAllVisuals().is_ok() {
-                self.dirty.set(true);
+            match self.visual.RemoveAllVisuals() {
+                Ok(()) => self.dirty.set(true),
+                Err(error) => log_graphics_error("VisualNode::RemoveAllVisuals failed", &error),
             }
         }
     }
 
     pub fn add_child(&self, child: &VisualNode) {
         unsafe {
-            if self.visual.AddVisual(&child.visual, false, None).is_ok() {
-                self.dirty.set(true);
+            match self.visual.AddVisual(&child.visual, false, None) {
+                Ok(()) => self.dirty.set(true),
+                Err(error) => log_graphics_error("VisualNode::AddVisual failed", &error),
             }
         }
     }
@@ -519,7 +687,7 @@ impl PillNodes {
     }
 }
 
-/// Cached DirectWrite chip text widths keyed by `(size_half_pt, bold, mono, height_px)` then text.
+/// Cached DirectWrite chip text widths keyed by `(size_sixteenth_pt, bold, mono, height_px)` then text.
 pub(crate) type ChipTextWidthCache =
     TextCache<(u16, bool, bool, u16), TextCache<String, f32, 256>, 32>;
 
@@ -538,7 +706,9 @@ pub(crate) struct FormatLayouts {
 /// before measuring or drawing, so one layout serves both and survives repaints.
 pub(crate) type ChipTextLayoutCache = TextCache<usize, FormatLayouts, 32>;
 
-/// Chip text-format cache key: `(size_half_pt, bold, mono, align, locale)`.
+/// Chip text-format cache key: `(size_sixteenth_pt, bold, mono, align, locale)`.
+/// The step is fine enough that a squeezed chip never borrows a slightly larger
+/// format and loses the end of a text that was measured to fit.
 /// The locale is part of the key so switching language never reuses a format
 /// created with another language's reading direction or font shaping.
 pub(crate) type TextFormatKey = (u16, bool, bool, u8, &'static str);
@@ -589,11 +759,34 @@ pub(crate) fn clear_shared_text_caches() {
 const WIDGET_ICON_BITMAP_CACHE_ENTRIES: usize = 64;
 const WIDGET_ICON_BITMAP_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
+/// Decoded buffer the bitmap was uploaded from. The cache keeps an owned
+/// clone so neither the buffer address nor its pixels can be recycled while
+/// the entry exists.
+struct IconBitmapSource {
+    _decoded: Option<Arc<(u32, u32, Vec<u8>)>>,
+    _slice: Option<Arc<[u8]>>,
+}
+
+impl IconBitmapSource {
+    fn decoded(icon: &Arc<(u32, u32, Vec<u8>)>) -> Self {
+        Self {
+            _decoded: Some(Arc::clone(icon)),
+            _slice: None,
+        }
+    }
+
+    fn slice(pixels: &Arc<[u8]>) -> Self {
+        Self {
+            _decoded: None,
+            _slice: Some(Arc::clone(pixels)),
+        }
+    }
+}
+
 struct WidgetIconBitmapEntry {
     stamp: u64,
-    /// Kept so neither the decoded buffer's address nor its pixels can be
-    /// recycled while the bitmap that was uploaded from them is cached.
-    icon: Arc<(u32, u32, Vec<u8>)>,
+    _source: IconBitmapSource,
+    bytes: usize,
     bitmap: ID2D1Bitmap,
 }
 
@@ -601,7 +794,7 @@ struct WidgetIconBitmapEntry {
 ///
 /// A repaint of an unchanged asset icon (media covers, theme icon chips) used
 /// to create a fresh `ID2D1Bitmap` and re-upload its pixels every time. The
-/// entry keeps the decoded `Arc` and the render target that created the
+/// entry keeps the decoded buffer and the render target that created the
 /// bitmap, so an address can never be reused by different pixels or a
 /// different target: any target change clears the cache.
 #[derive(Default)]
@@ -620,6 +813,40 @@ impl WidgetIconBitmapCache {
         dc: &ID2D1RenderTarget,
         icon: &Arc<(u32, u32, Vec<u8>)>,
     ) -> Option<ID2D1Bitmap> {
+        let (width, height, pixels) = &**icon;
+        let source = IconBitmapSource::decoded(icon);
+        self.upload(
+            dc,
+            Arc::as_ptr(icon) as usize,
+            *width,
+            *height,
+            pixels,
+            source,
+        )
+    }
+
+    /// Like [`Self::bitmap`] for a BGRA buffer whose pixels live in a shared
+    /// `Arc<[u8]>` (flyout process icons).
+    pub(crate) fn bitmap_slice(
+        &mut self,
+        dc: &ID2D1RenderTarget,
+        pixels: &Arc<[u8]>,
+        width: u32,
+        height: u32,
+    ) -> Option<ID2D1Bitmap> {
+        let source = IconBitmapSource::slice(pixels);
+        self.upload(dc, pixels.as_ptr() as usize, width, height, pixels, source)
+    }
+
+    fn upload(
+        &mut self,
+        dc: &ID2D1RenderTarget,
+        identity: usize,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        source: IconBitmapSource,
+    ) -> Option<ID2D1Bitmap> {
         if self
             .target
             .as_ref()
@@ -629,8 +856,7 @@ impl WidgetIconBitmapCache {
             self.bytes = 0;
             self.target = Some(dc.clone());
         }
-        let (width, height, pixels) = &**icon;
-        let key = (Arc::as_ptr(icon) as usize, *width, *height);
+        let key = (identity, width, height);
         self.clock = self.clock.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.stamp = self.clock;
@@ -644,15 +870,12 @@ impl WidgetIconBitmapCache {
             dpiX: 96.0,
             dpiY: 96.0,
         };
-        let pitch = bgra_upload_pitch(*width, *height, pixels.len())?;
+        let pitch = bgra_upload_pitch(width, height, pixels.len())?;
         // SAFETY: `pitch` validates the buffer length for these dimensions and
         // `dc` is live for the duration of the caller's paint.
         let bitmap = unsafe {
             dc.CreateBitmap(
-                D2D_SIZE_U {
-                    width: *width,
-                    height: *height,
-                },
+                D2D_SIZE_U { width, height },
                 Some(pixels.as_ptr().cast()),
                 pitch,
                 &raw const props,
@@ -673,7 +896,7 @@ impl WidgetIconBitmapCache {
                     break;
                 };
                 if let Some(removed) = self.entries.remove(&oldest) {
-                    self.bytes = self.bytes.saturating_sub(removed.icon.2.len());
+                    self.bytes = self.bytes.saturating_sub(removed.bytes);
                 }
             }
             self.bytes = self.bytes.saturating_add(bytes);
@@ -681,7 +904,8 @@ impl WidgetIconBitmapCache {
                 key,
                 WidgetIconBitmapEntry {
                     stamp: self.clock,
-                    icon: Arc::clone(icon),
+                    _source: source,
+                    bytes,
                     bitmap: bitmap.clone(),
                 },
             );

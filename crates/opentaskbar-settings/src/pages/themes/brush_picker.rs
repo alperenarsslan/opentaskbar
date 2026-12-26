@@ -29,7 +29,7 @@ const SV_TRACK_W: f32 = SV_FIELD_W - 2.0 * TRACK_BORDER_DIP;
 const SV_TRACK_H: f32 = SV_FIELD_H - 2.0 * TRACK_BORDER_DIP;
 
 /// Scrim alpha of the brush-picker layer. The per-layer scrim policy (Theme
-/// Studio `0xc0`, widget/email editors `0x99`, brush picker `0x78`) lives in
+/// Studio `0xd9`, widget/email editors `0x99`, brush picker `0x78`) lives in
 /// [`opentaskbar_design::tokens::ModalScrim`] and is recorded in
 /// DESIGN_SYSTEM.md; the picker is the lightest layer because it can open on
 /// top of the Theme Studio scrim.
@@ -289,6 +289,7 @@ impl SettingsView {
             BrushPickerTarget::BorderSurface(_) => loc::t(loc::Key::BorderColorLabel),
             BrushPickerTarget::ShellButton(kind) => loc::t(shell_color_key(kind)),
             BrushPickerTarget::DynamicIslandBackground => loc::t(loc::Key::DynamicIslandBackground),
+            BrushPickerTarget::WidgetGlass => loc::t(loc::Key::WidgetGlassColor),
         };
 
         // 2D Saturation / Value field (Figma-style crisp interactive square).
@@ -1006,6 +1007,17 @@ impl SettingsView {
                         this.settings.dynamic_island_use_theme = true;
                         this.close_brush_picker(window, cx);
                         this.apply_theme_change(Some(window), cx);
+                    }),
+                ));
+            }
+            BrushPickerTarget::WidgetGlass => {
+                footer = footer.child(button(
+                    "figma-brush-reset",
+                    t,
+                    loc::t(loc::Key::Reset),
+                    ButtonVariant::Secondary,
+                    cx.listener(|this, _, window, cx| {
+                        this.reset_widget_glass_color(window, cx);
                     }),
                 ));
             }

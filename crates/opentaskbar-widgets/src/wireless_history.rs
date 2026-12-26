@@ -808,7 +808,7 @@ pub fn estimate_measured_discharge(
         if let Some(newer) = tail_rev.last() {
             let dt = newer.unix_secs.saturating_sub(sample.unix_secs);
             // If battery rose meaningfully while device was powered off across a
-            // gap, it was charged off-PC — stop before that gap.
+            // gap, it was charged off-PC, stop before that gap.
             if dt > GAP_THRESHOLD_SECS && newer.percent > sample.percent.saturating_add(2) {
                 break;
             }

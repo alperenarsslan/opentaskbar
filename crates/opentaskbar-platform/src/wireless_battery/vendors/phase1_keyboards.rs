@@ -30,7 +30,7 @@ fn path_matches_interface(path: &str, expected_mi: u8) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// SS1: SteelSeries Apex Keyboards (1038:1624, 1626, 1630, 1632 — Listen-Only)
+// SS1: SteelSeries Apex Keyboards (1038:1624, 1626, 1630, 1632, Listen-Only)
 // ---------------------------------------------------------------------------
 
 pub const STEELSERIES_VID: u16 = 0x1038;
@@ -1191,7 +1191,7 @@ pub(crate) fn probe_nuphy_keyboards(
             continue;
         }
 
-        // 2. NuPhy Halo96 V2 (3247 on 000C:0001 — strictly passive listen-only)
+        // 2. NuPhy Halo96 V2 (3247 on 000C:0001: strictly passive listen-only)
         if is_nuphy_halo96_collection(device) {
             let Some(session) = HidSession::open_read_only(&device.path) else {
                 continue;

@@ -223,11 +223,26 @@ pub fn cached_aggregate() -> Option<Vec<WirelessReading>> {
         .map(|(_, readings, _)| readings.clone())
 }
 
+/// Maximum age of the cached aggregate outcome served to consumers that merge
+/// it with independently sampled readings (the unified Bluetooth snapshot).
+/// The snapshot's `connected`/`stale` flags are captured at poll time, so an
+/// old snapshot must not keep claiming a device is live after it disconnected.
+pub const AGGREGATE_CACHE_MAX_AGE: Duration = Duration::from_mins(5);
+
 pub fn cached_aggregate_outcome() -> Option<WirelessPollOutcome> {
-    LAST_AGGREGATE
-        .lock()
-        .ok()?
-        .as_ref()
+    cached_aggregate_outcome_at(Instant::now())
+}
+
+/// [`cached_aggregate_outcome`] with an explicit clock. A snapshot at least
+/// [`AGGREGATE_CACHE_MAX_AGE`] old is expired and dropped from the cache.
+pub fn cached_aggregate_outcome_at(now: Instant) -> Option<WirelessPollOutcome> {
+    let mut last = LAST_AGGREGATE.lock().ok()?;
+    let (sampled_at, _, _) = last.as_ref()?;
+    if now.saturating_duration_since(*sampled_at) >= AGGREGATE_CACHE_MAX_AGE {
+        *last = None;
+        return None;
+    }
+    last.as_ref()
         .map(|(_, readings, had_native_bluetooth)| WirelessPollOutcome {
             readings: readings.clone(),
             had_native_bluetooth: *had_native_bluetooth,

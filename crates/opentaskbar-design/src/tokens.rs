@@ -487,7 +487,7 @@ pub enum ModalScrim {
     Picker,
     /// Widget and email editor panels (`0x99`).
     Panel,
-    /// Theme Studio over the settings page (`0xc0`).
+    /// Theme Studio over the settings page (`0xd9`).
     Studio,
 }
 
@@ -506,7 +506,7 @@ impl ModalScrim {
         match self {
             Self::Picker => 0x78,
             Self::Panel => 0x99,
-            Self::Studio => 0xc0,
+            Self::Studio => 0xd9,
         }
     }
 }

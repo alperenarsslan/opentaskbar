@@ -108,7 +108,7 @@ pub const PROVIDER_TIMEOUT: Duration = Duration::from_millis(1200);
 pub const STALE_WINDOW: Duration = Duration::from_secs(30 * 60);
 
 // ---------------------------------------------------------------------------
-// Win32 FFI — kernel32 / setupapi / hid / advapi32
+// Win32 FFI, kernel32 / setupapi / hid / advapi32
 // ---------------------------------------------------------------------------
 
 pub type Handle = isize;
@@ -258,7 +258,7 @@ pub const DEVPKEY_DEVICE_IS_CONNECTED: DevPropKey = DevPropKey {
     pid: 15,
 };
 
-/// `DEVPKEY_Device_ContainerId`: `{8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C}, 2` — one GUID per
+/// `DEVPKEY_Device_ContainerId`: `{8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C}, 2`, one GUID per
 /// physical device, shared by all of its PnP functions / HID collections.
 pub const DEVPKEY_DEVICE_CONTAINER_ID: DevPropKey = DevPropKey {
     fmtid: Guid {
@@ -640,7 +640,7 @@ impl BatterySource {
         matches!(self, Self::Bluetooth | Self::XInput)
     }
 
-    /// Providers that only observe (never send feature reports) — used by `listen_only`.
+    /// Providers that only observe (never send feature reports), used by `listen_only`.
     pub fn is_passive(self) -> bool {
         matches!(
             self,

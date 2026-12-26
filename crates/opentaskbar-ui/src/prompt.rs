@@ -290,7 +290,7 @@ unsafe extern "system" fn prompt_wnd_proc(
 const SS_NOPREFIX: u32 = 0x0080;
 const SS_ENDELLIPSIS: u32 = 0x4000;
 
-/// Minimum prompt client width (DIP) — the previous fixed 340 px window minus its frame.
+/// Minimum prompt client width (DIP), the previous fixed 340 px window minus its frame.
 const PROMPT_MIN_CLIENT_W: f32 = 324.0;
 /// Cap for widening the prompt to fit a long label (DIP); longer labels end in an ellipsis.
 const PROMPT_MAX_LABEL_CLIENT_W: f32 = 560.0;

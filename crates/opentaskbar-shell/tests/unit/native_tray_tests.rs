@@ -76,6 +76,22 @@ fn replacement_requires_start_and_task_content() {
 }
 
 #[test]
+fn slid_away_auto_hide_taskbar_is_ready_without_reviving_classic_children() {
+    let present = START_CONTENT | TASK_LIST_CONTENT | TASK_BAND_CONTENT | XAML_START_CONTENT;
+    let content = auto_hidden_content(TASK_BAND_CONTENT, present);
+    assert_eq!(content, XAML_START_CONTENT | TASK_BAND_CONTENT);
+    assert!(content_is_ready_for_replacement(content));
+    // Explorer has not built its Start host or its task band yet.
+    assert!(!content_is_ready_for_replacement(auto_hidden_content(
+        TASK_BAND_CONTENT,
+        TASK_BAND_CONTENT
+    )));
+    assert!(!content_is_ready_for_replacement(auto_hidden_content(
+        0, present
+    )));
+}
+
+#[test]
 fn lease_rejects_our_own_process_and_null_handles() {
     let ours = TaskbarLease {
         hwnd: 1,
@@ -97,12 +113,18 @@ fn tray_class_identity_rejects_recycled_windows() {
     assert!(!is_tray_class("Progman"));
     assert!(!is_tray_class("Shell_TrayWnd2"));
     assert!(!is_tray_class(""));
+    // A secondary HWND reused for the primary is still a tray, but it
+    // cannot satisfy both roles in the same recovery observation.
+    let secondary = Some(SECONDARY_TRAY_WINDOW_CLASS);
+    assert!(matches_tray_class("shell_secondarytraywnd", secondary));
+    assert!(!matches_tray_class("Shell_TrayWnd", secondary));
     // A bogus lease never validates as the primary tray either.
     let bogus = TaskbarLease {
         hwnd: 0xDEAD,
         pid: 999_999,
     };
     assert!(!bogus.is_valid_primary());
+    assert!(!bogus.is_valid_secondary());
 }
 
 #[test]
@@ -126,6 +148,7 @@ fn discovery_cache_reuses_entries_that_still_validate() {
     let shell_pid = 4242;
     for _ in 0..3 {
         let entries = cache.resolve(
+            0,
             |entry| entry.hwnd != 0 && entry.pid == shell_pid,
             || {
                 discoveries += 1;
@@ -139,12 +162,29 @@ fn discovery_cache_reuses_entries_that_still_validate() {
 }
 
 #[test]
+fn restore_rediscovers_secondary_trays_that_return_in_stages() {
+    let mut cache = ValidatedCache::<TaskbarLease>::default();
+    let mut discoveries = [vec![lease(10, 42)], vec![lease(10, 42), lease(20, 42)]].into_iter();
+    // The first tray remains valid as Explorer creates the second one.
+    // Once both are back, the next sample can reuse the complete result.
+    for count in [1, 2, 2] {
+        let trays = cache.resolve(
+            2,
+            |entry| entry.pid == 42,
+            || discoveries.next().expect("unexpected extra enumeration"),
+        );
+        assert_eq!(trays.len(), count);
+    }
+}
+
+#[test]
 fn discovery_cache_rediscovers_after_explorer_restart() {
     let mut cache = ValidatedCache::<TaskbarLease>::default();
     let mut discoveries = 0;
     let first_shell = 1000;
     let restarted_shell = 2000;
     let first = cache.resolve(
+        0,
         |entry| entry.pid == first_shell,
         || {
             discoveries += 1;
@@ -155,6 +195,7 @@ fn discovery_cache_rediscovers_after_explorer_restart() {
     // Explorer restarted: the cached HWND now belongs to the old shell (or is
     // gone), so the cache must not be served and the new instance is queried.
     let second = cache.resolve(
+        0,
         |entry| entry.pid == restarted_shell,
         || {
             discoveries += 1;
@@ -174,6 +215,7 @@ fn discovery_cache_rediscovers_when_a_cached_handle_dies() {
     let mut cache = ValidatedCache::<TaskbarLease>::default();
     let resolve = |cache: &mut ValidatedCache<TaskbarLease>| {
         cache.resolve(
+            0,
             |entry| entry.hwnd == alive.get(),
             || {
                 discoveries.set(discoveries.get() + 1);
@@ -231,6 +273,7 @@ fn discovery_cache_retries_an_empty_shell() {
     let mut discoveries = 0;
     for _ in 0..2 {
         let found = cache.resolve(
+            0,
             |_| false,
             || {
                 discoveries += 1;
@@ -247,6 +290,7 @@ fn discovery_cache_invalidation_forces_rediscovery() {
     fn resolve(cache: &mut ValidatedCache<TaskbarLease>, discoveries: &mut u32) -> usize {
         cache
             .resolve(
+                0,
                 |_| true,
                 || {
                     *discoveries += 1;
@@ -292,4 +336,71 @@ fn interactive_shell_structure_is_initialized() {
         "structure mask: {present}"
     );
     assert!(is_shell_initialized());
+}
+
+const fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+const fn bar(edge: u32, thickness_px: i32) -> Option<NativeBar> {
+    Some(NativeBar { edge, thickness_px })
+}
+
+#[test]
+fn native_bar_is_measured_on_every_edge() {
+    let screen = rect(0, 0, 1920, 1080);
+    for (window, expected) in [
+        (rect(0, 1032, 1920, 1080), bar(ABE_BOTTOM, 48)),
+        (rect(0, 0, 1920, 48), bar(ABE_TOP, 48)),
+        (rect(0, 0, 62, 1080), bar(ABE_LEFT, 62)),
+        (rect(1858, 0, 1920, 1080), bar(ABE_RIGHT, 62)),
+        // Floating 6 px above the edge: the gap below it is taken as well.
+        (rect(200, 1026, 1720, 1074), bar(ABE_BOTTOM, 54)),
+        (rect(0, 0, 0, 0), None),
+        (rect(0, 0, 1920, 1080), None),
+    ] {
+        assert_eq!(native_bar_from_rects(window, screen), expected);
+    }
+}
+
+#[test]
+fn an_auto_hidden_bar_measures_the_same_in_every_phase() {
+    let left = rect(-2560, -200, 0, 1240);
+    for top in [1192, 1200, 1215, 1238] {
+        assert_eq!(
+            native_bar_from_rects(rect(-2560, top, 0, top + 48), left),
+            bar(ABE_BOTTOM, 48),
+            "bar top {top}"
+        );
+    }
+    for x in [-2560, -2590, -2620] {
+        assert_eq!(
+            native_bar_from_rects(rect(x, -200, x + 62, 1240), left),
+            bar(ABE_LEFT, 62),
+            "bar left {x}"
+        );
+    }
+}
+
+#[test]
+fn a_stale_position_during_a_display_change_keeps_the_real_thickness() {
+    // The display grew from 1080 to 1440 lines before Explorer moved its bar.
+    assert_eq!(
+        native_bar_from_rects(rect(0, 1032, 1920, 1080), rect(0, 0, 2560, 1440)),
+        bar(ABE_BOTTOM, 48)
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive desktop with a visible taskbar; read-only"]
+fn interactive_native_bar_is_measured_on_its_display() {
+    let lease = try_acquire().expect("native taskbar");
+    let measured = native_bar_on_monitor(tray_monitor(&lease)).expect("visible taskbar");
+    println!("{measured:?}");
+    assert!(measured.is_some());
 }

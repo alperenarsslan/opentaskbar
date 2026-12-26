@@ -1,6 +1,6 @@
 {
-  // Custom-widget icon overrides. Use the widget's slug — its id without the
-  // "custom:" prefix — for example "widget:usd-try" for custom:usd-try.
+  // Custom-widget icon overrides. Use the widget's slug (its id without the
+  // "custom:" prefix), for example "widget:usd-try" for custom:usd-try.
   // Paths stay inside this theme (e.g. "icons/usd.png"); ".." and absolute
   // paths are rejected. See docs/guides/themes.md for every option.
   "icons": {

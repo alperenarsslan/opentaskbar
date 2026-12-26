@@ -702,6 +702,169 @@ impl SettingsView {
             "clock" => vec![
                 self.clock_appearance_picker(t, cx),
                 self.setting_row(
+                    Some("CalendarRegion"),
+                    t,
+                    Some("\u{E787}"),
+                    loc::t(loc::Key::CalendarRegion),
+                    None,
+                    {
+                        use opentaskbar_core::settings::HolidayRegion;
+                        self.enum_dropdown(
+                            "calendar-region",
+                            t,
+                            vec![
+                                (loc::t(loc::Key::CalendarSystem), HolidayRegion::System),
+                                (
+                                    loc::t(loc::Key::CalendarMainland),
+                                    HolidayRegion::MainlandChina,
+                                ),
+                                (loc::t(loc::Key::CalendarHongKong), HolidayRegion::HongKong),
+                                (loc::t(loc::Key::CalendarJapan), HolidayRegion::Japan),
+                                (
+                                    loc::t(loc::Key::CalendarSouthKorea),
+                                    HolidayRegion::SouthKorea,
+                                ),
+                                (
+                                    loc::t(loc::Key::CalendarSingapore),
+                                    HolidayRegion::Singapore,
+                                ),
+                                (
+                                    loc::t(loc::Key::CalendarUnitedStates),
+                                    HolidayRegion::UnitedStates,
+                                ),
+                                (loc::t(loc::Key::CalendarFrance), HolidayRegion::France),
+                                (loc::t(loc::Key::CalendarGermany), HolidayRegion::Germany),
+                            ],
+                            self.settings.calendar.region,
+                            |this, region, cx| {
+                                this.settings.calendar.region = region;
+                                this.auto_save(cx);
+                            },
+                            cx,
+                        )
+                    },
+                    SettingRowLayout::Inline,
+                ),
+                self.setting_row(
+                    Some("CalendarFestivals"),
+                    t,
+                    None,
+                    loc::t(loc::Key::CalendarFestivals),
+                    None,
+                    self.bool_switch(
+                        "calendar-festivals",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.calendar.festivals,
+                            field: |s| &mut s.calendar.festivals,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                ),
+                self.setting_row(
+                    Some("CalendarLunar"),
+                    t,
+                    None,
+                    loc::t(loc::Key::CalendarLunar),
+                    None,
+                    self.bool_switch(
+                        "calendar-lunar",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.calendar.lunar,
+                            field: |s| &mut s.calendar.lunar,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                ),
+                self.setting_row(
+                    Some("CalendarTerms"),
+                    t,
+                    None,
+                    loc::t(loc::Key::CalendarTerms),
+                    None,
+                    self.bool_switch(
+                        "calendar-terms",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.calendar.terms,
+                            field: |s| &mut s.calendar.terms,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                ),
+                self.setting_row(
+                    Some("CalendarSchedule"),
+                    t,
+                    None,
+                    loc::t(loc::Key::CalendarSchedule),
+                    None,
+                    self.bool_switch(
+                        "calendar-schedule",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.calendar.schedule,
+                            field: |s| &mut s.calendar.schedule,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                ),
+                self.setting_row(
+                    Some("CalendarAutoUpdate"),
+                    t,
+                    None,
+                    loc::t(loc::Key::CalendarAutoUpdate),
+                    None,
+                    self.bool_switch(
+                        "calendar-auto-update",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.calendar.auto_update,
+                            field: |s| &mut s.calendar.auto_update,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                ),
+                {
+                    let region =
+                        widgets::telemetry::holidays::resolve(self.settings.calendar.region);
+                    let report = self.holiday_reports.iter().find(|(r, _)| *r == region);
+                    let description = if self.holiday_busy {
+                        loc::t(loc::Key::QuickLoading).to_owned()
+                    } else if let Some((_, report)) = report {
+                        let coverage =
+                            loc::t(loc::Key::CalendarCoverage.args(&[&report.years, &report.last]));
+                        if report.failed {
+                            format!("{} {coverage}", loc::t(loc::Key::UpdateFailed))
+                        } else {
+                            coverage
+                        }
+                    } else {
+                        loc::t(loc::Key::CalendarUnsupported).to_owned()
+                    };
+                    self.setting_row(
+                        Some("CalendarData"),
+                        t,
+                        None,
+                        loc::t(loc::Key::CalendarData),
+                        Some(description.into()),
+                        button_with_state(
+                            "calendar-check",
+                            t,
+                            loc::t(loc::Key::CheckForUpdates),
+                            ButtonVariant::Secondary,
+                            !self.holiday_busy && report.is_some(),
+                            cx.listener(|this, _, _, cx| this.check_holidays(true, cx)),
+                        ),
+                        SettingRowLayout::Inline,
+                    )
+                },
+                self.setting_row(
                     Some("ClockFormat24Hour"),
                     t,
                     Some("\u{E823}"),
@@ -876,12 +1039,7 @@ impl SettingsView {
                         self.enum_dropdown(
                             "bt-low-threshold",
                             t,
-                            vec![
-                                (loc::t(loc::Key::WirelessBatteryAlertOff), 0),
-                                ("10%", 10),
-                                ("20%", 20),
-                                ("30%", 30),
-                            ],
+                            low_threshold_options(loc::language()),
                             self.settings.wireless_battery_low_threshold,
                             |this, threshold, cx| {
                                 this.settings.wireless_battery_low_threshold = threshold;
@@ -2377,6 +2535,7 @@ impl SettingsView {
         ) {
             rows.splice(0..0, self.chip_look_rows(wid, t, cx));
         }
+        rows.extend(self.render_insight_rows(wid, t, window, cx));
         rows.extend(self.render_widget_shared_drawer_rows(wid, t, cx));
         rows
     }
@@ -2640,64 +2799,48 @@ impl SettingsView {
         )
     }
 
-    /// One row per Quick Settings module, in chip order, with reorder buttons and a switch.
+    /// One row per Quick Settings button, in chip order, with reorder arrows and a switch for
+    /// those that can be hidden.
     fn render_quick_settings_modules(
         &self,
         t: &UiTheme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let order = self.settings.quick_settings_order();
-        let last = order.len().saturating_sub(1);
-        let mut rows = Vec::with_capacity(order.len());
+        let reordered = order != QuickSettingsModule::ALL;
+        let count = order.len();
+        let mut rows = Vec::with_capacity(count);
         for (index, module) in order.into_iter().enumerate() {
             let name = loc::t(module.label_key());
-            let move_button = |earlier: bool, enabled: bool| {
-                let (glyph, label_key) = if earlier {
-                    ("\u{E70E}", "QuickSettingsMoveEarlier")
-                } else {
-                    ("\u{E70D}", "QuickSettingsMoveLater")
-                };
-                let label = loc::t_fmt(label_key, &[name]);
-                Button::with_id(
-                    SharedString::from(format!("btn-{label_key}-{}", module.id())),
-                    label.clone(),
-                )
-                .variant(PlainButtonVariant::Secondary)
-                .size(PlainButtonSize::Md)
-                .disabled(!enabled)
-                .style_override(crate::plainui_theme::secondary_button_override(t))
-                .accessible_label(label)
-                .disabled_style(|style| {
-                    style
-                        .opacity(crate::components::DISABLED_OPACITY)
-                        .cursor(gpui::CursorStyle::Arrow)
-                })
-                .content(icon_glyph(glyph, 11.0, t.text_primary))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.settings.move_quick_settings_module(module, earlier);
-                    this.auto_save(cx);
-                }))
-            };
-            let buttons = div()
-                .flex()
-                .items_center()
-                .gap(px(spacing::SM))
-                .child(move_button(true, index > 0))
-                .child(move_button(false, index < last));
-            let control = buttons.child(self.bool_switch(
-                SharedString::from(format!("sw-quick-settings-{}", module.id())),
-                t,
-                BoolSwitchBinding::Custom {
-                    checked: self.settings.quick_settings_module_enabled(module),
-                    on_toggle: std::rc::Rc::new(move |this, _win, cx| {
-                        let next = !this.settings.quick_settings_module_enabled(module);
-                        this.settings
-                            .set_quick_settings_module_enabled(module, next);
-                        this.auto_save(cx);
-                    }),
-                },
-                cx,
-            ));
+            let mut control =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing::SM))
+                    .children(self.move_buttons(
+                        module.id(),
+                        name,
+                        (index, count),
+                        t,
+                        move |settings, later| settings.move_quick_settings_module(module, !later),
+                        cx,
+                    ));
+            if module.can_be_hidden() {
+                control = control.child(self.bool_switch(
+                    SharedString::from(format!("sw-quick-settings-{}", module.id())),
+                    t,
+                    BoolSwitchBinding::Custom {
+                        checked: self.settings.quick_settings_module_enabled(module),
+                        on_toggle: std::rc::Rc::new(move |this, _win, cx| {
+                            let next = !this.settings.quick_settings_module_enabled(module);
+                            this.settings
+                                .set_quick_settings_module_enabled(module, next);
+                            this.auto_save(cx);
+                        }),
+                    },
+                    cx,
+                ));
+            }
             rows.push(
                 self.setting_row(
                     // Settings search lands on the top of the list.
@@ -2711,6 +2854,9 @@ impl SettingsView {
                     SettingRowLayout::Inline,
                 ),
             );
+        }
+        if reordered {
+            rows.push(self.order_reset(t, DockSettings::reset_quick_settings_order, cx));
         }
         let radio_click_switch = self.bool_switch(
             SharedString::from("sw-quick-settings-radio-click"),
@@ -3422,5 +3568,56 @@ impl SettingsView {
         }
 
         rows
+    }
+}
+
+fn low_threshold_options(language: &str) -> Vec<(String, i32)> {
+    let off = loc::t(loc::Key::WirelessBatteryAlertOff.locale(language));
+    let option = |value: i32| {
+        (
+            loc::t(loc::Key::Percent.arg(&value.to_string()).locale(language)),
+            value,
+        )
+    };
+    vec![(off.to_owned(), 0), option(10), option(20), option(30)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn low_threshold_options_follow_the_locale_percent_pattern() {
+        let english_off = loc::t(loc::Key::WirelessBatteryAlertOff.locale("en-US"));
+        let english = low_threshold_options("en-US");
+        let turkish_off = loc::t(loc::Key::WirelessBatteryAlertOff.locale("tr-TR"));
+        let turkish = low_threshold_options("tr-TR");
+
+        assert_eq!(english[0], (english_off.to_owned(), 0));
+        assert_eq!(
+            english
+                .iter()
+                .skip(1)
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            ["10%", "20%", "30%"]
+        );
+        assert_eq!(turkish[0], (turkish_off.to_owned(), 0));
+        assert_eq!(
+            turkish
+                .iter()
+                .skip(1)
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            ["%10", "%20", "%30"]
+        );
+        assert_eq!(
+            turkish
+                .iter()
+                .skip(1)
+                .map(|(_, value)| *value)
+                .collect::<Vec<_>>(),
+            [10, 20, 30]
+        );
     }
 }

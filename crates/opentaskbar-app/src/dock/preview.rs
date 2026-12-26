@@ -59,7 +59,7 @@ use crate::platform::win32;
 // `DwmActivateLivePreview`. Raising the source window cannot cross the
 // foreground window's z-order band from a background process, so peek shows
 // a click-through DWM thumbnail copy of the target at its real rect (see
-// `LivePeek`) — no activation, no z-order changes, minimized windows
+// `LivePeek`), no activation, no z-order changes, minimized windows
 // included. One peek is active at a time (single hovered popup), so the
 // peek state is thread-local.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -145,7 +145,7 @@ const fn hover_peek_action(
 /// cards in the z-order. Raising the source HWND cannot reliably cross the
 /// foreground window's z-order band from a background process (verified
 /// empirically: `SetWindowPos` succeeds but the order does not change), and
-/// cross-process `DWMWA_CLOAK` is denied — a live thumbnail copy is the
+/// cross-process `DWMWA_CLOAK` is denied, a live thumbnail copy is the
 /// remaining mechanism that peeks without activation or z-order changes.
 struct LivePeek {
     hwnd: HWND,
@@ -583,7 +583,7 @@ pub(super) fn register_dwm_thumbnail(dest_hwnd: HWND, item: &PreviewItem, bounds
         // DWM binds a fresh thumbnail to its source asynchronously; querying
         // in the same instant (minimized or just-shown windows especially)
         // can report no source size yet. Wait one compositor frame and ask
-        // once more before giving up — the watch timer retries later shows
+        // once more before giving up, the watch timer retries later shows
         // that still fail, but they should not have to wait for a re-hover.
         let _ = unsafe { DwmFlush() };
         let retry_result = unsafe { DwmQueryThumbnailSourceSize(thumb, &mut src) };
@@ -729,7 +729,7 @@ impl PreviewPopup {
         if self.dcomp_fg.is_none() {
             self.dcomp_fg = DCompForeground::new(self.hwnd as usize);
         }
-        if config.enabled {
+        if config.enabled && !design::spatial_glass::is_glass_disabled() {
             if let Some(ref mut glass) = self.spatial_glass {
                 glass.apply_config(config);
             } else {

@@ -34,9 +34,6 @@ const WM_SYNC_NOTE_TEXT: u32 = WM_APP + 0x0F;
 // TBM_GETPOS is defined as WM_USER in Commctrl.h.
 const TBM_GET_POSITION: u32 = WM_USER;
 
-/// Five header controls, nine page dots, the clock action, 31 days and six drawer controls.
-pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 52;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AccessibleClockAction {
     Close,
@@ -296,18 +293,134 @@ fn awake_action_identity(
     ))
 }
 
-impl AccessibleElement<'_> {
-    const EMPTY: Self = Self {
-        token: 0,
-        target: AccessibleTarget::Header(IslandButton::Expand),
-        name: AccessibleName::Expand,
-        checked: None,
-        value: None,
-        rect: (0, 0, 1, 1),
-        label_rect: None,
-        detail: None,
-    };
+/// Identity of the fallback footer buttons: up to three actions, then the
+/// optional full-flyout button.
+fn footer_button_identity(
+    spec: &widgets::IslandDetailSpec,
+    buttons: usize,
+    index: usize,
+) -> Option<(&str, &str, Option<bool>)> {
+    let action_cap = spec.actions.len().min(3);
+    if let Some(action) = spec.actions.get(index).filter(|_| index < action_cap) {
+        return Some((&action.id, &action.label, None));
+    }
+    (buttons > action_cap && index == action_cap).then_some((
+        "open_flyout",
+        loc::t(loc::Key::WidgetOpenDetails),
+        None,
+    ))
+}
 
+/// Action identity of a painted Developer card button, in `layout.buttons`
+/// order: GitHub links first, then the footer actions and flyout button.
+fn dev_button_identity(
+    spec: &widgets::IslandDetailSpec,
+    buttons: usize,
+    index: usize,
+) -> Option<(&str, &str, Option<bool>)> {
+    use widgets::IslandDevBody;
+    if index >= buttons {
+        return None;
+    }
+    let dev = spec.dev.as_ref()?;
+    match &dev.body {
+        IslandDevBody::GitHubList { items, .. } => {
+            let link_count = dev.body.github_links().count();
+            if index < link_count {
+                let (slot, url) = dev.body.github_links().nth(index)?;
+                let title = if slot == 0 {
+                    dev.title.as_str()
+                } else {
+                    items.get(slot - 1).map_or("", |row| row.title.as_str())
+                };
+                let label = if title.is_empty() { url } else { title };
+                return Some((url, label, None));
+            }
+            footer_button_identity(spec, buttons - link_count, index - link_count)
+        }
+        IslandDevBody::GitHubColumns { columns } => {
+            let item_count: usize = columns
+                .iter()
+                .take(3)
+                .map(|column| {
+                    column
+                        .items
+                        .len()
+                        .min(crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN)
+                })
+                .sum();
+            if index == 0 {
+                let action = spec.actions.first()?;
+                return Some((&action.id, &action.label, None));
+            }
+            let item_index = index - 1;
+            if item_index < item_count {
+                let item = columns
+                    .iter()
+                    .take(3)
+                    .flat_map(|column| {
+                        column
+                            .items
+                            .iter()
+                            .take(crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN)
+                    })
+                    .nth(item_index)?;
+                let action = if item.html_url.is_empty() {
+                    item.title.as_str()
+                } else {
+                    item.html_url.as_str()
+                };
+                let label = if item.title.is_empty() {
+                    action
+                } else {
+                    item.title.as_str()
+                };
+                return Some((action, label, None));
+            }
+            (buttons > 1 + item_count && index == 1 + item_count).then_some((
+                "open_flyout",
+                loc::t(loc::Key::WidgetOpenDetails),
+                None,
+            ))
+        }
+        _ => footer_button_identity(spec, buttons, index),
+    }
+}
+
+/// Action identity of a painted Live card button: the channel link when the
+/// card has one, otherwise up to three footer actions.
+fn live_button_identity(
+    spec: &widgets::IslandDetailSpec,
+    buttons: usize,
+    index: usize,
+) -> Option<(&str, &str, Option<bool>)> {
+    let live = spec.live.as_ref()?;
+    if index >= buttons {
+        return None;
+    }
+    if live.link.is_some() {
+        let action = spec.actions.first()?;
+        return Some((&action.id, &action.label, None));
+    }
+    let action = spec.actions.get(index).filter(|_| index < 3)?;
+    Some((&action.id, &action.label, None))
+}
+
+fn expanded_detail_button_identity(
+    spec: &widgets::IslandDetailSpec,
+    buttons: usize,
+    index: usize,
+) -> Option<(&str, &str, Option<bool>)> {
+    if spec.dev.is_some() {
+        dev_button_identity(spec, buttons, index)
+    } else if spec.live.is_some() {
+        live_button_identity(spec, buttons, index)
+    } else {
+        None
+    }
+}
+
+impl AccessibleElement<'_> {
     fn text(&self) -> std::borrow::Cow<'static, str> {
         match self.detail {
             Some(detail) => detail.label.to_owned().into(),
@@ -800,7 +913,6 @@ impl AccessibleElements {
                 item.wanted = true;
                 item.update(&element);
             } else {
-                self.reserve();
                 let mut element = element;
                 if element.detail.is_some()
                     || matches!(
@@ -865,18 +977,6 @@ impl AccessibleElements {
         }
     }
 
-    /// Makes room for one more element by destroying an element that is no longer
-    /// part of the painted set.
-    fn reserve(&mut self) {
-        if self.items.len() < MAX_ACCESSIBLE_ELEMENTS {
-            return;
-        }
-        if let Some(index) = self.items.iter().position(|item| !item.wanted) {
-            let item = self.items.swap_remove(index);
-            item.destroy();
-        }
-    }
-
     fn allocate_detail_token(&mut self) -> Option<usize> {
         let token = self.next_detail_token.max(0x1_0000);
         self.next_detail_token = token.checked_add(1)?;
@@ -935,8 +1035,108 @@ impl DynamicIslandWindow {
             // closes re-syncs the elements.
             return;
         }
-        let mut elements = [AccessibleElement::EMPTY; MAX_ACCESSIBLE_ELEMENTS];
-        let mut count = self.collect_accessible_elements(&mut elements);
+        let mut elements = Vec::new();
+        macro_rules! push {
+            ($target:expr, $name:expr, $checked:expr, $rect:expr $(,)?) => {
+                elements.push(AccessibleElement {
+                    token: target_token($target),
+                    target: $target,
+                    name: $name,
+                    checked: $checked,
+                    value: None,
+                    rect: self.client_rect_px($rect),
+                    label_rect: None,
+                    detail: None,
+                });
+            };
+        }
+        match self.current_presentation() {
+            Presentation::Full => {
+                let header = self.header_layout();
+                if let Some(rect) = header.expand {
+                    push!(
+                        AccessibleTarget::Header(IslandButton::Expand),
+                        if matches!(
+                            self.view_mode(),
+                            IslandViewMode::Expanded | IslandViewMode::Maximized
+                        ) {
+                            AccessibleName::Collapse
+                        } else {
+                            AccessibleName::Expand
+                        },
+                        None,
+                        rect,
+                    );
+                }
+                if self.pin_visible()
+                    && let Some(rect) = header.pin
+                {
+                    push!(
+                        AccessibleTarget::Header(IslandButton::Pin),
+                        AccessibleName::Pin,
+                        Some(self.pinned),
+                        rect,
+                    );
+                }
+                if let Some(rect) = header.maximize {
+                    push!(
+                        AccessibleTarget::Header(IslandButton::Maximize),
+                        if self.maximized {
+                            AccessibleName::RestoreSize
+                        } else {
+                            AccessibleName::Maximize
+                        },
+                        None,
+                        rect,
+                    );
+                }
+                if let Some(rect) = header.prev {
+                    push!(
+                        AccessibleTarget::Header(IslandButton::Prev),
+                        AccessibleName::Previous,
+                        None,
+                        rect,
+                    );
+                }
+                if let Some(rect) = header.next {
+                    push!(
+                        AccessibleTarget::Header(IslandButton::Next),
+                        AccessibleName::Next,
+                        None,
+                        rect,
+                    );
+                }
+                for (page, rect) in header.dots {
+                    if let Ok(page) = u8::try_from(page) {
+                        // Same padded target as `hit_button`, so the UIA bounds match
+                        // what the pointer can actually click.
+                        let hit = (rect.0 - 2.5, rect.1 - 4.0, rect.2 + 2.5, rect.3 + 4.0);
+                        push!(
+                            AccessibleTarget::Header(IslandButton::Dot(page)),
+                            AccessibleName::Page {
+                                index: usize::from(page),
+                                count: self.groups.len(),
+                            },
+                            Some(page as usize == self.current_page),
+                            hit,
+                        );
+                    }
+                }
+            }
+            Presentation::Overlay => {
+                if let Some(layout) = &self.overlay_layout {
+                    for (button, rect) in &layout.buttons {
+                        push!(
+                            AccessibleTarget::Overlay(*button),
+                            AccessibleName::Dismiss,
+                            None,
+                            *rect,
+                        );
+                    }
+                }
+            }
+            Presentation::Minimal => {}
+        }
         if self.current_presentation() == Presentation::Full
             && self.island.expanded
             && let (Some(page), Some(spec), Some(layout)) = (
@@ -948,9 +1148,8 @@ impl DynamicIslandWindow {
             )
             && let Some(&rect) = layout.buttons.first()
             && let Some(action) = spec.actions.first()
-            && let Some(slot) = elements.get_mut(count)
         {
-            *slot = AccessibleElement {
+            elements.push(AccessibleElement {
                 token: 0,
                 target: AccessibleTarget::Detail(0),
                 name: AccessibleName::Detail,
@@ -963,8 +1162,7 @@ impl DynamicIslandWindow {
                     action: &action.id,
                     label: &action.label,
                 }),
-            };
-            count += 1;
+            });
         }
         if self.current_presentation() == Presentation::Full
             && self.island.expanded
@@ -984,10 +1182,7 @@ impl DynamicIslandWindow {
                 ) else {
                     continue;
                 };
-                let Some(slot) = elements.get_mut(count) else {
-                    break;
-                };
-                *slot = AccessibleElement {
+                elements.push(AccessibleElement {
                     token: 0,
                     target: AccessibleTarget::ClockDay(year, month, day),
                     name: AccessibleName::Date(year, month, day),
@@ -996,8 +1191,7 @@ impl DynamicIslandWindow {
                     rect: self.client_rect_px(rect),
                     label_rect: None,
                     detail: None,
-                };
-                count += 1;
+                });
             }
         }
         if self.current_presentation() == Presentation::Full
@@ -1040,10 +1234,7 @@ impl DynamicIslandWindow {
                         )
                     });
             for (action, name, rect) in controls.into_iter().chain(deletes) {
-                let Some(slot) = elements.get_mut(count) else {
-                    break;
-                };
-                *slot = AccessibleElement {
+                elements.push(AccessibleElement {
                     token: 0,
                     target: AccessibleTarget::ClockDrawer(day, action),
                     name,
@@ -1053,8 +1244,7 @@ impl DynamicIslandWindow {
                     label_rect: (action == AccessibleClockAction::Input)
                         .then_some(self.client_rect_px(rect)),
                     detail: None,
-                };
-                count += 1;
+                });
             }
         }
         if self.current_presentation() == Presentation::Full
@@ -1078,10 +1268,7 @@ impl DynamicIslandWindow {
                 let (action, label) =
                     detail_action_identity(&spec.actions, index, layout.system.is_some());
                 let checked = system_card.and_then(|card| system_action_checked(card, action));
-                let Some(slot) = elements.get_mut(count) else {
-                    break;
-                };
-                *slot = AccessibleElement {
+                elements.push(AccessibleElement {
                     token: 0,
                     target: AccessibleTarget::Detail(index),
                     name: AccessibleName::Detail,
@@ -1094,8 +1281,38 @@ impl DynamicIslandWindow {
                         action,
                         label,
                     }),
+                });
+            }
+        }
+        if self.current_presentation() == Presentation::Full
+            && self.island.expanded
+            && let (Some(page), Some(spec), Some(layout)) = (
+                self.detail_page_id.as_deref(),
+                self.detail_spec.as_ref(),
+                self.detail_layout.as_ref(),
+            )
+            && (spec.dev.is_some() || spec.live.is_some())
+        {
+            for (index, &rect) in layout.buttons.iter().enumerate() {
+                let Some((action, label, checked)) =
+                    expanded_detail_button_identity(spec, layout.buttons.len(), index)
+                else {
+                    continue;
                 };
-                count += 1;
+                elements.push(AccessibleElement {
+                    token: 0,
+                    target: AccessibleTarget::Detail(index),
+                    name: AccessibleName::Detail,
+                    checked,
+                    value: None,
+                    rect: self.client_rect_px(rect),
+                    label_rect: None,
+                    detail: Some(DetailIdentity {
+                        page,
+                        action,
+                        label,
+                    }),
+                });
             }
         }
         if self.current_presentation() == Presentation::Full
@@ -1111,10 +1328,7 @@ impl DynamicIslandWindow {
                 let Some((action, label, checked)) = awake_action_identity(detail, index) else {
                     break;
                 };
-                let Some(slot) = elements.get_mut(count) else {
-                    break;
-                };
-                *slot = AccessibleElement {
+                elements.push(AccessibleElement {
                     token: 0,
                     target: AccessibleTarget::Detail(index),
                     name: AccessibleName::Detail,
@@ -1127,8 +1341,7 @@ impl DynamicIslandWindow {
                         action,
                         label,
                     }),
-                };
-                count += 1;
+                });
             }
         }
         if self.current_presentation() == Presentation::Full
@@ -1148,10 +1361,7 @@ impl DynamicIslandWindow {
                 else {
                     continue;
                 };
-                let Some(slot) = elements.get_mut(count) else {
-                    break;
-                };
-                *slot = AccessibleElement {
+                elements.push(AccessibleElement {
                     token: 0,
                     target: AccessibleTarget::Detail(index),
                     name: AccessibleName::Detail,
@@ -1164,8 +1374,7 @@ impl DynamicIslandWindow {
                         action,
                         label,
                     }),
-                };
-                count += 1;
+                });
             }
         }
         if self.current_presentation() == Presentation::Full
@@ -1185,10 +1394,7 @@ impl DynamicIslandWindow {
                 let Some((action, label, value)) = slider_identity(slider.kind, card) else {
                     continue;
                 };
-                let Some(slot) = elements.get_mut(count) else {
-                    break;
-                };
-                *slot = AccessibleElement {
+                elements.push(AccessibleElement {
                     token: 0,
                     target: AccessibleTarget::Slider(slider.kind),
                     name: AccessibleName::Detail,
@@ -1206,8 +1412,7 @@ impl DynamicIslandWindow {
                         action,
                         label,
                     }),
-                };
-                count += 1;
+                });
             }
         }
         if self.current_presentation() == Presentation::Full
@@ -1228,9 +1433,8 @@ impl DynamicIslandWindow {
                     snap.effective_position_secs_f64(),
                     snap.effective_duration_secs_f64(),
                 )
-                && let Some(slot) = elements.get_mut(count)
             {
-                *slot = AccessibleElement {
+                elements.push(AccessibleElement {
                     token: 0,
                     target: AccessibleTarget::MediaSeek,
                     name: AccessibleName::Detail,
@@ -1243,133 +1447,16 @@ impl DynamicIslandWindow {
                         action: "media_seek",
                         label: loc::t(loc::Key::TodoProgress),
                     }),
-                };
+                });
                 // The snapshot's strings must remain live until the pool has copied them.
-                self.accessible.sync(
-                    self.hwnd as HWND,
-                    &elements[..=count],
-                    self.hide_progress <= 0.001,
-                );
+                self.accessible
+                    .sync(self.hwnd as HWND, &elements, self.hide_progress <= 0.001);
                 return;
             }
         }
         let shown = self.hide_progress <= 0.001;
-        self.accessible
-            .sync(self.hwnd as HWND, &elements[..count], shown);
+        self.accessible.sync(self.hwnd as HWND, &elements, shown);
         self.accessible.sync_clock_note(&self.clock_note_draft);
-    }
-
-    fn collect_accessible_elements(
-        &self,
-        out: &mut [AccessibleElement<'_>; MAX_ACCESSIBLE_ELEMENTS],
-    ) -> usize {
-        let mut count = 0;
-        let mut push = |target: AccessibleTarget,
-                        name: AccessibleName,
-                        checked: Option<bool>,
-                        rect: DipRect| {
-            if let Some(slot) = out.get_mut(count) {
-                *slot = AccessibleElement {
-                    token: target_token(target),
-                    target,
-                    name,
-                    checked,
-                    value: None,
-                    rect: self.client_rect_px(rect),
-                    label_rect: None,
-                    detail: None,
-                };
-                count += 1;
-            }
-        };
-        match self.current_presentation() {
-            Presentation::Full => {
-                let header = self.header_layout();
-                if let Some(rect) = header.expand {
-                    push(
-                        AccessibleTarget::Header(IslandButton::Expand),
-                        if matches!(
-                            self.view_mode(),
-                            IslandViewMode::Expanded | IslandViewMode::Maximized
-                        ) {
-                            AccessibleName::Collapse
-                        } else {
-                            AccessibleName::Expand
-                        },
-                        None,
-                        rect,
-                    );
-                }
-                if self.pin_visible()
-                    && let Some(rect) = header.pin
-                {
-                    push(
-                        AccessibleTarget::Header(IslandButton::Pin),
-                        AccessibleName::Pin,
-                        Some(self.pinned),
-                        rect,
-                    );
-                }
-                if let Some(rect) = header.maximize {
-                    push(
-                        AccessibleTarget::Header(IslandButton::Maximize),
-                        if self.maximized {
-                            AccessibleName::RestoreSize
-                        } else {
-                            AccessibleName::Maximize
-                        },
-                        None,
-                        rect,
-                    );
-                }
-                if let Some(rect) = header.prev {
-                    push(
-                        AccessibleTarget::Header(IslandButton::Prev),
-                        AccessibleName::Previous,
-                        None,
-                        rect,
-                    );
-                }
-                if let Some(rect) = header.next {
-                    push(
-                        AccessibleTarget::Header(IslandButton::Next),
-                        AccessibleName::Next,
-                        None,
-                        rect,
-                    );
-                }
-                for (page, rect) in header.dots {
-                    if let Ok(page) = u8::try_from(page) {
-                        // Same padded target as `hit_button`, so the UIA bounds match
-                        // what the pointer can actually click.
-                        let hit = (rect.0 - 2.5, rect.1 - 4.0, rect.2 + 2.5, rect.3 + 4.0);
-                        push(
-                            AccessibleTarget::Header(IslandButton::Dot(page)),
-                            AccessibleName::Page {
-                                index: usize::from(page),
-                                count: self.groups.len(),
-                            },
-                            Some(page as usize == self.current_page),
-                            hit,
-                        );
-                    }
-                }
-            }
-            Presentation::Overlay => {
-                if let Some(layout) = &self.overlay_layout {
-                    for (button, rect) in &layout.buttons {
-                        push(
-                            AccessibleTarget::Overlay(*button),
-                            AccessibleName::Dismiss,
-                            None,
-                            *rect,
-                        );
-                    }
-                }
-            }
-            Presentation::Minimal => {}
-        }
-        count
     }
 
     /// Capsule-local DIPs to client pixels, matching the DirectComposition root
@@ -1426,6 +1513,9 @@ impl DynamicIslandWindow {
                             pack7_action_identity(detail, &spec.actions, index)
                                 .map(|(action, _, _)| action)
                         })
+                    } else if spec.dev.is_some() || spec.live.is_some() {
+                        expanded_detail_button_identity(spec, layout.buttons.len(), index)
+                            .map(|(action, _, _)| action)
                     } else if spec.dev.is_none()
                         && spec.live.is_none()
                         && layout.clock.is_none()
@@ -1833,6 +1923,86 @@ mod tests {
         assert_eq!(pack7_action_identity(&reordered, &actions, 2), None);
         assert_eq!(pack7_action_identity(&reordered, &actions, 3), None);
         assert_eq!(pack7_action_identity(&files(Vec::new()), &actions, 0), None);
+    }
+
+    #[test]
+    fn accessible_elements_grow_past_the_old_fixed_cap() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
+
+        struct Parent(HWND);
+        impl Drop for Parent {
+            fn drop(&mut self) {
+                destroy_child(self.0);
+            }
+        }
+
+        let class = wide("STATIC");
+        // SAFETY: the hidden parent belongs to this test thread and is released by `Parent`.
+        let parent = Parent(unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                100,
+                30,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            )
+        });
+        assert!(!parent.0.is_null());
+        let element = |index: usize| AccessibleElement {
+            token: 0,
+            target: AccessibleTarget::ClockDrawer(
+                (2026, 1, 1),
+                AccessibleClockAction::Delete(index as u64),
+            ),
+            name: AccessibleName::ClockDelete,
+            checked: None,
+            value: None,
+            rect: (0, 0, 24, 24),
+            label_rect: None,
+            detail: None,
+        };
+        // More controls than the old fixed 52-slot array allowed: e.g. a 31-day
+        // clock grid plus an open notes drawer with many delete chips.
+        let elements: Vec<_> = (0..70).map(element).collect();
+        let mut controls = AccessibleElements::default();
+        controls.sync(parent.0, &elements, true);
+        assert_eq!(controls.items.len(), elements.len());
+        assert!(
+            controls
+                .items
+                .iter()
+                .all(|item| item.visible && item.hwnd != 0)
+        );
+        let tokens: Vec<_> = controls.items.iter().map(|item| item.token).collect();
+        for (index, item) in controls.items.iter().enumerate() {
+            assert_eq!(
+                controls.target(item.token),
+                Some(AccessibleTarget::ClockDrawer(
+                    (2026, 1, 1),
+                    AccessibleClockAction::Delete(index as u64)
+                ))
+            );
+        }
+        // An unchanged pass reuses every child without allocating new tokens.
+        controls.sync(parent.0, &elements, true);
+        let again: Vec<_> = controls.items.iter().map(|item| item.token).collect();
+        assert_eq!(again, tokens);
+        // Closing the drawer retires the controls that are no longer painted.
+        controls.sync(parent.0, &elements[..30], true);
+        assert_eq!(controls.items.len(), 30);
+        assert_eq!(
+            controls.target(tokens[69]),
+            None,
+            "a retired delete chip must not stay invocable"
+        );
+        controls.clear();
     }
 
     #[test]
@@ -2609,5 +2779,178 @@ mod tests {
             }),
             ..element
         }));
+    }
+    fn detail_spec(actions: Vec<widgets::IslandDetailAction>) -> widgets::IslandDetailSpec {
+        widgets::IslandDetailSpec {
+            widget_id: String::new(),
+            title: "Card".into(),
+            headline: String::new(),
+            subtitle: String::new(),
+            rows: Vec::new(),
+            actions,
+            has_full_flyout: true,
+            stats: None,
+            live: None,
+            productivity: None,
+            dev: None,
+            empty: None,
+        }
+    }
+
+    fn detail_action(id: &str, label: &str) -> widgets::IslandDetailAction {
+        widgets::IslandDetailAction {
+            id: id.to_owned(),
+            label: label.to_owned().into(),
+            primary: false,
+        }
+    }
+
+    fn list_item(url: Option<&str>, title: &str) -> widgets::IslandDevListItem {
+        widgets::IslandDevListItem {
+            url: url.map(str::to_owned),
+            is_pr: true,
+            title: title.to_owned(),
+            number: "1".into(),
+            badge: String::new(),
+            tone: widgets::IslandDevBadgeTone::Open,
+        }
+    }
+
+    #[test]
+    fn dev_github_list_exposes_links_and_footer_actions() {
+        let mut spec = detail_spec(vec![
+            detail_action("refresh", "Refresh"),
+            detail_action("workflow", "Workflow"),
+        ]);
+        spec.dev = Some(widgets::IslandDevDetail {
+            icon: widgets::IslandDevIcon::GitHub,
+            title: "owner/repo".into(),
+            meta: String::new(),
+            meta_positive: false,
+            body: widgets::IslandDevBody::GitHubList {
+                repo_url: Some("https://github.com/o/r".into()),
+                items: vec![
+                    list_item(Some("https://github.com/o/r/pull/1"), "Fix it"),
+                    list_item(None, "No link"),
+                ],
+                empty_message: None,
+            },
+        });
+        // Two painted links precede the footer actions and the flyout button.
+        assert_eq!(
+            dev_button_identity(&spec, 5, 0),
+            Some(("https://github.com/o/r", "owner/repo", None))
+        );
+        assert_eq!(
+            dev_button_identity(&spec, 5, 1),
+            Some(("https://github.com/o/r/pull/1", "Fix it", None))
+        );
+        assert_eq!(
+            dev_button_identity(&spec, 5, 2),
+            Some(("refresh", "Refresh", None))
+        );
+        assert_eq!(
+            dev_button_identity(&spec, 5, 3),
+            Some(("workflow", "Workflow", None))
+        );
+        assert_eq!(
+            dev_button_identity(&spec, 5, 4),
+            Some(("open_flyout", loc::t(loc::Key::WidgetOpenDetails), None))
+        );
+        // Without a laid-out flyout button the last index is not a control.
+        assert_eq!(dev_button_identity(&spec, 4, 4), None);
+    }
+
+    #[test]
+    fn dev_github_columns_expose_item_links_and_flyout() {
+        let item = |number, title: &str, url: &str| widgets::telemetry::GitHubItemSummary {
+            number,
+            title: title.into(),
+            html_url: url.into(),
+        };
+        let mut spec = detail_spec(vec![
+            detail_action("refresh", "Refresh"),
+            detail_action("open_item:0:0", "Open item"),
+        ]);
+        spec.dev = Some(widgets::IslandDevDetail {
+            icon: widgets::IslandDevIcon::GitHub,
+            title: "Activity".into(),
+            meta: String::new(),
+            meta_positive: false,
+            body: widgets::IslandDevBody::GitHubColumns {
+                columns: vec![widgets::IslandGitHubColumn {
+                    label: "PRs".into(),
+                    count: 2,
+                    items: vec![
+                        item(1, "Fix it", "https://github.com/o/r/pull/1"),
+                        item(2, "Draft", ""),
+                    ],
+                }],
+            },
+        });
+        // The refresh action, one button per column item, then the flyout.
+        assert_eq!(
+            expanded_detail_button_identity(&spec, 4, 0),
+            Some(("refresh", "Refresh", None))
+        );
+        assert_eq!(
+            dev_button_identity(&spec, 4, 1),
+            Some(("https://github.com/o/r/pull/1", "Fix it", None))
+        );
+        assert_eq!(
+            dev_button_identity(&spec, 4, 2),
+            Some(("Draft", "Draft", None))
+        );
+        assert_eq!(
+            dev_button_identity(&spec, 4, 3),
+            Some(("open_flyout", loc::t(loc::Key::WidgetOpenDetails), None))
+        );
+        assert_eq!(dev_button_identity(&spec, 3, 3), None);
+        assert_eq!(dev_button_identity(&spec, 4, 4), None);
+    }
+
+    #[test]
+    fn live_buttons_expose_the_channel_link_or_footer_actions() {
+        let live = |link: Option<widgets::LiveLink>| widgets::IslandLiveDetail {
+            platform: widgets::LivePlatform::Twitch,
+            active: true,
+            channel: "chan".into(),
+            monogram: "c".into(),
+            meta: String::new(),
+            title: String::new(),
+            eyebrow: String::new(),
+            viewers: None,
+            timeline: None,
+            link,
+            thumbnail: None,
+            thumbnail_revision: 0,
+        };
+        let mut spec = detail_spec(vec![detail_action("open", "twitch.tv/chan")]);
+        spec.live = Some(live(Some(widgets::LiveLink {
+            label: "twitch.tv/chan".into(),
+            url: "https://twitch.tv/chan".into(),
+        })));
+        // A card with a channel link paints that link as its only control.
+        assert_eq!(
+            expanded_detail_button_identity(&spec, 1, 0),
+            Some(("open", "twitch.tv/chan", None))
+        );
+        assert_eq!(live_button_identity(&spec, 1, 1), None);
+
+        // Setup/offline cards without a link expose their footer actions.
+        spec.live = Some(live(None));
+        spec.actions = vec![
+            detail_action("refresh", "Refresh"),
+            detail_action("settings", "Settings"),
+        ];
+        assert_eq!(
+            live_button_identity(&spec, 2, 0),
+            Some(("refresh", "Refresh", None))
+        );
+        assert_eq!(
+            live_button_identity(&spec, 2, 1),
+            Some(("settings", "Settings", None))
+        );
+        assert_eq!(live_button_identity(&spec, 2, 2), None);
     }
 }

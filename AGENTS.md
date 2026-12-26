@@ -57,6 +57,7 @@ These rules apply to all automated contributors and all changes in this reposito
 - Keep one authoritative source for each state or policy. Separate data acquisition, business logic, presentation, layout and platform integration.
 - Fix root causes rather than hiding symptoms. Remove dead code, unused imports and superseded implementations; do not leave parallel legacy paths without a justified compatibility requirement.
 - Comments should explain intent, invariants, safety and non-obvious trade-offs, not restate the code. Avoid arbitrary file/function line limits and mechanical file splitting.
+- Use em dashes sparingly in prose (comments, docs, locale strings); prefer the punctuation each context requires: a colon to introduce an explanation or list, a semicolon to join independent clauses, a comma for appositives, parentheses for asides. Keep functional em dashes that act as data, not prose (UI placeholders, separators, glyphs, character checks).
 - Do not measure success by lines added, number of files changed or abstractions introduced.
 
 ## Rust and architecture

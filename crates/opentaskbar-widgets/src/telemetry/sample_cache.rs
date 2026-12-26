@@ -52,6 +52,11 @@ impl<T: Clone> TtlMemo<T> {
         value
     }
 
+    /// Stores a known fresh value without re-sampling (write paths call this).
+    pub fn store(&self, value: T) {
+        *self.value.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), value));
+    }
+
     /// Drops the memo so the next read samples again (write paths call this).
     pub fn invalidate(&self) {
         *self.value.lock().unwrap_or_else(PoisonError::into_inner) = None;

@@ -149,6 +149,8 @@ struct Budget {
     /// Fault that still needs an attempt. Kept across [`Action::Wait`] so the
     /// one-shot retry timer can resume the same recovery.
     pending: Fault,
+    /// Live glass is off for the rest of the session (see [`plain_surface`]).
+    plain: bool,
 }
 
 impl Budget {
@@ -158,6 +160,7 @@ impl Budget {
             next_allowed: Instant::now(),
             last_fault: None,
             pending: Fault::Healthy,
+            plain: false,
         }
     }
 }
@@ -193,9 +196,22 @@ pub(crate) fn poll(now: Instant) -> Action {
             now
         };
         budget.attempts += 1;
+        // The last attempt before giving up runs without live glass.
+        budget.plain |= budget.attempts >= MAX_ATTEMPTS;
         budget.pending = Fault::Healthy;
         Action::Rebuild
     })
+}
+
+/// Turns live glass off after its own bounded retries failed.
+pub(crate) fn use_plain_surface() {
+    BUDGET.with(|budget| budget.borrow_mut().plain = true);
+}
+
+/// True once the dock must paint its plain surface instead of live glass. Kept
+/// until the app restarts, so a failing effect cannot start the loop again.
+pub(crate) fn plain_surface() -> bool {
+    BUDGET.with(|budget| budget.borrow().plain)
 }
 
 /// Attempts made in the current window (reported in the recovery log line).
@@ -365,6 +381,35 @@ mod tests {
             poll(t0 + HEALTHY_WINDOW + Duration::from_secs(21)),
             Action::Rebuild
         );
+    }
+
+    #[test]
+    fn the_last_rebuild_before_giving_up_runs_without_live_glass() {
+        reset();
+        let mut now = Instant::now();
+        for attempt in 1..=MAX_ATTEMPTS {
+            assert!(!plain_surface(), "attempt {attempt} may still use glass");
+            report(Fault::DeviceLost);
+            assert_eq!(poll(now), Action::Rebuild);
+            now += Duration::from_secs(6);
+        }
+        assert!(plain_surface());
+        // A later fault starts a fresh budget, not a fresh round of glass.
+        report(Fault::DeviceLost);
+        assert_eq!(poll(now + HEALTHY_WINDOW), Action::Rebuild);
+        assert!(plain_surface());
+        reset();
+    }
+
+    #[test]
+    fn failing_glass_switches_to_the_plain_surface_without_a_rebuild() {
+        reset();
+        report(Fault::Transient);
+        use_plain_surface();
+        assert!(plain_surface());
+        assert_eq!(poll(Instant::now()), Action::None);
+        assert_eq!(attempts(), 0, "the device budget is untouched");
+        reset();
     }
 
     #[test]

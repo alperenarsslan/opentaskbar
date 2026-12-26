@@ -82,7 +82,7 @@ const fn device_svg_path(kind: BluetoothDeviceKind, is_earbuds: bool) -> &'stati
     }
 }
 
-/// Emerald charging color — used STRICTLY for `WirelessChipState::Charging`.
+/// Emerald charging color, used STRICTLY for `WirelessChipState::Charging`.
 #[inline]
 const fn charging_rgb(is_dark: bool) -> Rgb {
     if is_dark {
@@ -1457,13 +1457,11 @@ fn paint_detail_view(
     let active_badge = active_part
         .and_then(|p| p.state_badge_full.as_deref())
         .or(dev.state_badge_full.as_deref());
-    let active_ring_sub = active_part.map_or_else(
-        || {
-            if dev.coarse {
-                panel.chart_labels.ring_sub_coarse.as_str()
-            } else {
-                panel.chart_labels.ring_sub_battery.as_str()
-            }
+    let active_ring_sub = active_part.map_or(
+        if dev.coarse {
+            panel.chart_labels.ring_sub_coarse.as_str()
+        } else {
+            panel.chart_labels.ring_sub_battery.as_str()
         },
         |p| p.label.as_str(),
     );
@@ -2400,7 +2398,7 @@ fn sample_at_index(
     }
 }
 
-/// Formats the interactive chart hover readout (`("%81", "4h later")` or `("—", "3h ago · Off")`).
+/// Formats the interactive chart hover readout (`("%81", "4h later")` or `("–", "3h ago · Off")`).
 pub(crate) fn format_hover_readout(
     idx: u8,
     history: &[Option<u8>; 25],
@@ -2434,11 +2432,11 @@ pub(crate) fn format_hover_readout(
         (val_str, time_label)
     } else if idx <= 24 {
         (
-            "—".to_owned(),
+            "–".to_owned(),
             format!("{time_label} · {}", labels.off_label),
         )
     } else {
-        ("—".to_owned(), time_label)
+        ("–".to_owned(), time_label)
     }
 }
 

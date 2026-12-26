@@ -89,6 +89,7 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
             s.set_widget_density_per_widget(defaults.widget_density_per_widget());
         }
         s.extra.remove("ShrinkPriority");
+        s.personalization.groups.clear();
         return;
     };
     s.dynamic_island_placements
@@ -100,10 +101,12 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
     );
     // Covers every location of the widget; a no-op for widgets without chip looks.
     s.set_chip_look(id.as_str(), settings::ChipLook::Original);
+    s.clear_widget_personal(id.as_str());
     let keys: &[&str] = match id.as_str() {
         "clock" => {
             s.clock_24_hour = defaults.clock_24_hour;
             s.clock_show_seconds = defaults.clock_show_seconds;
+            s.calendar = defaults.calendar;
             s.date_style = defaults.date_style;
             s.clock_date_layout = defaults.clock_date_layout;
             s.date_format = defaults.date_format;
@@ -251,26 +254,19 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
         "countdown" => &["CountdownDefaultMinutes"],
         id if widgets::telemetry::ai_provider_meta(id).is_some() => {
             use widgets::telemetry as ai;
-            if let Some(rings) = s
-                .extra
-                .get_mut("AiUsageRingOverrides")
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                rings.remove(widgets::canonical_widget_id(id));
-                if rings.is_empty() {
-                    s.extra.remove("AiUsageRingOverrides");
-                }
-            }
+            widgets::catalog_ops::set_ai_usage_ring_override(s, id, None);
+            // Reads prefer the first legacy spelling when no exact key exists.
+            // Removing other options must not swap the order of those maps.
             for key in [
                 ai::AI_SHOW_PERCENT_SETTING,
                 ai::AI_RESET_NOTIFY_SETTING,
                 ai::AI_RESET_BLINK_SETTING,
             ] {
-                s.extra.remove(&ai::provider_setting_key(key, id));
+                s.extra.shift_remove(&ai::provider_setting_key(key, id));
             }
             s.set_ai_widget_style(id, opentaskbar_core::settings::AiWidgetStyle::default());
             if id == "aiusage_claude" {
-                s.extra.remove(ai::AI_CLAUDE_OPEN_APP_SETTING);
+                s.extra.shift_remove(ai::AI_CLAUDE_OPEN_APP_SETTING);
             }
             if id == "aiusage_opencode" {
                 s.opencode_appearance = defaults.opencode_appearance;
@@ -431,6 +427,7 @@ impl SettingsView {
             shrink_priority,
             SettingRowLayout::Inline,
         ));
+        density_rows.extend(self.render_widget_profile_rows(t, cx));
         density_rows
     }
 
@@ -501,6 +498,10 @@ impl SettingsView {
             }
             let mut items: Vec<widgets::WidgetDescriptorHandle> = widgets::catalog_widgets()
                 .filter(|w| w.category == cat)
+                // Keep existing checklist pins editable while new users get one Notes card.
+                .filter(|w| {
+                    w.id.as_ref() != "stickynotes" || self.settings.is_widget_enabled("stickynotes")
+                })
                 .filter(|w| entries.is_none() || matches.contains(w.id.as_ref()))
                 .filter(|w| {
                     self.widget_category != "Active"
@@ -671,6 +672,7 @@ impl SettingsView {
                     .into_any_element(),
                 );
                 rows.extend(self.render_widget_inline_settings(id, t, window, cx));
+                rows.extend(self.render_widget_personal_rows(id, t, window, cx));
             }
         }
         heading = heading.child(
@@ -946,6 +948,84 @@ mod tests {
     }
 
     #[test]
+    fn reset_ai_provider_clears_legacy_ring_keys_without_affecting_siblings() {
+        use opentaskbar_core::settings::AiUsageRing;
+
+        for key in ["AiUsageRingOverrides", "ai_usage_ring_overrides"] {
+            let mut settings = DockSettings {
+                ai_usage_ring: AiUsageRing::Session,
+                ..Default::default()
+            };
+            settings.extra.insert(
+                key.into(),
+                serde_json::json!({
+                    "AiUsageOpenCode": "Weekly",
+                    "aiusage_opencode": "Weekly",
+                    "AiUsageClaude": "Highest"
+                }),
+            );
+            assert_eq!(
+                widgets::resolved_ai_usage_ring(&settings, "aiusage_opencode"),
+                AiUsageRing::Weekly
+            );
+            reset_widget_settings(
+                &mut settings,
+                WidgetEditor::Widget("aiusage_opencode".to_owned()),
+            );
+            assert_eq!(
+                widgets::resolved_ai_usage_ring(&settings, "aiusage_opencode"),
+                AiUsageRing::Session,
+                "{key}"
+            );
+            assert_eq!(
+                settings.extra[key],
+                serde_json::json!({"AiUsageClaude": "Highest"})
+            );
+            reset_widget_settings(
+                &mut settings,
+                WidgetEditor::Widget("aiusage_claude".to_owned()),
+            );
+            assert!(!settings.extra.contains_key(key));
+        }
+    }
+
+    #[test]
+    fn resetting_provider_options_preserves_the_active_ring_map() {
+        use opentaskbar_core::settings::AiUsageRing;
+        use widgets::telemetry as ai;
+
+        for option in [
+            ai::provider_setting_key(ai::AI_SHOW_PERCENT_SETTING, "aiusage_claude"),
+            ai::AI_CLAUDE_OPEN_APP_SETTING.to_owned(),
+        ] {
+            let mut settings = DockSettings {
+                ai_usage_ring: AiUsageRing::Session,
+                ..Default::default()
+            };
+            settings.extra.insert(option.clone(), true.into());
+            settings.extra.insert(
+                "ai_usage_ring_overrides".into(),
+                serde_json::json!({"claude": "Weekly"}),
+            );
+            settings.extra.insert(
+                "ai-usage-ring-overrides".into(),
+                serde_json::json!({"opencode": "Weekly"}),
+            );
+            let before = widgets::resolved_ai_usage_ring(&settings, "opencode");
+            assert_eq!(before, AiUsageRing::Session);
+            reset_widget_settings(
+                &mut settings,
+                WidgetEditor::Widget("aiusage_claude".to_owned()),
+            );
+            assert!(!settings.extra.contains_key(&option));
+            assert_eq!(
+                widgets::resolved_ai_usage_ring(&settings, "opencode"),
+                before
+            );
+        }
+    }
+
+    #[test]
     fn reset_ai_provider_clears_only_its_own_style() {
         use opentaskbar_core::settings::{AiChipAppearance, AiWidgetStyle};
         let style = |appearance| AiWidgetStyle {
@@ -1090,6 +1170,11 @@ mod tests {
         let mut settings = DockSettings {
             clock_24_hour: !defaults.clock_24_hour,
             clock_show_seconds: !defaults.clock_show_seconds,
+            calendar: opentaskbar_core::settings::CalendarSettings {
+                region: opentaskbar_core::settings::HolidayRegion::HongKong,
+                lunar: false,
+                ..Default::default()
+            },
             date_style: ClockDateStyle::NumericDate,
             clock_date_layout: ClockDateLayout::Below,
             date_format: ClockDateFormat::YyyyMmDd,
@@ -1103,6 +1188,7 @@ mod tests {
         reset_widget_settings(&mut settings, WidgetEditor::Widget("clock".to_owned()));
         assert_eq!(settings.clock_24_hour, defaults.clock_24_hour);
         assert_eq!(settings.clock_show_seconds, defaults.clock_show_seconds);
+        assert_eq!(settings.calendar, defaults.calendar);
         assert_eq!(settings.date_style, defaults.date_style);
         assert_eq!(settings.clock_date_layout, defaults.clock_date_layout);
         assert_eq!(settings.date_format, defaults.date_format);

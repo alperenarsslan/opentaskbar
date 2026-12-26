@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use opentaskbar_core::i18n as loc;
+use opentaskbar_core::l10n_format;
 use opentaskbar_core::settings::{
     DockSettings, StockMarketPeriod, parse_stock_market_instance_id, stock_market_instance_id,
 };
@@ -219,7 +220,7 @@ pub fn format_price(value: f64) -> String {
 
 pub fn format_price_with_currency(value: f64, currency: Option<&str>) -> String {
     if !value.is_finite() || value <= 0.0 {
-        return "—".to_owned();
+        return "–".to_owned();
     }
     let formatted = format_number(value, 2, true);
     let normalized = currency
@@ -238,7 +239,7 @@ pub fn format_price_with_currency(value: f64, currency: Option<&str>) -> String 
 
 pub fn format_stock_percent(value: f64) -> String {
     if !value.is_finite() {
-        return "—".to_owned();
+        return "–".to_owned();
     }
     let sign = if value >= 0.0 { "+" } else { "−" };
     let percent = loc::t(loc::Key::Percent.arg(&format_number(value.abs(), 2, false)));
@@ -303,12 +304,7 @@ fn group_separator() -> char {
 }
 
 fn locale_uses_decimal_comma() -> bool {
-    let language = loc::language().to_ascii_lowercase();
-    [
-        "bg", "de", "es", "fr", "id", "it", "nl", "pl", "pt", "ru", "sr", "sv", "tr", "uk",
-    ]
-    .iter()
-    .any(|prefix| language.starts_with(prefix))
+    l10n_format::number_symbols(loc::language()).decimal == ','
 }
 
 #[cfg(test)]
@@ -317,9 +313,9 @@ mod tests {
 
     #[test]
     fn price_format_rejects_non_positive_values() {
-        assert_eq!(format_price(0.0), "—");
-        assert_eq!(format_price(f64::NAN), "—");
-        assert_eq!(format_price_with_currency(-5.0, Some("TRY")), "—");
+        assert_eq!(format_price(0.0), "–");
+        assert_eq!(format_price(f64::NAN), "–");
+        assert_eq!(format_price_with_currency(-5.0, Some("TRY")), "–");
     }
 
     #[test]

@@ -456,7 +456,7 @@ impl DynamicIslandWindow {
                         let line = if artist.trim().is_empty() {
                             title
                         } else {
-                            format!("{} \u{2014} {}", title.trim(), artist.trim())
+                            format!("{} · {}", title.trim(), artist.trim())
                         };
                         Some(truncate_line(&line, 40))
                     }
@@ -482,7 +482,7 @@ impl DynamicIslandWindow {
                 match spec {
                     WidgetChipSpec::AiDual { rows, .. } => rows.first().map(|row| {
                         let value = row.1.map_or_else(
-                            || "—".to_owned(),
+                            || "–".to_owned(),
                             |used| {
                                 crate::widgets::format_percent(
                                     (crate::design::remaining_quota_ratio(used) * 100.0).round()

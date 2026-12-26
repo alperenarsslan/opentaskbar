@@ -121,14 +121,11 @@ pub(crate) fn paint_screen_time_panel(
     }
 
     // ------------------------------------------------------------------
-    // 2. Hero total ("4h 13m" + "at the PC today") & compact 7-day mini bars
+    // 2. Hero total ("4h 13m" + "at the PC today")
     // ------------------------------------------------------------------
     let hero_top = base_y + m.hero_top as f32;
     let hero_bot = hero_top + m.hero_h as f32;
-    let mini_w = sf(108.0).min(content_wf * 0.38);
-    let mini_l_logical = right_f - mini_w;
-    let hero_text_r = (mini_l_logical - sf(12.0)).max(pad_f + sf(80.0));
-    let (hero_l, hero_r) = ms(pad_f, hero_text_r);
+    let (hero_l, hero_r) = ms(pad_f, right_f);
 
     let hero_total = motion.map_or(panel.today_total_text.as_str(), |anim| {
         anim.hero_total_text(panel)
@@ -152,77 +149,6 @@ pub(crate) fn paint_screen_time_panel(
         true,
     );
 
-    // Compact 7-day mini bar chart capsule on the inline-end side.
-    let (mini_l, mini_r) = ms(mini_l_logical, right_f);
-    let mini_h = sf(48.0);
-    let mini_top = hero_top + ((m.hero_h as f32 - mini_h) * 0.5).max(0.0);
-    let mini_bot = mini_top + mini_h;
-    let well_fill = d2d_rgba(pal.text_primary, if is_dark { 0.04 } else { 0.035 });
-    let well_stroke = d2d_rgba(pal.text_primary, 0.07);
-    d2d.fill_rrect_bordered(
-        mini_l,
-        mini_top,
-        mini_r,
-        mini_bot,
-        sf(8.0),
-        well_fill,
-        well_stroke,
-        1.0,
-    );
-    let mini_pad_x = sf(9.0);
-    let mini_pad_top = sf(8.0);
-    let mini_pad_bot = sf(7.0);
-    let mini_plot_h = (mini_h - mini_pad_top - mini_pad_bot).max(sf(8.0));
-    let mini_base_y = mini_bot - mini_pad_bot;
-    let mini_inner_w = (mini_w - mini_pad_x * 2.0).max(sf(28.0));
-    let mini_gap = sf(4.0);
-    let mini_bar_w = ((mini_inner_w - mini_gap * 6.0) / 7.0).max(sf(4.0));
-    let selected_day = panel.selected_day.min(6);
-    // Baseline hairline inside mini chart.
-    d2d.draw_line(
-        mini_l + mini_pad_x,
-        mini_base_y + sf(1.5),
-        mini_r - mini_pad_x,
-        mini_base_y + sf(1.5),
-        d2d_rgba(pal.text_secondary, if is_dark { 0.18 } else { 0.16 }),
-        1.0,
-    );
-    for i in 0..7 {
-        let ratio = motion.map_or(panel.days[i].ratio, |anim| anim.day_bar_ratios[i].value);
-        let ratio = if ratio.is_finite() {
-            ratio.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let has_time = panel.days[i].total_secs > 0;
-        let bar_h = if has_time {
-            (ratio * mini_plot_h).max(sf(3.0))
-        } else {
-            sf(2.0)
-        };
-        let vis_col = crate::direction::grid_col(dir, i, 7);
-        let bx = mini_l + mini_pad_x + vis_col as f32 * (mini_bar_w + mini_gap);
-        let by = mini_base_y - bar_h;
-        let is_active = i == selected_day || panel.days[i].is_today;
-        let alpha = if i == selected_day {
-            1.0
-        } else if is_active {
-            if is_dark { 0.62 } else { 0.56 }
-        } else if has_time {
-            if is_dark { 0.30 } else { 0.28 }
-        } else {
-            0.12
-        };
-        d2d.fill_rrect(
-            bx,
-            by,
-            bx + mini_bar_w,
-            mini_base_y,
-            (mini_bar_w * 0.45).min(bar_h * 0.5),
-            d2d_rgba(accent_rgb, alpha),
-        );
-    }
-
     // Hairline divider between today overview and selected day section.
     let div_y = (base_y + m.divider_y as f32).round() + 0.5;
     d2d.draw_line(pad_f, div_y, right_f, div_y, sep_col, 1.0);
@@ -238,6 +164,7 @@ pub(crate) fn paint_screen_time_panel(
     let in_day_switch = switch_t < 0.999;
 
     // Optional compact "Today" pill on the inline-end side when viewing today.
+    let selected_day = panel.selected_day.min(6);
     let today_pill_w = if panel.days[selected_day].is_today && !panel.today_tag.is_empty() {
         let tw = d2d.measure_text_width(
             &panel.today_tag,

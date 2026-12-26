@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — Windows 版程序坞，如同 macOS 上的程序坞。" width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: Windows 版程序坞，如同 macOS 上的程序坞。" width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar 用一排悬浮的应用图标取代了 Windows 任务栏。悬停在图标上，它会变大；单击即可打开应用。它适用于 Windows 10 和 11，也可从 Microsoft Store 获取。使用 MSI 安装程序将其放入任意文件夹，或直接运行便携版 EXE——两种方式都不需要管理员权限。
+OpenTaskbar 用一排悬浮的应用图标取代了 Windows 任务栏。悬停在图标上，它会变大；单击即可打开应用。它适用于 Windows 10 和 11，也可从 Microsoft Store 获取。使用 MSI 安装程序将其放入任意文件夹，或直接运行便携版 EXE，两种方式都不需要管理员权限。
 
 ## 可以用它做什么
 
@@ -31,7 +31,7 @@ OpenTaskbar 用一排悬浮的应用图标取代了 Windows 任务栏。悬停�
 - **把应用放在手边。** 将应用拖到程序坞即可固定。移动图标、将相关应用放入分组，或创建文件夹堆叠。将图标拖出程序坞即可取消固定。
 - **访问 Windows 控件。** “开始”、“搜索”、“任务视图”和“回收站”各有自己的按钮。可以为“开始”、“搜索”和“任务视图”图标设置各自的颜色，或让它们跟随主题。回收站与应用图标同尺寸，并像它们一样放大和动画。右键单击应用可查看其 Windows 跳转列表（已固定任务和最近文件）。
 - **想隐藏就隐藏。** 可以选择一直保持可见、被窗口遮挡时隐藏，或直到鼠标移至边缘才显示。全屏游戏和视频时它也会自动避让。
-- **让它属于你。** 将其移至屏幕底部、左侧或右侧；更改其尺寸、圆角和透明外观；在十二种配色主题中挑选一款，或添加你自己的。把程序坞变得更小或更大，单独调整图标大小并让它们更紧密——参见[自定义你的程序坞](#自定义你的程序坞)。你甚至可以更改应用图标——参见[主题](docs/guides/themes.md)。
+- **让它属于你。** 将其移至屏幕底部、左侧或右侧；更改其尺寸、圆角和透明外观；在十二种配色主题中挑选一款，或添加你自己的。把程序坞变得更小或更大，单独调整图标大小并让它们更紧密，参见[自定义你的程序坞](#自定义你的程序坞)。你甚至可以更改应用图标，参见[主题](docs/guides/themes.md)。
 - **为图标添加动画。** 调整图标放大的幅度，并选择当你指向、打开、还原或关闭应用时，以及应用需要关注时发生什么。
 - **一眼看到有用的信息。** 目录中包含 62 个内置小组件（连同程序坞专用的文件夹堆叠、应用分组和“显示桌面”Shell 操作共 65 个），包括时钟与日期、天气、一天进度、秒表、倒计时、系统统计、网络速度、电池、蓝牙电池、存储、九家 AI 配额提供商、媒体、音频、快速设置、键盘布局、专注和截屏。你也可以添加动态加载的[自定义小组件](docs/guides/custom-widgets.md)。开启**紧凑 AI 用量**后，每个 AI 配额都会缩减为其徽标和 5 小时限额的剩余量；指向它即可展开。**紧凑媒体**对媒体小组件做同样的事：它会缩减为专辑封面和随音乐律动的声波，并打开到标题、艺术家和剩余时间。
 - **用好整个屏幕。** 程序坞在底部时，最大化窗口恰好在其顶部结束，即使程序坞比 Windows 任务栏短也是如此，并且在你调整其大小时跟随它。
@@ -89,7 +89,7 @@ OpenTaskbar 用一排悬浮的应用图标取代了 Windows 任务栏。悬停�
 1. 前往 [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) 下载 MSI 安装程序：[`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi)（大多数电脑）或 [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi)（32 位 Windows）。
 2. 双击它并在**目标文件夹**页面选择任意文件夹。它仅为当前用户安装，添加开始菜单快捷方式，并可从“设置 → 应用”中删除。无需管理员权限或额外软件。
 
-不想安装任何东西？可以改为下载 [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe)（或 x86 版本）并双击——它可在任意位置运行。便携版会自行检查新版本。每个发行版还包含便携 ZIP、适用于商店的 MSIX 包以及用于校验的 `checksums.txt`（SHA-256）。
+不想安装任何东西？可以改为下载 [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe)（或 x86 版本）并双击，它可在任意位置运行。便携版会自行检查新版本。每个发行版还包含便携 ZIP、适用于商店的 MSIX 包以及用于校验的 `checksums.txt`（SHA-256）。
 
 需要 Windows 10（2004 或更高版本）或 Windows 11。语言转换、静默部署和包管理器说明请参见[安装](docs/guides/installing.md)。 所有官方渠道及第三方目录的状态参见[分发与获取](docs/guides/distribution.md)。
 
@@ -97,12 +97,12 @@ OpenTaskbar 用一排悬浮的应用图标取代了 Windows 任务栏。悬停�
 
 ## 隐私与许可证
 
-OpenTaskbar 不收集任何关于你的信息。便携版默认会检查更新；如果不想检查，请在设置中关闭。除此之外，只有在你开启需要联网的功能（例如天气）时它才会联网，且你的凭据会保留在你的电脑上。参见 [PRIVACY.md](PRIVACY.md)。它在 MIT 许可证下免费——参见 [LICENSE](LICENSE)。
+OpenTaskbar 不收集任何关于你的信息。便携版默认会检查更新；如果不想检查，请在设置中关闭。除此之外，只有在你开启需要联网的功能（例如天气）时它才会联网，且你的凭据会保留在你的电脑上。参见 [PRIVACY.md](PRIVACY.md)。它在 MIT 许可证下免费，参见 [LICENSE](LICENSE)。
 
 <details>
 <summary><strong>技术细节（面向开发者）</strong></summary>
 
-版本 **v0.3.6-stable**（稳定通道；开发版使用 `vX.Y.Z-<8 位 Git HEAD SHA>`）。仓库根目录是一个 Cargo 工作区；请在该目录运行以下所有命令。
+版本 **v0.3.8-stable**（稳定通道；开发版使用 `vX.Y.Z-<8 位 Git HEAD SHA>`）。仓库根目录是一个 Cargo 工作区；请在该目录运行以下所有命令。
 
 ### 构建与检查
 

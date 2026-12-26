@@ -154,6 +154,8 @@ fn hide_observation_distinguishes_missing_hidden_and_visible_trays() {
     );
 }
 
+// Policy test: guards the stale-reservation healing invariant in `update_appbar_height`
+// because the live AppBar commit requires an interactive Explorer shell.
 #[test]
 fn appbar_height_update_heals_stale_reservations() {
     let src = include_str!("../../src/taskbar.rs");
@@ -184,13 +186,14 @@ fn appbar_height_update_heals_stale_reservations() {
         .find("pub fn register_bottom_appbar(")
         .expect("public registration wrapper");
     let commit = &src[commit_start..commit_end];
+    let compact: String = commit.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(
-        !commit
-            .contains("REGISTERED_APPBAR.load(Ordering::SeqCst) == dock_hwnd {\n        return;"),
+        !compact.contains("REGISTERED_APPBAR.load(Ordering::SeqCst)==dock_hwnd{return;"),
         "an already-registered HWND must still get a fresh SETPOS"
     );
 }
 
+// Policy test: guards the teardown-before-restore ordering in `finish_replacement`.
 #[test]
 fn end_replacement_order_tears_down_session_before_restore() {
     let src = include_str!("../../src/taskbar.rs");
@@ -220,10 +223,32 @@ fn end_replacement_order_tears_down_session_before_restore() {
     assert!(abort < guard);
     assert!(guard < restore);
     assert!(restore < clean);
-    assert!(src.contains("pub fn end_replacement() {\n    finish_replacement(true, true);"));
+    let src_compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(src_compact.contains("pubfnend_replacement(){finish_replacement(true,true);}"));
     assert!(
-        src.contains("pub(crate) fn abort_replacement() {\n    finish_replacement(false, false);")
+        src_compact.contains("pub(crate)fnabort_replacement(){finish_replacement(false,false);}")
     );
+}
+
+#[test]
+fn restore_settle_needs_two_consecutive_observations_of_the_saved_state() {
+    use std::time::{Duration, Instant};
+
+    let settles = |saved: u32, states: [Option<u32>; 3]| {
+        let mut states = states.into_iter();
+        session::verify_settled(
+            session::RESTORE_SETTLE_ATTEMPTS,
+            Duration::ZERO,
+            Instant::now() + Duration::from_secs(5),
+            || Some(appbar::state_verified(saved, states.next().unwrap())),
+        )
+    };
+    // The tray and its children can still be visible after auto-hide returns.
+    assert!(!settles(2, [Some(2), Some(3), Some(2)]));
+    assert!(!settles(2, [Some(0); 3]));
+    assert!(!settles(0, [Some(0), None, Some(0)]));
+    assert!(settles(0, [None, Some(0), Some(0)]));
+    assert!(settles(3, [Some(2), Some(3), Some(0x83)]));
 }
 
 #[test]
@@ -266,6 +291,15 @@ fn restore_keeps_the_journal_until_the_reveal_free_settle_check() {
     assert!(gate.contains("tray_is_presented(&lease)"));
     assert!(gate.contains("content_is_restored(content, Some(bits))"));
     assert!(
+        gate.contains("session::secondary_trays_presented()"),
+        "every clean sample must still account for secondary taskbars"
+    );
+    assert!(
+        gate.contains("appbar::try_get_state(") && gate.contains("appbar::state_verified("),
+        "a clean sample must still observe the requested AppBar state"
+    );
+    assert!(!gate.contains("set_taskbar_state("));
+    assert!(
         !gate.contains("ShowWindow") && !gate.contains("SetWindowPos"),
         "the settle gate must only observe, never reveal"
     );
@@ -273,6 +307,27 @@ fn restore_keeps_the_journal_until_the_reveal_free_settle_check() {
     // path must consume it instead of open-coding journal/exit decisions.
     assert!(body.contains("restore_commit("));
     assert!(body.contains("verified && settled"));
+}
+
+#[test]
+fn restore_repeats_a_removal_the_shell_did_not_take() {
+    // Regression: one failed probe before the first round left the dock's strip
+    // reserved, because the bounded restore rounds never asked again.
+    let src = include_str!("../../src/taskbar.rs");
+    let start = src
+        .find("pub(crate) fn restore_from_journal_owned(")
+        .expect("restore entry point");
+    let body = &src[start..];
+    let rounds = body
+        .find("session::verify_restored_content_with(")
+        .expect("bounded restore rounds");
+    let retry = body
+        .find("appbar_removed = appbar_removed || unregister_appbar();")
+        .expect("removal retry");
+    let gate = body
+        .find("let ok = appbar_removed")
+        .expect("removal gates the verified restore");
+    assert!(rounds < retry && retry < gate);
 }
 
 #[test]
@@ -335,7 +390,7 @@ fn intermediate_teardown_keeps_shell_hooks_for_next_begin() {
 fn failed_appbar_remove_keeps_tracking_so_recommit_skips_abm_new() {
     // Regression (live incident): one stray TaskbarCreated reconcile zeroed
     // the reserved strip, its ABM_REMOVE did not land, and every later
-    // ABM_NEW then failed against Explorer's stale registration — the
+    // ABM_NEW then failed against Explorer's stale registration, the
     // degraded loop exhausted its budget with the work area stranded at
     // zero thickness until the dock restarted. The commit path must fall
     // through ABM_NEW failure to QUERYPOS/SETPOS and re-track on success,
@@ -389,5 +444,7 @@ fn a_session_baseline_beats_the_dock_own_auto_hide() {
     assert_eq!(restore_target(None, Some(1), None, true), Some(1));
     assert_eq!(restore_target(None, Some(1), Some(0), true), Some(0));
     assert_eq!(restore_target(None, Some(1), Some(0), false), Some(1));
+    // The next process must undo the auto-hide its predecessor left behind.
+    assert_eq!(restore_target(None, Some(0), Some(1), true), Some(0));
     assert_eq!(restore_target(None, None, None, true), None);
 }

@@ -35,3 +35,12 @@ fn destination_resolution_uses_file_name() {
     assert_eq!(p, PathBuf::from(r"C:\Drop\file.txt"));
     assert!(resolve_destination(r"\\?\C:\Drop", "file.txt").is_none());
 }
+
+#[test]
+fn transfers_rename_instead_of_overwriting_existing_files() {
+    for ui in [UIOption::AllDialogs, UIOption::OnlyErrorDialogs] {
+        let flags = operation_flags(ui);
+        assert_ne!(flags & FOF_RENAMEONCOLLISION, 0);
+        assert_ne!(flags & FOF_ALLOWUNDO, 0);
+    }
+}

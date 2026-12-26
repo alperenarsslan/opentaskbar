@@ -275,7 +275,7 @@ impl HotkeyBinding {
 
     /// A custom string wins over the legacy choice. Every opt-out spelling (`Disabled`,
     /// `Esc`, `Escape`, `Backspace`, empty) means "no binding" and never falls back to the
-    /// legacy preset — the same rule `DockSettings::launcher_binding` uses at runtime.
+    /// legacy preset, the same rule `DockSettings::launcher_binding` uses at runtime.
     pub fn resolve(choice: HotkeyChoice, custom: Option<&str>) -> Option<Self> {
         match custom {
             Some(text) if is_disabled_hotkey(text) => None,

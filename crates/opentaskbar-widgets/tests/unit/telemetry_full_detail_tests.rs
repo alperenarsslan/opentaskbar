@@ -20,9 +20,17 @@ fn claude_full_detail_has_spend_breakdown_and_reset() {
 }
 
 #[test]
+fn claude_top_level_usage_defaults_to_the_five_hour_window() {
+    let detail = parse_full_detail(r#"{"utilization":25}"#, "aiusage_claude").unwrap();
+    assert_eq!(detail.label, "5h");
+    assert_eq!(detail.used, 0.25);
+}
+
+#[test]
 fn claude_and_codex_low_usage_is_not_read_as_a_ratio() {
     let claude = r#"{"five_hour":{"utilization":1.0},"seven_day":{"utilization":0.0}}"#;
     let d = parse_full_detail(claude, "aiusage_claude").unwrap();
+    assert_eq!(d.label, "5h");
     assert!(
         (d.used - 0.01).abs() < 1e-6,
         "1% of the 5-hour window, got {}",
@@ -33,6 +41,57 @@ fn claude_and_codex_low_usage_is_not_read_as_a_ratio() {
     assert!((d.used - 0.01).abs() < 1e-6, "got {}", d.used);
     let v = serde_json::json!(1.0);
     assert!((parse_pct_100(&v).unwrap() - 0.01).abs() < 1e-6);
+}
+
+#[test]
+fn cursor_total_percent_used_is_a_percentage_even_at_or_below_one() {
+    for (percent, expected) in [(0.0, 0.0), (0.5, 0.005), (1.0, 0.01), (2.0, 0.02)] {
+        let json = serde_json::json!({"planUsage": {"totalPercentUsed": percent}});
+        let detail = parse_full_detail(&json.to_string(), "aiusage_cursor").unwrap();
+        assert!((detail.used - expected).abs() < 1e-6, "{percent}%");
+        assert!(!detail.limit_reached, "{percent}%");
+    }
+}
+
+#[test]
+fn cursor_legacy_usage_fields_still_accept_ratios() {
+    for json in [r#"{"used":0.5}"#, r#"{"planUsage":{"used_percent":0.5}}"#] {
+        let detail = parse_full_detail(json, "cursor").unwrap();
+        assert_eq!(detail.used, 0.5);
+    }
+}
+
+#[test]
+fn cursor_recognizes_the_same_weekly_cycle_across_supported_date_fields() {
+    for json in [
+        r#"{"planUsage":{"totalPercentUsed":10},
+            "billingCycleStart":"2030-04-24T12:00:00Z","billingCycleEnd":"2030-05-01T12:00:00Z"}"#,
+        r#"{"planUsage":{"totalPercentUsed":10,"billing_cycle_start":"2030-04-24T12:00:00Z",
+            "billing_cycle_end":"2030-05-01T14:00:00+02:00"}}"#,
+        r#"{"billingCycleStart":1903262400,"billingCycleEnd":"unknown",
+            "planUsage":{"totalPercentUsed":10,"resetAt":"2030-05-01T12:00:00Z"}}"#,
+        r#"{"billingCycleStart":1903262400000,
+            "planUsage":{"totalPercentUsed":10,"reset_at":"2030-05-01T12:00:00Z"}}"#,
+        r#"{"billingCycleStart":1903262400,"resetAt":"2030-05-01T12:00:00Z",
+            "planUsage":{"totalPercentUsed":10}}"#,
+    ] {
+        let detail = parse_full_detail(json, "cursor").unwrap();
+        assert_eq!(detail.reset_unix_ms, Some(1_903_867_200_000), "{json}");
+        assert_eq!(detail.label, "7d", "{json}");
+    }
+}
+
+#[test]
+fn cursor_prefers_numeric_dates_and_explicit_periods() {
+    let detail = parse_full_detail(
+        r#"{"billingCycleStart":"2030-04-24T12:00:00Z","billingCycleEnd":"2030-05-02T12:00:00Z",
+            "planInfo":{"includedUsagePeriod":"INCLUDED_USAGE_PERIOD_MONTHLY"},
+            "planUsage":{"totalPercentUsed":10,"resetAt":1903867200}}"#,
+        "cursor",
+    )
+    .unwrap();
+    assert_eq!(detail.reset_unix_ms, Some(1_903_867_200_000));
+    assert_eq!(detail.label, "30d");
 }
 
 #[test]
@@ -58,14 +117,14 @@ fn copilot_and_cursor_reset_time_uses_real_provider_data_only() {
     });
     assert_eq!(
         crate::telemetry::ai::copilot_reset_text(&missing_copilot),
-        "—"
+        "–"
     );
 
     let with_date_copilot = serde_json::json!({
         "quota_reset_date": "2030-05-01"
     });
     let reset = crate::telemetry::ai::copilot_reset_text(&with_date_copilot);
-    assert_ne!(reset, "—");
+    assert_ne!(reset, "–");
     assert_ne!(reset, "");
 
     let cursor_nested = r#"{
@@ -73,12 +132,93 @@ fn copilot_and_cursor_reset_time_uses_real_provider_data_only() {
     }"#;
     let d = parse_full_detail(cursor_nested, "aiusage_cursor").unwrap();
     assert!(d.reset_unix_ms.is_some());
-    assert_ne!(d.reset_text, "—");
+    assert_ne!(d.reset_text, "–");
 
     let cursor_no_reset = r#"{"planUsage": { "totalPercentUsed": 45.0 }}"#;
     let d_missing = parse_full_detail(cursor_no_reset, "aiusage_cursor").unwrap();
     assert_eq!(d_missing.reset_unix_ms, None);
-    assert_eq!(d_missing.reset_text, "—");
+    assert_eq!(d_missing.reset_text, "–");
+}
+
+#[test]
+fn copilot_uses_the_reset_date_when_the_utc_field_is_unusable() {
+    let mut root = serde_json::json!({
+        "quota_snapshots": { "premium_interactions": { "percent_remaining": 75.0 } },
+        "quota_reset_date": "2030-05-01"
+    });
+    let reset = parse_reset_ms(Some("2030-05-01")).unwrap();
+    for utc in [
+        None,
+        Some(""),
+        Some("invalid"),
+        Some("2030-05-01T12:34:00+05:"),
+        Some("2030-05-01T12:34-02x"),
+        Some("1970-01-01T00:00:00Z"),
+    ] {
+        root["quota_reset_date_utc"] = serde_json::json!(utc);
+        assert_ne!(copilot_reset_text(&root), "–", "{utc:?}");
+        let detail = parse_full_detail(&root.to_string(), "aiusage_copilot").unwrap();
+        assert_eq!(detail.reset_unix_ms, Some(reset), "{utc:?}");
+    }
+}
+
+#[test]
+fn opencode_skips_a_partial_timestamp_before_the_next_reset_field() {
+    let detail = parse_full_detail(
+        r#"{"usage":{"rolling":{"percent":14,
+            "resetsAt":"2030-05-01T12:34:56.000+05:30Z",
+            "reset_at":"2030-05-01T12:00:00Z"}}}"#,
+        "opencode",
+    )
+    .unwrap();
+    assert_eq!(detail.windows[0].reset_unix_ms, Some(1_903_867_200_000));
+}
+
+#[test]
+fn reset_timestamps_require_digits_and_a_complete_offset() {
+    for stamp in [
+        "1970-01-01T00:00:00Z",
+        "1970-01-01t05:30:00.123456+05:30",
+        "1970-01-01 05:30+0530",
+        "1969-12-31T21:00:00-03",
+    ] {
+        assert_eq!(parse_reset_ms(Some(stamp)), Some(0), "{stamp}");
+    }
+    for stamp in [
+        "2030-+5-01T12:34:56Z",
+        "2030-05-01T+1:34:56Z",
+        "2030-05-01T12:34:56.Z",
+        "2030-05-01T12:34:56++1",
+        "2030-05-01T12:34:56-0800extra",
+        "2030-05-01T12:34:56+01:6",
+    ] {
+        assert_eq!(parse_reset_ms(Some(stamp)), None, "{stamp}");
+    }
+}
+
+#[test]
+fn copilot_stale_usage_expires_at_the_reported_utc_reset() {
+    let root = serde_json::json!({
+        "quota_snapshots": { "premium_interactions": { "percent_remaining": 75.0 } },
+        "quota_reset_date_utc": "2030-05-01T12:00:00Z",
+        "quota_reset_date": "2030-05-01"
+    });
+    let reset = parse_reset_ms(Some("2030-05-01T12:00:00Z")).unwrap();
+    let window = ai::copilot_window(&root).unwrap();
+    assert_eq!(window.used, 0.25);
+    let previous = AiUsageSnapshot {
+        windows: vec![window],
+        data_at: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
+    let failed = AiUsageSnapshot {
+        has_cred: true,
+        ..Default::default()
+    };
+    let before = merge_ai_snapshot(Some(&previous), failed.clone(), reset - 1);
+    assert_eq!(before.windows.len(), 1);
+    let after = merge_ai_snapshot(Some(&previous), failed, reset);
+    assert!(after.windows.is_empty());
 }
 
 #[test]
@@ -203,6 +343,30 @@ fn ollama_credit_and_legacy_plans_preserve_quotas() {
     assert_eq!(legacy.windows[0].used, 0.8);
     assert_eq!(legacy.windows[1].used, 0.25);
     assert!(legacy.windows[0].reset_unix_ms.is_some());
+}
+
+#[test]
+fn ollama_uses_the_next_valid_reset_within_each_plan() {
+    for json in [
+        r#"{"included":{"balance_usd":10,"reset_at":"","renews_at":"2030-05-01T12:00:00Z"},
+            "reset_at":"2030-05-12T12:00:00Z"}"#,
+        r#"{"included":{"balance_usd":10,"reset_at":"unknown","renews_at":"",
+            "period":{"until":"2030-05-01T12:00:00Z"}}}"#,
+        r#"{"included":{"balance_usd":10,"reset_at":"unknown"},
+            "renews_at":"2030-05-01T12:00:00Z"}"#,
+        r#"{"included":{"balance_usd":10,"reset_at":"2030-05-01T12:00:00Z",
+            "renews_at":"2030-05-12T12:00:00Z"}}"#,
+    ] {
+        let detail = parse_full_detail(json, "ollama").unwrap();
+        assert_eq!(detail.reset_unix_ms, Some(1_903_867_200_000), "{json}");
+    }
+    let legacy = parse_full_detail(
+        r#"{"session":{"remaining":75,"reset_at":"invalid","resets_at":"2030-05-01T12:00:00Z"}}"#,
+        "ollama",
+    )
+    .unwrap();
+    assert_eq!(legacy.windows[0].reset_unix_ms, Some(1_903_867_200_000));
+    assert_eq!(legacy.reset_unix_ms, legacy.windows[0].reset_unix_ms);
 }
 
 #[test]

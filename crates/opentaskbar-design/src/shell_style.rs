@@ -20,7 +20,7 @@ pub fn forget_user_look(settings: &mut DockSettings) {
 /// - `Capsule`: perfectly round ends (`pill_height_dips * 0.5`).
 /// - `Squircle`: soft superellipse feel (`pill_height_dips * 0.36`, clamped to `12..=24`).
 /// - `Subtle`: the fixed 8 DIP micro-radius.
-/// - `Theme`: the pre-gallery behavior — the explicit `dock_corner_radius` override
+/// - `Theme`: the pre-gallery behavior, the explicit `dock_corner_radius` override
 ///   or the size-profile/theme token (`DockSettings::corner_radius_dips`).
 pub fn resolve_dock_corner_radius(settings: &DockSettings, pill_height_dips: f32) -> f32 {
     match settings.dock_corner_style {

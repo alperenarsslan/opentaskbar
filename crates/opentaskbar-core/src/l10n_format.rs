@@ -6,6 +6,9 @@
 
 use crate::i18n;
 
+mod chinese_lunar;
+pub use chinese_lunar::{ChineseLunarDate, chinese_lunar_date};
+
 /// CLDR cardinal plural category.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PluralCategory {
@@ -409,7 +412,7 @@ pub fn format_integer(locale: &str, value: i64) -> String {
 /// locale-appropriate decimal/grouping separators.
 pub fn format_number(locale: &str, value: f64, decimals: usize) -> String {
     if !value.is_finite() {
-        return "—".to_owned();
+        return "–".to_owned();
     }
     let symbols = number_symbols(locale);
     let sign = if value.is_sign_negative() && value != 0.0 {
@@ -447,7 +450,7 @@ pub fn format_percent(locale: &str, value: f64, decimals: usize) -> String {
 /// Locale-aware compact number formatting (unifies widget telemetry formatters).
 pub fn format_compact_number(locale: &str, value: f64) -> String {
     if !value.is_finite() {
-        return "—".to_owned();
+        return "–".to_owned();
     }
     let abs = value.abs();
     let sign = if value < 0.0 { "-" } else { "" };
@@ -850,5 +853,56 @@ mod tests {
         assert_eq!(format_compact_number("hi-IN", 250_000.0), "2.5 L");
         assert_eq!(format_compact_number("ja-JP", 25_000.0), "2.5万");
         assert_eq!(format_compact_number("zh-TW", 25_000.0), "2.5萬");
+    }
+
+    #[test]
+    fn number_symbols_decimal_separator_covers_all_shipped_locales() {
+        // The decimal separator is a single CLDR-backed decision that the
+        // currency, stock, crypto, social and screen-time formatters delegate
+        // to via `number_symbols`. Each used to keep its own incomplete
+        // language list, so one locale could render "34.85" in a widget and
+        // "34,85" in another (sv-SE, bg-BG, id-ID and sr-RS were missing from
+        // several lists). Pin the separator for all 25 shipped locales.
+        for locale in [
+            "bg-BG",
+            "de-DE",
+            "es-ES",
+            "fr-FR",
+            "id-ID",
+            "it-IT",
+            "nl-NL",
+            "pl-PL",
+            "pt-BR",
+            "ru-RU",
+            "sr-Cyrl-RS",
+            "sr-Latn-RS",
+            "sv-SE",
+            "tr-TR",
+            "uk-UA",
+        ] {
+            assert_eq!(
+                number_symbols(locale).decimal,
+                ',',
+                "locale {locale} must use a comma decimal separator"
+            );
+        }
+        for locale in [
+            "ar",
+            "en-US",
+            "hi-IN",
+            "ja-JP",
+            "ko-KR",
+            "si-LK",
+            "ta-LK",
+            "yue-Hant-HK",
+            "zh-CN",
+            "zh-TW",
+        ] {
+            assert_eq!(
+                number_symbols(locale).decimal,
+                '.',
+                "locale {locale} must use a period decimal separator"
+            );
+        }
     }
 }

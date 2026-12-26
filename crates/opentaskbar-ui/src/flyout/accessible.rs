@@ -1,12 +1,11 @@
 //! Screen-reader elements for the custom-painted flyouts.
 //!
 //! Flyout rows, tiles, icons and actions that have a name (tray icon-grid
-//! cells, header and button actions, app-group tiles and title, folder-stack
-//! rows) get a real `BUTTON` child window carrying that name, so assistive
-//! technology sees a named, invokable control at the right place. Tray list
-//! exposes named children for `tray` (including `AppRow` entries and their
-//! pin/stop/close actions), `screen_time_panel`, `power_mode_panel`,
-//! `wireless_battery_panel`, `stack:*`, `AppTileGrid`, and `EditableTitle`.
+//! cells, button actions, app-group tiles and title, folder-stack rows) get a
+//! real `BUTTON` child window carrying that name, so assistive technology sees
+//! a named, invokable control at the right place. Covers `tray`,
+//! `screen_time_panel`, `power_mode_panel`, `wireless_battery_panel`,
+//! `stack:*`, `AppTileGrid`, and `EditableTitle`.
 //! The children paint nothing and are
 //! transparent to hit-testing: the flyout keeps all drawing, pointer and
 //! keyboard handling.
@@ -119,9 +118,6 @@ pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
             .iter()
             .find(|cell| cell.id == id)
             .map(|cell| cell.name.as_str()),
-        FlyoutBlock::HeaderAction {
-            id: action, label, ..
-        } if *action == id => Some(label),
         FlyoutBlock::ButtonBar(buttons) => buttons
             .iter()
             .find(|button| button.id == id)
@@ -157,46 +153,6 @@ fn element_name(spec: &FlyoutSpec, id: u32) -> Option<Cow<'_, str>> {
         }
         _ => None,
     })
-}
-
-/// Tray-host-only name for a Background Apps list row or one of its trailing
-/// actions. `accessible_name` deliberately leaves list rows alone because its
-/// borrowed contract is shared with other flyouts and pinned by tests.
-fn tray_row_accessible_name(spec: &FlyoutSpec, id: u32) -> Option<Cow<'_, str>> {
-    for block in &spec.blocks {
-        let FlyoutBlock::AppRow {
-            id: row,
-            title,
-            pin_id,
-            pinned,
-            stop_id,
-            close_id,
-            ..
-        } = block
-        else {
-            continue;
-        };
-        if *row == id {
-            return Some(Cow::Borrowed(title.as_str()));
-        }
-        let key = if *pin_id == id {
-            Some(if *pinned {
-                loc::Key::UnpinTrayIcon
-            } else {
-                loc::Key::PinTrayIcon
-            })
-        } else if *stop_id == Some(id) {
-            Some(loc::Key::Terminate)
-        } else if *close_id == Some(id) {
-            Some(loc::Key::CloseWindow)
-        } else {
-            None
-        };
-        if let Some(key) = key {
-            return Some(Cow::Borrowed(loc::t(key)));
-        }
-    }
-    None
 }
 
 fn element_key(spec: &FlyoutSpec, id: u32) -> Option<FlyoutTargetKey<&str>> {
@@ -235,8 +191,7 @@ impl AccessibleItems {
     ) {
         let wanted = || {
             targets.iter().filter_map(|target| {
-                let name = element_name(spec, target.id)
-                    .or_else(|| tray_row_accessible_name(spec, target.id))?;
+                let name = element_name(spec, target.id)?;
                 let key = element_key(spec, target.id)?;
                 let scroll = scroll_of(target);
                 let rc = target.rect;

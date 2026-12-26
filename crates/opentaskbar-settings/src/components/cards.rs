@@ -584,7 +584,7 @@ pub fn status_banner(
 
 /// The one colour-picker trigger across Settings rows: a swatch chip showing the
 /// current colour (or the border colour when unset), its label, an optional
-/// right-aligned value, and — for custom colours — the same `×` clear button
+/// right-aligned value, and, for custom colours, the same `×` clear button
 /// everywhere. `fill` stretches the trigger to its container (grid cells).
 #[allow(clippy::too_many_arguments)]
 pub fn color_field<F, G>(

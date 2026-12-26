@@ -111,7 +111,7 @@ struct Inner {
     start_window: usize,
     /// The windows a real CLOAKED event dismissed. A cloaked handle is normally
     /// still alive, so it must be excluded from live "open" checks until an
-    /// UNCLOAKED event clears it — otherwise a genuine close would toggle
+    /// UNCLOAKED event clears it, otherwise a genuine close would toggle
     /// straight back open on the next press.
     closed_windows: DismissedWindows,
 }
@@ -503,7 +503,7 @@ pub fn find_start_menu_windows() -> Vec<usize> {
     find_start_windows_with(None, true, dismissed)
 }
 
-/// Checks only the cached Start handle — no `EnumWindows`, so dock activation
+/// Checks only the cached Start handle, no `EnumWindows`, so dock activation
 /// can refresh the toggle state without a live scan on the UI thread.
 fn cached_start_is_open() -> bool {
     let (hwnd, dismissed) = STATE
@@ -967,7 +967,7 @@ pub fn is_open_now() -> bool {
 }
 
 /// Refreshes the cached state when the foreground window changes. A Start
-/// foreground means the menu is open; losing focus does *not* mean it closed —
+/// foreground means the menu is open; losing focus does *not* mean it closed:
 /// Alt+Tab and Task View leave the flyout open beneath the switcher. Validate
 /// the cached window before flipping the flag, and never stamp `closed_at`
 /// here: only a real CLOAKED event may create the dismissal grace window.
@@ -989,7 +989,7 @@ pub fn on_foreground_changed(is_start_menu: bool) {
 /// Hook point for The dock activation handler (right-click / focus). Like a
 /// foreground change, this is not a dismissal: it refreshes the cached flag
 /// without producing a false "Start just closed" grace signal. It uses only
-/// the cached HWND — no live `EnumWindows` scan on the UI thread.
+/// the cached HWND, no live `EnumWindows` scan on the UI thread.
 pub fn on_dock_activated() {
     let (was_open, closed_at) = STATE
         .lock()

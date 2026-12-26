@@ -137,7 +137,7 @@ pub enum ProductivityChip {
     /// Note icon, latest note and note count.
     Notes { latest: String, count: usize },
     /// Clipboard icon and the latest clip in a monospace face.
-    Clipboard { latest: String },
+    Clipboard { count: Option<usize> },
     /// Cup icon, countdown/label and session mood (`Off` shows the toggle switch;
     /// active moods show only the icon and remaining duration or `∞`).
     Awake {
@@ -245,6 +245,8 @@ pub struct MediaChipHint {
     pub adaptive_backdrop_active: bool,
     /// Accent RGB derived from album artwork when adaptive background is enabled.
     pub ambient_accent: Option<Rgb>,
+    /// Opt-in accent of the progress track, taken from the cover art.
+    pub progress_accent: Option<Rgb>,
     /// Visual style selected for the Media taskbar chip (`Original` by default).
     pub style: opentaskbar_core::settings::MediaChipStyle,
     /// Title width preset for text-bearing styles.
@@ -308,9 +310,9 @@ pub fn format_percent(n: u32) -> String {
     loc::t(loc::Key::Percent.arg(&n.to_string()))
 }
 
-/// Compact unread-count label for email chips (`—` when unknown).
+/// Compact unread-count label for email chips (`–` when unknown).
 pub fn email_count_label(count: Option<u32>) -> String {
-    count.map_or_else(|| "—".to_owned(), |n| n.to_string())
+    count.map_or_else(|| "–".to_owned(), |n| n.to_string())
 }
 
 /// One AI quota row: `(label, ratio, accent, value_text)`.
@@ -386,7 +388,7 @@ impl PowerModeChipLevel {
 /// Exact reference 1-to-1 dock widget specs ported from `Widgets/*.xaml` and `Widgets/*.cs`.
 #[derive(Clone, Debug)]
 pub enum WidgetChipSpec {
-    /// Local Screen Time pill with 6 selectable visual layouts (`AppStack` default).
+    /// Local Screen Time pill with 7 selectable visual layouts (`AppStack` default).
     ScreenTime {
         style: opentaskbar_core::settings::ScreenTimeChipStyle,
         total: Arc<str>,
@@ -410,12 +412,14 @@ pub enum WidgetChipSpec {
         weekday: String,
         hour: u8,
         minute: u8,
+        second: Option<u8>,
         day: u8,
         month_short: String,
         weekday_full: String,
         year: i32,
         tz_label: String,
         numeric_date: bool,
+        font: Option<String>,
     },
     /// Offline World Clock atmospheric chip: sun/moon glyph + 3-letter city code + live time.
     WorldClock {
@@ -609,7 +613,7 @@ pub enum WidgetChipSpec {
         /// Mirrors `BrightnessShowPercent` setting (`false` => centered sun icon only).
         show_percent: bool,
     },
-    /// The visible quick toggles in order, each with its on/connected state.
+    /// The visible buttons in order, each with its on/connected state.
     QuickSettings {
         modules: Vec<(QuickSettingsModule, bool)>,
         /// Unread toasts shown on the notification bell.
@@ -744,7 +748,7 @@ pub enum WidgetChipSpec {
         live_count: u16,
         configured: bool,
         channel_count: u16,
-        primary_viewers: u64,
+        primary_viewers: Option<u64>,
         primary_followers: Option<u64>,
         /// Live primary channel shown by the dock and island pills (avatar, name, viewers).
         live: Option<LiveChannelPill>,
@@ -837,29 +841,8 @@ pub fn write_system_colors_key(out: &mut String, colors: Option<(Rgb, Rgb)>) {
 
 impl WidgetChipSpec {
     pub fn atmosphere(&self) -> Option<crate::atmosphere::SurfaceAtmosphere> {
-        use crate::atmosphere::{AnalyticsAtmosphereKind, SurfaceAtmosphere};
+        use crate::atmosphere::SurfaceAtmosphere;
         match self {
-            Self::Clock { sky_time, .. } => Some(SurfaceAtmosphere::Clock(*sky_time)),
-            Self::WorldClock {
-                is_night,
-                hour_bucket,
-                ..
-            } => Some(SurfaceAtmosphere::WorldClock {
-                active_is_night: *is_night,
-                hour_bucket: *hour_bucket,
-            }),
-            Self::Awake { mood, .. } => Some(SurfaceAtmosphere::Caffeine(*mood)),
-            Self::Weather {
-                available: true,
-                kind,
-                sky_time,
-                ..
-            } => Some(SurfaceAtmosphere::Weather(*kind, *sky_time)),
-            Self::Prayer {
-                available: true,
-                period,
-                ..
-            } => period.map(SurfaceAtmosphere::Prayer),
             Self::Twitch {
                 configured: true,
                 live_count,
@@ -867,17 +850,6 @@ impl WidgetChipSpec {
             } => Some(SurfaceAtmosphere::LiveStream {
                 live_count: *live_count,
             }),
-            Self::Analytics {
-                provider_id,
-                active,
-                ..
-            } => AnalyticsAtmosphereKind::for_provider(provider_id, *active)
-                .map(SurfaceAtmosphere::Analytics),
-            Self::Markets {
-                available: true,
-                trend,
-                ..
-            } => Some(SurfaceAtmosphere::Market(*trend)),
             Self::Kick {
                 configured: true,
                 live_count,
@@ -913,11 +885,55 @@ impl WidgetChipSpec {
         if vertical { self.unstyled() } else { self }.live_ambient()
     }
 
+    /// The chip without the detail columns an expansion adds after it.
+    #[must_use]
+    pub fn body(&self) -> &Self {
+        match self {
+            Self::Styled {
+                base,
+                data: crate::chip_look::ChipLookData::Extended(_),
+                ..
+            } => base,
+            _ => self,
+        }
+    }
+
+    /// Details and buttons after the body, if there are any.
+    #[must_use]
+    pub fn tail(&self) -> Option<&crate::chip_look::ChipTail> {
+        match self {
+            Self::Styled {
+                data: crate::chip_look::ChipLookData::Extended(tail),
+                ..
+            } => Some(tail),
+            _ => None,
+        }
+    }
+
+    /// Room the detail columns take after the body; 0 for a chip that is not extended.
+    #[must_use]
+    pub fn extension_width_with(
+        &self,
+        measure: &dyn Fn(&str, f32, bool, bool) -> Option<f32>,
+    ) -> f32 {
+        let Self::Styled {
+            look,
+            data: data @ crate::chip_look::ChipLookData::Extended(_),
+            ..
+        } = self
+        else {
+            return 0.0;
+        };
+        let measure =
+            |text: &str, size: f32, bold: bool| measure(text, size, bold, false).unwrap_or(0.0);
+        crate::chip_look::layout(data, *look, None, &measure).width
+    }
+
     /// Data of the widget without its opt-in dock look.
     #[must_use]
     pub fn unstyled(&self) -> &Self {
         match self {
-            Self::Styled { base, .. } | Self::AiStyled { base, .. } => base,
+            Self::Styled { base, .. } | Self::AiStyled { base, .. } => base.unstyled(),
             _ => self,
         }
     }
@@ -987,12 +1003,16 @@ impl WidgetChipSpec {
         } = self
         {
             use opentaskbar_core::settings::ScreenTimeChipStyle;
-            let _ = write!(
-                out,
-                "ScreenTime|{}|{total}|{}",
-                style.as_str(),
-                u8::from(*paused),
-            );
+            if *style == ScreenTimeChipStyle::IconsOnly {
+                let _ = write!(out, "ScreenTime|{}|{}", style.as_str(), u8::from(*paused));
+            } else {
+                let _ = write!(
+                    out,
+                    "ScreenTime|{}|{total}|{}",
+                    style.as_str(),
+                    u8::from(*paused),
+                );
+            }
             match style {
                 ScreenTimeChipStyle::AppStack => {
                     for app in top_apps.iter().take(3) {
@@ -1011,6 +1031,15 @@ impl WidgetChipSpec {
                             app.exe_key,
                             u8::from(app.icon.is_some())
                         );
+                    }
+                }
+                ScreenTimeChipStyle::IconsOnly => {
+                    for app in top_apps
+                        .iter()
+                        .take(3)
+                        .filter(|a| has_valid_screen_time_icon(a))
+                    {
+                        let _ = write!(out, "|{}:1", app.exe_key);
                     }
                 }
                 ScreenTimeChipStyle::TimeOnly => {}
@@ -1085,8 +1114,24 @@ impl WidgetChipSpec {
             }
             return;
         }
-        if let Self::Styled { look, data, .. } = self {
+        if let Self::Styled { base, look, data } = self {
+            if let crate::chip_look::ChipLookData::Extended(tail) = data {
+                base.write_cache_key(out);
+                let _ = write!(out, "|ext={tail:?}");
+                return;
+            }
             let _ = write!(out, "Styled|{look:?}|{data:?}");
+            if matches!(self.unstyled(), Self::Media { .. }) {
+                // The card takes its colours, and an arranged chip its cover, from the artwork.
+                let hint = chip_media_hint();
+                let _ = write!(
+                    out,
+                    "|{}:{}:{}",
+                    hint.adaptive_backdrop_active,
+                    hint.artwork_revision,
+                    hint.cover_path.as_deref().unwrap_or(""),
+                );
+            }
             return;
         }
         if let Self::AiStyled {
@@ -1176,7 +1221,7 @@ impl WidgetChipSpec {
                 let hint = chip_media_hint();
                 let _ = write!(
                     out,
-                    "Media|{title}|{artist}|{position_text}|{duration_text}|m={}:{}:{}:{:?}:{}:{}:{}:{:?}:{}:{}:{}:{}",
+                    "Media|{title}|{artist}|{position_text}|{duration_text}|m={}:{}:{}:{:?}:{}:{}:{}:{:?}:{:?}:{}:{}:{}:{}",
                     hint.playing,
                     (hint.progress.clamp(0.0, 1.0) * 200.0).round() as u32,
                     hint.has_media,
@@ -1185,6 +1230,7 @@ impl WidgetChipSpec {
                     hint.cover_path.as_deref().unwrap_or(""),
                     hint.adaptive_backdrop_active,
                     hint.ambient_accent,
+                    hint.progress_accent,
                     hint.style.as_str(),
                     hint.title_width.as_str(),
                     hint.adaptive_bg_enabled,
@@ -1231,12 +1277,12 @@ impl WidgetChipSpec {
             Self::Clock {
                 time,
                 date,
-                weekday,
+                weekday_full,
                 ..
             } => vec![
                 line("WidgetDetailTime", time.clone()),
                 line("WidgetDate", date.clone()),
-                line("WidgetDetailDay", weekday.clone()),
+                line("WidgetDetailDay", weekday_full.clone()),
             ],
             Self::WorldClock {
                 city,
@@ -1501,7 +1547,7 @@ impl WidgetChipSpec {
             } => {
                 let mut out = vec![line(
                     "QuickBrightness",
-                    percent.map_or_else(|| "—".to_owned(), |p| format_percent(u32::from(p))),
+                    percent.map_or_else(|| "–".to_owned(), |p| format_percent(u32::from(p))),
                 )];
                 if *monitor_count > 1 {
                     let count_str = loc::t(
@@ -1518,6 +1564,7 @@ impl WidgetChipSpec {
             }
             Self::QuickSettings { modules, .. } => modules
                 .iter()
+                .filter(|(module, _)| *module != QuickSettingsModule::Panel)
                 .map(|(module, on)| {
                     let state = match (module, on) {
                         (QuickSettingsModule::Ethernet, true) => loc::Key::BluetoothConnected,
@@ -1629,7 +1676,7 @@ impl WidgetChipSpec {
                 } else {
                     loc::t(loc::Key::TwitchAllOffline).to_owned()
                 };
-                if *configured && !label.is_empty() && label != "0" && label != "—" {
+                if *configured && !label.is_empty() && label != "0" && label != "–" {
                     vec![(
                         loc::t(loc::Key::WidgetTwitch).to_owned(),
                         format!("{status} · {label}"),
@@ -1684,11 +1731,13 @@ impl WidgetChipSpec {
                 let status = if !*configured {
                     loc::t(loc::Key::KickUnconfigured).to_owned()
                 } else if *live_count > 0 {
-                    if *channel_count == 1 {
+                    if *channel_count == 1
+                        && let Some(viewers) = primary_viewers
+                    {
                         format!(
                             "{} · {}",
                             loc::t(loc::Key::KickLiveNow.args(&["1"])),
-                            opentaskbar_widgets::telemetry::format_kick_count(*primary_viewers)
+                            opentaskbar_widgets::telemetry::format_kick_count(*viewers)
                         )
                     } else {
                         loc::t(loc::Key::KickLiveNow.args(&[&live_count.to_string()]))
@@ -1825,6 +1874,32 @@ impl WidgetChipSpec {
         }
     }
 
+    /// A single placeholder replaces quota rows only when all periods are absent.
+    #[must_use]
+    pub fn empty_quota_provider(&self) -> Option<&'static str> {
+        match self {
+            Self::AiDual {
+                provider_id, rows, ..
+            } if rows.iter().all(|row| row.1.is_none()) => Some(provider_id),
+            Self::AiOpenCode { columns, .. } if columns.iter().all(|column| column.2.is_none()) => {
+                Some("aiusage_opencode")
+            }
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn show_follower_icon(&self) -> bool {
+        matches!(
+            self,
+            Self::SocialFollowers {
+                widget_id: "social_twitch" | "social_kick",
+                handle,
+                ..
+            } if handle.is_empty()
+        )
+    }
+
     /// Content-sized width for numeric/count chips, shared across the dock,
     /// Dynamic Island, and settings gallery preview. Only text measurement
     /// differs between DirectWrite and GPUI.
@@ -1834,7 +1909,102 @@ impl WidgetChipSpec {
         &self,
         measure: impl Fn(&str, f32, bool, bool) -> Option<f32>,
     ) -> Option<f32> {
+        self.count_chip_width_dyn(&measure)
+    }
+
+    fn count_chip_width_dyn(
+        &self,
+        measure: &dyn Fn(&str, f32, bool, bool) -> Option<f32>,
+    ) -> Option<f32> {
+        if self.empty_quota_provider().is_some() {
+            return Some(42.0 + measure("–", 12.0, true, false)?);
+        }
         match self {
+            Self::AiBalance {
+                name, value_text, ..
+            } => Some(
+                50.0 + measure(name, 12.0, true, false)? + measure(value_text, 12.0, true, false)?,
+            ),
+            Self::AiOpenCode {
+                appearance,
+                columns,
+                compact: false,
+                ..
+            } if appearance.resolved() == opentaskbar_core::settings::OpenCodeAppearance::Bars => {
+                let mut widest = 0.0_f32;
+                for (label, pct, _, _, _) in columns.iter().take(3) {
+                    widest = widest.max(
+                        measure(label, 10.0, false, false)?
+                            + measure(pct, 11.0, true, false)?
+                            + 7.0,
+                    );
+                }
+                Some((61.0 + 3.0 * widest).ceil().max(216.0))
+            }
+            Self::Email {
+                signed_out: true,
+                sign_in_label,
+                ..
+            } => Some(44.0 + measure(sign_in_label, 12.0, true, false)?),
+            Self::Prayer {
+                available: false,
+                status: Some(label),
+                ..
+            } => Some(42.0 + measure(label, 11.0, false, false)?),
+            Self::Todo {
+                active_task,
+                has_remaining: false,
+                ..
+            } => Some(42.0 + measure(active_task, 11.0, false, false)?),
+            Self::Storage {
+                drives, appearance, ..
+            } if drives.is_empty() && appearance.is_original() => {
+                Some(42.0 + measure("–", 11.0, true, false)?)
+            }
+            Self::NetSpeed {
+                down_history,
+                up_history,
+                down,
+                up,
+                appearance,
+                ..
+            } if appearance.resolved().is_original()
+                && down_history.len().max(up_history.len()) < 3 =>
+            {
+                Some(
+                    (35.0 + measure(down, 12.0, true, false)?.max(measure(up, 12.0, true, false)?))
+                        .max(48.0),
+                )
+            }
+            Self::IslandProductivity(ProductivityChip::Clipboard { count }) => {
+                let text = count.map_or_else(|| "–".to_owned(), |n| n.to_string());
+                Some(42.0 + measure(&text, 12.5, true, false)?.max(12.0))
+            }
+            Self::SocialFollowers {
+                handle,
+                primary_count,
+                secondary_count,
+                ..
+            } => {
+                let mut counts = measure(primary_count, 13.0, true, false)?;
+                if let Some(sec) = secondary_count {
+                    counts +=
+                        measure(sec, 13.0, true, false)? + measure("  |  ", 13.0, true, false)?;
+                }
+                if handle.is_empty() {
+                    Some(42.0 + counts + if self.show_follower_icon() { 18.0 } else { 0.0 })
+                } else {
+                    Some(
+                        (50.0 + counts.max(measure(handle, 10.0, false, false)?))
+                            .clamp(96.0, 220.0),
+                    )
+                }
+            }
+            Self::Styled {
+                base,
+                data: crate::chip_look::ChipLookData::Extended(_),
+                ..
+            } => Some(base.count_chip_width_dyn(measure)? + self.extension_width_with(measure)),
             Self::Styled { look, data, .. } => {
                 let measure = |text: &str, size: f32, bold: bool| {
                     measure(text, size, bold, false).unwrap_or(0.0)
@@ -1956,6 +2126,16 @@ impl WidgetChipSpec {
                 top_apps,
                 ..
             } => {
+                if *style == opentaskbar_core::settings::ScreenTimeChipStyle::IconsOnly {
+                    let icon_count = top_apps
+                        .iter()
+                        .take(3)
+                        .filter(|a| has_valid_screen_time_icon(a))
+                        .count();
+                    return Some(screen_time_chip_width_for_style(
+                        *style, icon_count, 0.0, 0.0,
+                    ));
+                }
                 let primary_w = measure(total, 12.5, true, false)?;
                 let secondary_w = if secondary.is_empty() {
                     0.0
@@ -1991,11 +2171,11 @@ impl WidgetChipSpec {
                     Look::GaugeLabel | Look::Unknown => power_mode_chip_width(text_w),
                     Look::IconOnly => 36.0,
                     Look::StepBars => (POWER_MODE_CHIP_PAD
-                        + 15.0
-                        + POWER_MODE_CHIP_GAP
                         + opt_text_w
+                        + POWER_MODE_STEP_BARS_GAP
+                        + 21.0
                         + POWER_MODE_CHIP_PAD)
-                        .max(82.0),
+                        .max(86.0),
                     Look::SegmentedTier => {
                         let tier_w = measure("3/3", 10.0, false, false).unwrap_or(18.0);
                         (POWER_MODE_CHIP_PAD + opt_text_w + 8.0 + tier_w + POWER_MODE_CHIP_PAD)
@@ -2026,23 +2206,34 @@ impl WidgetChipSpec {
 /// Canonical widget IDs whose dock chip sizes directly to measured count/label text.
 #[must_use]
 pub fn is_content_sized_count_widget(canonical_id: &str) -> bool {
-    matches!(
-        canonical_id,
-        "dev_github_notifications"
-            | "githubactivity"
-            | "dev_github_overview"
-            | "dev_resend"
-            | "dev_supabase"
-            | "dev_leetcode"
-            | "dev_linear"
-            | "gitstatus"
-            | "dev_plausible"
-            | "dev_datafast"
-            | "dev_dub"
-            | "audio"
-            | "screentime"
-            | "powermode"
-    )
+    canonical_id.starts_with("aiusage_")
+        || matches!(
+            canonical_id,
+            "dev_github_notifications"
+                | "githubactivity"
+                | "dev_github_overview"
+                | "dev_resend"
+                | "dev_supabase"
+                | "dev_leetcode"
+                | "dev_linear"
+                | "gitstatus"
+                | "dev_plausible"
+                | "dev_datafast"
+                | "dev_dub"
+                | "audio"
+                | "screentime"
+                | "powermode"
+                | "clipboardhistory"
+                | "prayer"
+                | "netspeed"
+                | "storage"
+                | "todo"
+                | "email"
+                | "social_x"
+                | "social_twitch"
+                | "social_kick"
+                | "social_instagram"
+        )
 }
 
 /// Compact readout for single- or multi-channel offline/count stream chips.
@@ -2051,21 +2242,27 @@ pub fn stream_offline_count_label(
     configured: bool,
     live_count: u16,
     channel_count: u16,
-    primary_viewers: u64,
+    primary_viewers: Option<u64>,
     primary_followers: Option<u64>,
 ) -> String {
     if !configured {
-        "—".to_owned()
+        "–".to_owned()
     } else if channel_count == 1 {
         if live_count > 0 {
-            format!(
-                "● {}",
-                opentaskbar_widgets::telemetry::format_kick_count(primary_viewers)
+            primary_viewers.map_or_else(
+                || "● –".to_owned(),
+                |viewers| {
+                    format!(
+                        "● {}",
+                        opentaskbar_widgets::telemetry::format_kick_count(viewers)
+                    )
+                },
             )
-        } else if let Some(followers) = primary_followers {
-            opentaskbar_widgets::telemetry::format_kick_count(followers)
         } else {
-            "0".to_owned()
+            primary_followers.map_or_else(
+                || "–".to_owned(),
+                opentaskbar_widgets::telemetry::format_kick_count,
+            )
         }
     } else if live_count > 0 {
         format!("● {live_count}")
@@ -2383,7 +2580,20 @@ pub fn screen_time_chip_width(icon_count: usize, text_w: f32) -> f32 {
         + SCREEN_TIME_PILL_PAD
 }
 
-/// Content-sized dock pill width in DIPs across all 6 [`ScreenTimeChipStyle`] layouts.
+fn has_valid_screen_time_icon(app: &ScreenTimeChipApp) -> bool {
+    let Some((w, h, pixels)) = app.icon.as_ref() else {
+        return false;
+    };
+    let Some(pitch) = w.checked_mul(4) else {
+        return false;
+    };
+    let Some(needed) = (pitch as usize).checked_mul(*h as usize) else {
+        return false;
+    };
+    needed != 0 && needed <= pixels.len()
+}
+
+/// Content-sized dock pill width in DIPs across all 7 [`ScreenTimeChipStyle`] layouts.
 #[must_use]
 pub fn screen_time_chip_width_for_style(
     style: opentaskbar_core::settings::ScreenTimeChipStyle,
@@ -2396,6 +2606,9 @@ pub fn screen_time_chip_width_for_style(
     let secondary_w = secondary_w.max(0.0);
     match style {
         ScreenTimeChipStyle::AppStack => screen_time_chip_width(icon_count, primary_w),
+        ScreenTimeChipStyle::IconsOnly => {
+            SCREEN_TIME_PILL_PAD + screen_time_stack_width(icon_count) + SCREEN_TIME_PILL_PAD
+        }
         ScreenTimeChipStyle::TimeOnly => {
             SCREEN_TIME_PILL_PAD
                 + SCREEN_TIME_PILL_EMPTY_ICON
@@ -2437,6 +2650,8 @@ pub fn screen_time_chip_width_for_style(
 pub const POWER_MODE_CHIP_PAD: f32 = 11.0;
 pub const POWER_MODE_CHIP_GAUGE: f32 = 16.0;
 pub const POWER_MODE_CHIP_GAP: f32 = 6.5;
+/// Room between the profile name and the tall bars of the step bars look.
+pub const POWER_MODE_STEP_BARS_GAP: f32 = 9.0;
 
 #[must_use]
 pub fn power_mode_chip_width(text_w: f32) -> f32 {
@@ -2458,7 +2673,10 @@ impl ProductivityChip {
                 tooltip,
             } => (format!("{hours}:{minutes}"), tooltip.clone()),
             Self::Notes { latest, count } => (latest.clone(), count.to_string()),
-            Self::Clipboard { latest } => (latest.clone(), String::new()),
+            Self::Clipboard { count } => (
+                count.map_or_else(|| "–".to_owned(), |n| n.to_string()),
+                String::new(),
+            ),
             Self::Awake { countdown, .. } => (countdown.clone(), String::new()),
         }
     }
@@ -2475,12 +2693,10 @@ impl ProductivityChip {
 /// What one hover/click zone of the Quick Settings chip does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuickSettingsTarget {
-    /// The module's own icon.
+    /// The module's own icon; [`QuickSettingsModule::Panel`] opens the full panel.
     Toggle(QuickSettingsModule),
     /// Chevron beside a radio toggle that opens its network or device picker.
     Picker(QuickSettingsModule),
-    /// Trailing chevron that opens the full panel.
-    Panel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2492,7 +2708,7 @@ pub struct QuickSettingsZone {
 
 pub struct QuickSettingsLayout {
     pub scale: f32,
-    /// Never empty: the panel chevron is always the last zone.
+    /// The buttons from left to right.
     pub zones: Vec<QuickSettingsZone>,
 }
 
@@ -2500,7 +2716,7 @@ pub struct QuickSettingsLayout {
 fn quick_settings_cells(
     modules: impl IntoIterator<Item = QuickSettingsModule>,
 ) -> Vec<(QuickSettingsTarget, f32, f32)> {
-    use QuickSettingsTarget::{Panel, Picker, Toggle};
+    use QuickSettingsTarget::{Picker, Toggle};
 
     let gap = 10.0;
     let icon = 32.0;
@@ -2514,12 +2730,14 @@ fn quick_settings_cells(
                 cells.push((Picker(module), chevron, gap));
             }
             QuickSettingsModule::Ethernet => cells.push((Toggle(module), icon, gap)),
-            QuickSettingsModule::NightLight | QuickSettingsModule::Notifications => {
-                cells.push((Toggle(module), circle, gap));
-            }
+            QuickSettingsModule::NightLight
+            | QuickSettingsModule::Notifications
+            | QuickSettingsModule::Panel => cells.push((Toggle(module), circle, gap)),
         }
     }
-    cells.push((Panel, circle, 0.0));
+    if let Some((_, _, trailing_gap)) = cells.last_mut() {
+        *trailing_gap = 0.0;
+    }
     cells
 }
 
@@ -2588,7 +2806,7 @@ pub fn quick_settings_zone(
     zones
         .iter()
         .position(|zone| x < zone.right)
-        .unwrap_or(zones.len() - 1) as u8
+        .unwrap_or(zones.len().saturating_sub(1)) as u8
 }
 
 /// What the zone at `index` does.
@@ -2729,6 +2947,7 @@ pub struct PowerModeChipTransition {
     pub to_label: std::sync::Arc<str>,
     pub needle_ratio: f32,
     pub progress: f32,
+    pub from_available: bool,
     pub available: bool,
 }
 
@@ -2873,14 +3092,19 @@ pub fn bluetooth_visible_selection(
     use opentaskbar_core::settings::WirelessBatteryAppearance;
     match appearance.resolved() {
         WirelessBatteryAppearance::Classic | WirelessBatteryAppearance::Unknown => {
-            let shown: Vec<usize> = devices
+            let connected: Vec<usize> = devices
                 .iter()
                 .enumerate()
                 .filter(|(_, d)| d.state != WirelessChipState::Disconnected)
-                .take(3)
                 .map(|(i, _)| i)
                 .collect();
-            (shown, 0, None)
+            let shown: Vec<usize> = connected.iter().copied().take(3).collect();
+            // Report the devices beyond the third tile so a user with four or
+            // more paired devices sees an overflow indicator instead of a silent
+            // cap at three.
+            let rest = &connected[shown.len()..];
+            let alert = overflow_alert_for(devices, rest);
+            (shown, rest.len(), alert)
         }
         WirelessBatteryAppearance::SingleFocus => {
             let order = bluetooth_priority_order(devices);
@@ -3163,11 +3387,23 @@ pub fn bluetooth_chip_tile_at(
             return Some(dev_idx);
         }
     }
-    if x < spans[0].1 {
-        Some(spans[0].0)
-    } else {
-        spans.last().map(|&(dev_idx, _, _)| dev_idx)
-    }
+    // x fell in a gap between tiles or past the last one: target the nearest
+    // tile instead of always the last, so hovering a gap names the closer
+    // device rather than the final one.
+    let distance = |left: f32, tile_w: f32| -> f32 {
+        if x < left {
+            left - x
+        } else if x > left + tile_w {
+            x - (left + tile_w)
+        } else {
+            0.0
+        }
+    };
+    spans
+        .iter()
+        .map(|&(dev_idx, left, tile_w)| (distance(left, tile_w), dev_idx))
+        .min_by(|(da, _), (db, _)| da.partial_cmp(db).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(_, dev_idx)| dev_idx)
 }
 
 /// Additional chip data normally supplied by the dock's live caches.
@@ -3178,6 +3414,7 @@ pub enum ChipPaintData {
     AwakeTransition(AwakeChipCrossfade),
     PowerModeTransition(PowerModeChipTransition),
     WirelessMotion(WirelessChipMotionState),
+    ClockHand { lag_degrees: f32 },
 }
 
 #[cfg(test)]
@@ -3195,6 +3432,28 @@ mod count_chip_layout_tests {
             })
             .sum();
         Some(width)
+    }
+
+    #[test]
+    fn quota_collapses_only_when_all_periods_are_missing() {
+        let make = |usage| WidgetChipSpec::AiOpenCode {
+            columns: vec![
+                ("5 sa".into(), "–".into(), None, (0, 0, 0), "–".into()),
+                ("7 gün".into(), "%0".into(), usage, (0, 0, 0), "–".into()),
+            ],
+            appearance: opentaskbar_core::settings::OpenCodeAppearance::Bars,
+            warning_threshold: 80,
+            show_reset: true,
+            compact: false,
+        };
+        let empty = make(None);
+        let zero = make(Some(0.0));
+        assert_eq!(empty.empty_quota_provider(), Some("aiusage_opencode"));
+        assert_eq!(zero.empty_quota_provider(), None);
+        assert!(
+            empty.count_chip_width_with(synthetic_measure).unwrap()
+                < zero.count_chip_width_with(synthetic_measure).unwrap()
+        );
     }
 
     #[test]
@@ -3467,6 +3726,97 @@ mod count_chip_layout_tests {
         st_b.write_cache_key(&mut kb);
         assert_eq!(ka, kb);
 
+        // ScreenTime IconsOnly sizes strictly to loaded icons and ignores total text.
+        assert_eq!(
+            screen_time_chip_width_for_style(ScreenTimeChipStyle::IconsOnly, 0, 80.0, 40.0),
+            SCREEN_TIME_PILL_PAD + SCREEN_TIME_PILL_EMPTY_ICON + SCREEN_TIME_PILL_PAD
+        );
+        assert_eq!(
+            screen_time_chip_width_for_style(ScreenTimeChipStyle::IconsOnly, 1, 80.0, 40.0),
+            SCREEN_TIME_PILL_PAD + SCREEN_TIME_PILL_ICON + SCREEN_TIME_PILL_PAD
+        );
+        assert_eq!(
+            screen_time_chip_width_for_style(ScreenTimeChipStyle::IconsOnly, 2, 80.0, 40.0),
+            SCREEN_TIME_PILL_PAD
+                + SCREEN_TIME_PILL_ICON
+                + SCREEN_TIME_PILL_STEP
+                + SCREEN_TIME_PILL_PAD
+        );
+        assert_eq!(
+            screen_time_chip_width_for_style(ScreenTimeChipStyle::IconsOnly, 3, 80.0, 40.0),
+            SCREEN_TIME_PILL_PAD
+                + SCREEN_TIME_PILL_ICON
+                + 2.0 * SCREEN_TIME_PILL_STEP
+                + SCREEN_TIME_PILL_PAD
+        );
+        assert_eq!(
+            screen_time_chip_width_for_style(ScreenTimeChipStyle::IconsOnly, 5, 80.0, 40.0),
+            screen_time_chip_width_for_style(ScreenTimeChipStyle::IconsOnly, 3, 0.0, 0.0)
+        );
+        let mk_icon_app = |key: &str, has_icon: bool| ScreenTimeChipApp {
+            exe_key: key.into(),
+            display_name: key.into(),
+            icon: has_icon.then(|| (1, 1, Arc::from([255u8; 4]))),
+            seconds: 600,
+        };
+        let io_none = WidgetChipSpec::ScreenTime {
+            style: ScreenTimeChipStyle::IconsOnly,
+            total: "9h 59m".into(),
+            secondary: "".into(),
+            goal_ratio_permille: 500,
+            paused: false,
+            top_apps: Arc::from([mk_icon_app("a.exe", false)]),
+            revision: 1,
+        };
+        let io_two = WidgetChipSpec::ScreenTime {
+            style: ScreenTimeChipStyle::IconsOnly,
+            total: "0m".into(),
+            secondary: "".into(),
+            goal_ratio_permille: 100,
+            paused: false,
+            top_apps: Arc::from([
+                mk_icon_app("a.exe", true),
+                mk_icon_app("b.exe", false),
+                mk_icon_app("c.exe", true),
+            ]),
+            revision: 2,
+        };
+        let measure_fails = |_: &str, _: f32, _: bool, _: bool| -> Option<f32> {
+            panic!("IconsOnly must not measure text");
+        };
+        assert_eq!(
+            io_none.count_chip_width_with(measure_fails),
+            Some(screen_time_chip_width_for_style(
+                ScreenTimeChipStyle::IconsOnly,
+                0,
+                0.0,
+                0.0
+            ))
+        );
+        assert_eq!(
+            io_two.count_chip_width_with(measure_fails),
+            Some(screen_time_chip_width_for_style(
+                ScreenTimeChipStyle::IconsOnly,
+                2,
+                0.0,
+                0.0
+            ))
+        );
+        let io_none_alt = WidgetChipSpec::ScreenTime {
+            style: ScreenTimeChipStyle::IconsOnly,
+            total: "0m".into(),
+            secondary: "".into(),
+            goal_ratio_permille: 900,
+            paused: false,
+            top_apps: Arc::default(),
+            revision: 9,
+        };
+        io_none.write_cache_key(&mut ka);
+        io_none_alt.write_cache_key(&mut kb);
+        assert_eq!(ka, kb);
+        io_two.write_cache_key(&mut kb);
+        assert_ne!(ka, kb);
+
         // AiOpenCode with show_reset=false ignores ticking reset_txt.
         let oc_a = WidgetChipSpec::AiOpenCode {
             columns: vec![
@@ -3557,8 +3907,13 @@ mod count_chip_layout_tests {
             style: MediaChipStyle::CoverRing,
             title_width: MediaTitleWidth::Wide,
             color_intensity: 35,
+            ..base.clone()
+        });
+        let k_progress = key_for(MediaChipHint {
+            progress_accent: Some((10, 20, 30)),
             ..base
         });
+        assert_ne!(k_orig, k_progress);
         assert_ne!(k_orig, k_ring);
         assert_ne!(k_ring, k_wide);
         assert_ne!(k_wide, k_intensity);
@@ -3667,5 +4022,162 @@ mod count_chip_layout_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn classic_reports_overflow_beyond_three_tiles() {
+        use opentaskbar_core::settings::WirelessBatteryAppearance;
+        use opentaskbar_widgets::telemetry::BluetoothDeviceKind;
+
+        let devs = vec![
+            BluetoothChipDevice::simple(
+                "a",
+                "Mouse",
+                BluetoothDeviceKind::Mouse,
+                80,
+                WirelessChipState::Normal,
+            ),
+            BluetoothChipDevice::simple(
+                "b",
+                "Headset",
+                BluetoothDeviceKind::Headphones,
+                70,
+                WirelessChipState::Normal,
+            ),
+            BluetoothChipDevice::simple(
+                "c",
+                "Keyboard",
+                BluetoothDeviceKind::Keyboard,
+                60,
+                WirelessChipState::Normal,
+            ),
+            BluetoothChipDevice::simple(
+                "d",
+                "Pad",
+                BluetoothDeviceKind::Gamepad,
+                8,
+                WirelessChipState::Critical,
+            ),
+        ];
+
+        // Regression: Classic used to hardcode `(shown, 0, None)`, silently
+        // capping at three tiles. The fourth device now surfaces as overflow
+        // and its critical state as the alert.
+        let (shown, overflow, alert) = bluetooth_visible_selection(
+            WirelessBatteryAppearance::Classic,
+            WirelessBatterySizeTier::Compact,
+            &devs,
+        );
+        assert_eq!(shown, vec![0, 1, 2]);
+        assert_eq!(overflow, 1);
+        assert_eq!(alert, Some(WirelessChipState::Critical));
+
+        // Three or fewer connected devices keep the legacy silent cap.
+        let (shown, overflow, alert) = bluetooth_visible_selection(
+            WirelessBatteryAppearance::Classic,
+            WirelessBatterySizeTier::Compact,
+            &devs[..3],
+        );
+        assert_eq!(shown, vec![0, 1, 2]);
+        assert_eq!(overflow, 0);
+        assert_eq!(alert, None);
+    }
+
+    #[test]
+    fn tile_hit_test_targets_the_nearest_tile_in_a_gap() {
+        use opentaskbar_core::settings::WirelessBatteryAppearance;
+        use opentaskbar_widgets::telemetry::BluetoothDeviceKind;
+
+        let devs = vec![
+            BluetoothChipDevice::simple(
+                "a",
+                "Mouse",
+                BluetoothDeviceKind::Mouse,
+                80,
+                WirelessChipState::Normal,
+            ),
+            BluetoothChipDevice::simple(
+                "b",
+                "Headset",
+                BluetoothDeviceKind::Headphones,
+                70,
+                WirelessChipState::Normal,
+            ),
+            BluetoothChipDevice::simple(
+                "c",
+                "Keyboard",
+                BluetoothDeviceKind::Keyboard,
+                60,
+                WirelessChipState::Normal,
+            ),
+        ];
+        let (w, spans, _) = bluetooth_chip_layout_dips(
+            WirelessBatteryAppearance::Ring,
+            WirelessBatterySizeTier::Compact,
+            &devs,
+        );
+        assert_eq!(spans.len(), 3);
+        // Regression: a click in the gap between tiles used to resolve to the
+        // last tile; it now names the closer device.
+        let (_, first_left, first_w) = spans[0];
+        let (_, second_left, _) = spans[1];
+        let gap_x = (first_left + first_w + second_left) / 2.0 + 1.0;
+        assert_eq!(
+            bluetooth_chip_tile_at(
+                WirelessBatteryAppearance::Ring,
+                WirelessBatterySizeTier::Compact,
+                &devs,
+                gap_x,
+                w
+            ),
+            Some(1)
+        );
+        // Past the last tile still resolves to the last device.
+        assert_eq!(
+            bluetooth_chip_tile_at(
+                WirelessBatteryAppearance::Ring,
+                WirelessBatterySizeTier::Compact,
+                &devs,
+                w + 50.0,
+                w
+            ),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn clock_cache_key_changes_with_second_and_font() {
+        let make = |second: Option<u8>, font: Option<&str>| {
+            let spec = WidgetChipSpec::Clock {
+                layout: opentaskbar_core::settings::ClockDateLayout::Beside,
+                appearance: opentaskbar_core::settings::ClockAppearance::AnalogDial,
+                sky_time: crate::atmosphere::SkyTime::from_minutes(10 * 60),
+                time: "10:00".to_owned(),
+                date: "24 Dec".to_owned(),
+                weekday: "Thu".to_owned(),
+                hour: 10,
+                minute: 0,
+                second,
+                day: 24,
+                month_short: "Dec".to_owned(),
+                weekday_full: "Thursday".to_owned(),
+                year: 2026,
+                tz_label: "UTC+0".to_owned(),
+                numeric_date: false,
+                font: font.map(str::to_owned),
+            };
+            let mut key = String::new();
+            spec.write_cache_key(&mut key);
+            key
+        };
+
+        assert_ne!(make(None, None), make(Some(0), None));
+        assert_ne!(make(Some(12), None), make(Some(13), None));
+        assert_ne!(make(None, None), make(None, Some("Consolas")));
+        assert_ne!(make(None, Some("Consolas")), make(None, Some("Georgia")));
+        assert_eq!(
+            make(Some(30), Some("Consolas")),
+            make(Some(30), Some("Consolas"))
+        );
     }
 }

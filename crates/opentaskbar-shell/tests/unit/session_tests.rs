@@ -142,7 +142,7 @@ fn shell_hook_install_failure_keeps_the_flag_false_and_retryable() {
 
 #[test]
 fn shell_hook_install_retry_is_bounded_with_backoff() {
-    // Pure budget: two backoff delays, then exhausted — never an open loop.
+    // Pure budget: two backoff delays, then exhausted, never an open loop.
     assert_eq!(SHELL_HOOK_INSTALL_MAX_ATTEMPTS, 3);
     assert_eq!(shell_hook_install_retry_delay_ms(1), Some(50));
     assert_eq!(shell_hook_install_retry_delay_ms(2), Some(150));
@@ -256,6 +256,33 @@ fn settle_recheck_needs_two_consecutive_reveal_free_passes() {
     assert!(!run(&[None, Some(true)]));
     assert!(run(&[None, Some(true), Some(true)]));
     assert!(!run(&[Some(false), Some(false), Some(false)]));
+}
+
+#[test]
+fn settle_needs_two_clean_samples_of_the_remaining_displays() {
+    use std::time::{Duration, Instant};
+
+    let settles = |samples: [(usize, i32); 3]| {
+        let mut samples = samples.into_iter();
+        verify_settled(
+            RESTORE_SETTLE_ATTEMPTS,
+            Duration::ZERO,
+            Instant::now() + Duration::from_secs(5),
+            || {
+                let (presented, displays) = samples.next().unwrap();
+                Some(presented >= required_secondary_trays(1, displays))
+            },
+        )
+    };
+    // The primary is always healthy. A secondary disappearing between
+    // observations must break the streak unless its monitor went away.
+    assert!(!settles([(1, 2), (0, 2), (1, 2)]));
+    assert!(settles([(0, 2), (1, 2), (1, 2)]));
+    assert!(settles([(1, 2), (0, 1), (0, 1)]));
+    assert!(!settles([(0, 0); 3]));
+    assert!(settles([(1, 0); 3]));
+    assert_eq!(required_secondary_trays(0, 3), 0);
+    assert_eq!(required_secondary_trays(3, 2), 1);
 }
 
 #[test]
@@ -463,7 +490,7 @@ fn stale_reconcile_pass_cannot_commit_after_teardown_and_new_session() {
     // Regression (F-5): the hook pump thread runs reconcile synchronously,
     // and teardown does not wait for it. A pass resumed after
     // teardown/restore (journal cleared, watchdog clean-exit sent) must not
-    // re-apply ABS_AUTOHIDE or re-reserve the AppBar strip — and must stay
+    // re-apply ABS_AUTOHIDE or re-reserve the AppBar strip, and must stay
     // stale even after a fresh session begins, not just while inactive.
     let _serial = serial();
     configure_replacement(0x1234, false, 64);

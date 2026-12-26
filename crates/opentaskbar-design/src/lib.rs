@@ -38,6 +38,7 @@ pub mod brand_paths;
 pub mod brush;
 pub mod d2d;
 pub mod fonts;
+pub mod glass_guard;
 pub mod icons;
 pub mod radius;
 pub mod shell_style;
@@ -90,7 +91,7 @@ pub struct Palette {
 /// One authored RGB for the selected foreground and the widget blue: the
 /// reference design uses the same blue for both, so they cannot drift apart.
 const DARK_WIDGET_BLUE: Rgb = (0xa2, 0xc0, 0xff);
-const LIGHT_WIDGET_BLUE: Rgb = (0x1d, 0x66, 0xd7);
+const LIGHT_WIDGET_BLUE: Rgb = (0x16, 0x51, 0xae);
 
 /// Unified neutral Carbon/Zinc + Aurora dark palette across Dock, Flyouts, Menus, and Settings.
 pub const DARK: Palette = Palette {
@@ -121,29 +122,29 @@ pub const DARK: Palette = Palette {
 
 /// Unified neutral Zinc + Aurora light palette across Dock, Flyouts, Menus, and Settings.
 pub const LIGHT: Palette = Palette {
-    canvas: (0xfa, 0xfa, 0xfa),          // Zinc-50 #FAFAFA
-    sidebar: (0xf4, 0xf4, 0xf5),         // Zinc-100 #F4F4F5
-    surface: (0xff, 0xff, 0xff),         // Pure white surface #FFFFFF
-    elevated: (0xf4, 0xf4, 0xf5),        // Zinc-100 elevated control #F4F4F5
-    hover: (0xe4, 0xe4, 0xe7),           // Zinc-200 neutral hover #E4E4E7
-    border_rgb: (0xe4, 0xe4, 0xe7),      // Zinc-200 crisp hairline #E4E4E7
-    specular_top: (0xff, 0xff, 0xff),    // Top specular edge highlight
-    sep_rgb: (0xe4, 0xe4, 0xe7),         // Zinc-200 divider #E4E4E7
-    dock_pill: (0xfa, 0xfa, 0xfa),       // Dock glass pill base #FAFAFA
-    text_primary: (0x18, 0x18, 0x1b),    // Zinc-900 #18181B
-    text_secondary: (0x52, 0x52, 0x5b),  // Zinc-600 #52525B (WCAG AA >= 7:1 on #FFFFFF/#FAFAFA)
-    accent: (0x03, 0x69, 0xa1),          // Accent #0369A1
-    widget_accent: (0x0d, 0x94, 0x88),   // Aurora Teal #0D9488
-    widget_blue: LIGHT_WIDGET_BLUE,      // WidgetBlue #1D66D7
+    canvas: (0xfa, 0xfa, 0xfa),       // Zinc-50 #FAFAFA
+    sidebar: (0xf4, 0xf4, 0xf5),      // Zinc-100 #F4F4F5
+    surface: (0xff, 0xff, 0xff),      // Pure white surface #FFFFFF
+    elevated: (0xf4, 0xf4, 0xf5),     // Zinc-100 elevated control #F4F4F5
+    hover: (0xe4, 0xe4, 0xe7),        // Zinc-200 neutral hover #E4E4E7
+    border_rgb: (0xe4, 0xe4, 0xe7),   // Zinc-200 crisp hairline #E4E4E7
+    specular_top: (0xff, 0xff, 0xff), // Top specular edge highlight
+    sep_rgb: (0xe4, 0xe4, 0xe7),      // Zinc-200 divider #E4E4E7
+    dock_pill: (0xfa, 0xfa, 0xfa),    // Dock glass pill base #FAFAFA
+    text_primary: (0x18, 0x18, 0x1b), // Zinc-900 #18181B
+    text_secondary: (0x45, 0x46, 0x50),
+    accent: (0x03, 0x69, 0xa1), // Accent #0369A1
+    widget_accent: (0x00, 0x65, 0x61),
+    widget_blue: LIGHT_WIDGET_BLUE,
     selected_fill: (0xde, 0xea, 0xfc),   // Selected fill
     selected_stroke: (0x92, 0xb7, 0xf4), // Selected stroke
     selected_fg: LIGHT_WIDGET_BLUE,      // Selected fg
-    success: (0x0d, 0x9e, 0x78),         // Green #0D9E78
-    warning: (0xd9, 0x77, 0x06),         // Warning #D97706
-    danger: (0xdc, 0x26, 0x26),          // Danger #DC2626
+    success: (0x00, 0x67, 0x4b),
+    warning: (0x8d, 0x48, 0x04),
+    danger: (0xb1, 0x1c, 0x32),
     danger_hover_bg: (0xfb, 0xe6, 0xe8), // Soft danger hover
-    danger_fg: (0xdc, 0x26, 0x26),       // Danger fg #DC2626
-    switch_off: (0xd4, 0xd4, 0xd8),      // Zinc-300 #D4D4D8
+    danger_fg: (0xb1, 0x1c, 0x32),
+    switch_off: (0x72, 0x75, 0x80),
 };
 
 pub const fn palette(is_dark: bool) -> Palette {
@@ -197,7 +198,11 @@ pub fn active_palette_in(reader: &theme::ThemeReader<'_>, is_dark: bool) -> Pale
         p.widget_accent = (widget_accent.r, widget_accent.g, widget_accent.b);
     }
 
-    if !reader.has_customization() {
+    // Do not apply custom overrides authored for the opposite polarity (for
+    // example, white `TextPrimary` from a dark theme pack) onto a stock
+    // opposite-polarity preview palette.
+    if !reader.has_customization() || (reader.is_initialized() && !reader.matches_polarity(is_dark))
+    {
         return p;
     }
 

@@ -94,12 +94,36 @@ fn runtime_store_loader_publishes_a_seeded_store_outside_the_lock() {
 }
 
 #[test]
+fn task_validation_clears_on_success_without_reusing_note_errors() {
+    let path = temp_store_path();
+    let mut store = LocalWidgetStore::from_path_for_test(path.clone());
+    store.ensure_loaded();
+    let mut view = TodoView {
+        draft_text: "a".repeat(opentaskbar_core::local_widget_data::MAX_TITLE_CHARS + 1),
+        ..Default::default()
+    };
+    view.submit(&mut store);
+    assert_eq!(view.message_key, Some("DeveloperInvalidInput"));
+    assert_eq!(store.data().unwrap().tasks(), []);
+    view.draft_text = "task".into();
+    view.submit(&mut store);
+    assert!(view.message_key.is_none());
+    assert_eq!(view.draft_text, "");
+    assert_eq!(store.data().unwrap().tasks().len(), 1);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn quick_notes_and_todo_specs_show_empty_state_without_sample_records() {
     let path = temp_store_path();
     let mut store = LocalWidgetStore::at(path.clone());
     store.ensure_loaded();
 
     let quick_notes = quick_notes_spec(&store, &QuickNotesView::default(), true);
+    assert!(
+        matches!(&quick_notes.blocks[1], FlyoutBlock::SegmentedTabs {items, disabled:false}
+        if items[0].0 == TEXT_NOTES_TAB && items[0].2 && items[1].0 == CHECKLIST_TAB && !items[1].2)
+    );
     let todo = todo_spec(&store, &TodoView::default(), true);
     assert!(
         quick_notes
@@ -425,7 +449,7 @@ fn clipboard_history_requires_consent_and_filters_saved_entries() {
         !paused
             .blocks
             .iter()
-            .any(|block| matches!(block, FlyoutBlock::AppRow { .. }))
+            .any(|block| matches!(block, FlyoutBlock::ClipboardItemRow { .. }))
     );
 
     store

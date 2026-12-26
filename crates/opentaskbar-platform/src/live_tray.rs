@@ -12,6 +12,7 @@
 #![cfg(windows)]
 
 use std::collections::HashMap;
+#[cfg(not(feature = "store"))]
 use std::sync::{Mutex, PoisonError};
 
 use windows_sys::Win32::Foundation::{
@@ -33,7 +34,7 @@ mod spy;
 #[cfg(not(feature = "store"))]
 pub use spy::{
     ReassertBudget, cached_snapshot, is_reassert_trigger, is_running, observed_pin_keys,
-    recovered_callback, snapshot, spy_needs_raise, start, stop, subscribe_updates,
+    recovered_callback, request_stop, snapshot, spy_needs_raise, start, stop, subscribe_updates,
     taskbar_generation, unsubscribe_updates,
 };
 
@@ -65,6 +66,8 @@ mod store_api {
     pub fn subscribe_updates(_hwnd: usize, _message: u32) {}
 
     pub fn unsubscribe_updates(_hwnd: usize) {}
+
+    pub fn request_stop() {}
 
     #[must_use]
     pub fn observed_pin_keys() -> std::collections::HashSet<String> {
@@ -595,6 +598,7 @@ impl LiveTrayStore {
 
     /// Copies the identity of every tracked icon so liveness validation can
     /// run without holding the store lock.
+    #[cfg(not(feature = "store"))]
     pub(crate) fn validation_candidates(&self) -> Vec<TrayValidationCandidate> {
         self.icons
             .iter()
@@ -610,6 +614,7 @@ impl LiveTrayStore {
     /// Drops entries that failed an out-of-lock validation. An entry whose
     /// identity changed since the check (a recycled handle re-registered with
     /// a new owner) is kept and validated again on the next round.
+    #[cfg(not(feature = "store"))]
     pub(crate) fn prune_failed(&mut self, failed: &[TrayValidationCandidate]) {
         for candidate in failed {
             if self
@@ -699,7 +704,7 @@ pub fn primary_activation_messages(
 ///   `WM_RBUTTONUP`.
 /// - Modern (`NOTIFYICON_VERSION_4`, `version >= 4`): `wParam = MAKEWPARAM(x, y)`,
 ///   `lParam = MAKELPARAM(event, uID)` for `WM_RBUTTONDOWN`, `WM_RBUTTONUP`,
-///   and `WM_CONTEXTMENU`, in that order — the sequence Explorer delivers.
+///   and `WM_CONTEXTMENU`, in that order, the sequence Explorer delivers.
 ///   Apps key their tray menu on different events (Qt-family apps such as
 ///   Wallpaper Engine react to `WM_CONTEXTMENU`, others to `WM_RBUTTONUP`),
 ///   so sending only a subset leaves some apps' menus silently unopened
@@ -786,6 +791,7 @@ fn is_live_window_valid(hwnd_raw: usize, pid: u32, exe_path: &str) -> bool {
 /// probes can run without the store lock. Liveness is a function of exactly
 /// these fields, so a concurrent tooltip/state update must not keep a dead
 /// registration alive.
+#[cfg(not(feature = "store"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TrayValidationCandidate {
     key: LiveTrayKey,
@@ -794,6 +800,7 @@ pub(crate) struct TrayValidationCandidate {
     exe_path: String,
 }
 
+#[cfg(not(feature = "store"))]
 impl TrayValidationCandidate {
     /// Runs the Win32 liveness checks; never call it with the store locked.
     pub(crate) fn is_valid(&self) -> bool {
@@ -810,6 +817,7 @@ impl TrayValidationCandidate {
 /// and returns the visible icons. The lock is only held to copy the
 /// validation identities and to drop entries that are still unchanged and
 /// failed, so the Win32 probes never block registrations or other readers.
+#[cfg(not(feature = "store"))]
 pub(crate) fn validated_visible_icons(
     store: &Mutex<LiveTrayStore>,
     is_valid: impl Fn(&TrayValidationCandidate) -> bool,

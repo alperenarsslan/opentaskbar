@@ -151,7 +151,7 @@ struct AsyncInfoVtbl {
 }
 
 /// `Windows.Foundation.IAsyncOperation<T>`: derives directly from `IInspectable`
-/// (`WinRtVtbl`, 6 slots), NOT from `IAsyncInfo` — in WinRT required interfaces
+/// (`WinRtVtbl`, 6 slots), NOT from `IAsyncInfo`, in WinRT required interfaces
 /// are queried separately via `QueryInterface` and are never flattened into the
 /// primary vtable. Putting `AsyncInfoVtbl` here shifted `get_results` from slot 8
 /// to slot 13, jumping into garbage memory (`0xC0000005`).
@@ -306,7 +306,7 @@ fn activate_statics() -> Option<*mut c_void> {
 }
 
 /// RAII guard for a WinRT MTA apartment (`RoInitialize(RO_INIT_MULTITHREADED)`).
-/// Balances `RoUninitialize()` on drop — including across unwinds — only when
+/// Balances `RoUninitialize()` on drop, including across unwinds, only when
 /// `RoInitialize` succeeded (`S_OK` / `S_FALSE`, i.e. `hr >= 0`).
 struct RoApartmentGuard {
     uninitialize: Option<RoUninitializeFn>,

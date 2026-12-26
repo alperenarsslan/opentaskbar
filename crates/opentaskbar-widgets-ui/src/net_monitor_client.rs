@@ -21,6 +21,11 @@ pub const NET_SPEED_PER_APP_SETTING: &str = "NetSpeedPerAppUsage";
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// Restarts of a helper that went away while the dock was reading it.
 const MAX_RESTARTS: u8 = 3;
+/// A helper that keeps publishing snapshots for this long has proven itself
+/// stable, so the restart budget is replenished. Isolated crashes later in a
+/// long session then start from zero instead of accumulating toward
+/// `MAX_RESTARTS` and permanently failing the list.
+const SUSTAINED_RUN: Duration = Duration::from_secs(60);
 /// Two polls closer than this (a live flyout tick right after the widget
 /// tick) would see the same snapshot and report a zero rate.
 const MIN_READ_INTERVAL: Duration = Duration::from_millis(900);
@@ -183,6 +188,10 @@ pub struct NetMonitorClient {
     start_deadline: Option<Instant>,
     last_read: Option<Instant>,
     restarts: u8,
+    /// When the current run first proved itself by publishing a snapshot;
+    /// `None` between runs. A run that stays up for `SUSTAINED_RUN` replenishes
+    /// the restart budget.
+    running_since: Option<Instant>,
     window: TrafficWindow,
     /// The per-application setting as of the previous sync; `None` before the
     /// first one, so a setting that was already on never prompts by itself.
@@ -202,6 +211,7 @@ impl Default for NetMonitorClient {
             start_deadline: None,
             last_read: None,
             restarts: 0,
+            running_since: None,
             window: TrafficWindow::default(),
             wanted: None,
             install_if_missing: false,
@@ -297,6 +307,7 @@ impl NetMonitorClient {
         self.tracker = AppTrafficTracker::default();
         self.start_deadline = None;
         self.last_read = None;
+        self.running_since = None;
     }
 
     fn run(&mut self, job: Job, now: Instant) {
@@ -416,11 +427,26 @@ impl NetMonitorClient {
         self.status = NetMonitorStatus::Running;
         self.start_deadline = None;
         self.last_read = Some(now);
+        // A run that keeps publishing for SUSTAINED_RUN has proven itself
+        // stable, so replenish the restart budget. The first snapshot of a run
+        // only opens the sustained window; a crash before it elapses keeps the
+        // accumulated restarts.
+        match self.running_since {
+            None => self.running_since = Some(now),
+            Some(since) if now.saturating_duration_since(since) >= SUSTAINED_RUN => {
+                self.restarts = 0;
+                self.running_since = Some(now);
+            }
+            Some(_) => {}
+        }
         self.tracker
             .update_with_identities(now, &done.samples, &done.identities);
     }
 
     fn helper_missing(&mut self, now: Instant) {
+        // The helper went away, so the current run ended and its sustained
+        // window no longer counts; a restart has to prove itself again.
+        self.running_since = None;
         match self.status {
             NetMonitorStatus::Starting
                 if self.job.is_none() && self.start_deadline.is_some_and(|at| now >= at) =>

@@ -330,7 +330,7 @@ fn social_follower_platforms_handles_and_localized_counts_format_cleanly() {
     assert_eq!(format_grouped_count_for_locale(48_240, "en-US"), "48,240");
     assert_eq!(
         format_social_compact_count_for_locale(48_240, "tr-TR"),
-        "48,2B"
+        "48,2 B"
     );
     assert_eq!(
         format_social_compact_count_for_locale(48_240, "en-US"),
@@ -338,16 +338,19 @@ fn social_follower_platforms_handles_and_localized_counts_format_cleanly() {
     );
     assert_eq!(
         format_social_compact_count_for_locale(12_680, "tr-TR"),
-        "12,7B"
+        "12,7 B"
     );
     assert_eq!(
         format_social_compact_count_for_locale(134_500, "tr-TR"),
-        "134,5B"
+        "134,5 B"
     );
     assert_eq!(format_social_compact_count_for_locale(312, "tr-TR"), "312");
     assert_eq!(format_social_delta(124), Some("+124".to_owned()));
     assert_eq!(format_social_delta(0), None);
-    assert_eq!(format_social_delta(-5), None);
+    // A loss is shown too, not hidden as "unchanged".
+    assert_eq!(format_social_delta(-5), Some("-5".to_owned()));
+    assert_eq!(format_social_delta(-200), Some("-200".to_owned()));
+    assert_eq!(format_social_delta(-1_250), Some("-1,250".to_owned()));
 }
 
 #[test]
@@ -378,6 +381,45 @@ fn parses_x_and_instagram_follower_responses() {
     assert_eq!(ig_stats.handle, "@arda.dev");
     assert_eq!(ig_stats.followers, 18940);
     assert_eq!(ig_stats.following, Some(312));
+}
+
+#[test]
+fn follower_deltas_record_gains_and_losses() {
+    // Regression: `saturating_sub` on the raw u64 dropped every loss, so a
+    // channel that lost followers showed no delta and read as "unchanged".
+    let t0 = Instant::now();
+    let mut slot = SocialWidgetSnapshot::<SocialFollowerStats>::default();
+    let stats = |followers: u64| SocialFollowerStats {
+        handle: "@chan".to_owned(),
+        display_name: "Chan".to_owned(),
+        followers,
+        following: None,
+        delta_24h: None,
+    };
+
+    // The first reading seeds the baseline and carries no delta.
+    let generation = slot.generation;
+    apply_follower_result(&mut slot, generation, Ok(stats(1000)), t0);
+    assert_eq!(slot.data.as_ref().map(|d| d.followers), Some(1000));
+    assert_eq!(slot.data.as_ref().and_then(|d| d.delta_24h), None);
+
+    // A drop of 200 is recorded as a negative delta.
+    apply_follower_result(
+        &mut slot,
+        generation,
+        Ok(stats(800)),
+        t0 + Duration::from_secs(1),
+    );
+    assert_eq!(slot.data.as_ref().and_then(|d| d.delta_24h), Some(-200));
+
+    // A gain of 50 is recorded as a positive delta.
+    apply_follower_result(
+        &mut slot,
+        generation,
+        Ok(stats(850)),
+        t0 + Duration::from_secs(2),
+    );
+    assert_eq!(slot.data.as_ref().and_then(|d| d.delta_24h), Some(50));
 }
 
 #[test]

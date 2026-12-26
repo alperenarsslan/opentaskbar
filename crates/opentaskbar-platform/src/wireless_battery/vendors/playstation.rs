@@ -269,7 +269,7 @@ pub(crate) struct PlayStationProbeSample {
 
 /// Probes one PlayStation HID collection strictly without changing controller mode.
 ///
-/// Over Bluetooth, only passive input reports are read — NEVER `GetFeature`, `SetFeature`,
+/// Over Bluetooth, only passive input reports are read, NEVER `GetFeature`, `SetFeature`,
 /// or output writes, because reading calibration feature reports (`0x02`/`0x05`) permanently
 /// switches DS4/DualSense out of simple mode until power-off and breaks DirectInput games.
 /// Over USB (where the controller is always in full `0x01` mode), `GetFeature(0x12)` (DS4)

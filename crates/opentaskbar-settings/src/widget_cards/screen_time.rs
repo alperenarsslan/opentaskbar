@@ -1,6 +1,6 @@
-//! Screen Time widget settings drawer: 2x3 selectable visual style cards with
-//! cached Direct2D chip previews, daily goal, duration format, tracking toggle,
-//! and history clear action.
+//! Screen Time widget settings drawer: selectable visual style cards in a
+//! two-column grid with cached Direct2D chip previews, daily goal, duration
+//! format, tracking toggle, and history clear action.
 
 use opentaskbar_core::settings::{DockSettings, ScreenTimeChipStyle, ScreenTimeDurationFormat};
 
@@ -9,7 +9,7 @@ use crate::*;
 /// Settings key bumped on clear so the running dock reloads and re-reads the emptied store.
 const SCREEN_TIME_CLEARED_SEQ_KEY: &str = "ScreenTimeClearedSeq";
 
-fn style_title_and_desc(style: ScreenTimeChipStyle) -> (&'static str, &'static str) {
+pub(super) fn style_title_and_desc(style: ScreenTimeChipStyle) -> (&'static str, &'static str) {
     match style {
         ScreenTimeChipStyle::AppStack => ("ScreenTimeStyleAppStack", "ScreenTimeStyleAppStackDesc"),
         ScreenTimeChipStyle::TimeOnly => ("ScreenTimeStyleTimeOnly", "ScreenTimeStyleTimeOnlyDesc"),
@@ -25,6 +25,9 @@ fn style_title_and_desc(style: ScreenTimeChipStyle) -> (&'static str, &'static s
             "ScreenTimeStyleFocusCapsule",
             "ScreenTimeStyleFocusCapsuleDesc",
         ),
+        ScreenTimeChipStyle::IconsOnly => {
+            ("ScreenTimeStyleIconsOnly", "ScreenTimeStyleIconsOnlyDesc")
+        }
     }
 }
 
@@ -228,8 +231,9 @@ impl SettingsView {
                     .child(title),
             );
 
+        let count = options.len();
         let mut grid_rows = div().w_full().flex().flex_col().gap(px(10.0));
-        for (row_index, pair) in options.as_chunks::<2>().0.iter().enumerate() {
+        for (row_index, pair) in options.chunks(2).enumerate() {
             let mut row = div().w_full().flex().gap(px(10.0));
             for (column, (style, _key, card_title, card_desc)) in pair.iter().enumerate() {
                 let index = row_index * 2 + column;
@@ -255,12 +259,12 @@ impl SettingsView {
                         }
                         let next = match event.keystroke.key.as_str() {
                             "space" | "enter" => index,
-                            "left" => (index + 5) % 6,
-                            "right" => (index + 1) % 6,
-                            "up" => (index + 4) % 6,
-                            "down" => (index + 2) % 6,
+                            "left" => (index + count - 1) % count,
+                            "right" => (index + 1) % count,
+                            "up" => (index + count - 2) % count,
+                            "down" => (index + 2) % count,
                             "home" => 0,
-                            "end" => 5,
+                            "end" => count - 1,
                             _ => return,
                         };
                         key_select(&next, win, app);
@@ -285,6 +289,9 @@ impl SettingsView {
                         _ => Err(ActionError::Unsupported),
                     }),
                 ));
+            }
+            if pair.len() == 1 {
+                row = row.child(div().flex_1().min_w_0());
             }
             grid_rows = grid_rows.child(row);
         }
@@ -399,5 +406,45 @@ impl SettingsView {
                 )
                 .child(style_check_dot(selected, t)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screen_time_style_picker_lists_seven_cards_with_localized_labels() {
+        assert_eq!(ScreenTimeChipStyle::ALL.len(), 7);
+        assert_eq!(ScreenTimeChipStyle::ALL[0], ScreenTimeChipStyle::AppStack);
+        assert_eq!(ScreenTimeChipStyle::ALL[6], ScreenTimeChipStyle::IconsOnly);
+
+        let rows: Vec<&[ScreenTimeChipStyle]> = ScreenTimeChipStyle::ALL.chunks(2).collect();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[3], &[ScreenTimeChipStyle::IconsOnly]);
+
+        for style in ScreenTimeChipStyle::ALL {
+            let (title_key, desc_key) = style_title_and_desc(style);
+            let title = loc::t(title_key);
+            let desc = loc::t(desc_key);
+            assert!(!title.is_empty() && title != title_key, "{title_key}");
+            assert!(!desc.is_empty() && desc != desc_key, "{desc_key}");
+        }
+        assert_eq!(
+            loc::t(loc::Key::ScreenTimeStyleIconsOnly.locale("en-US")),
+            "Icons Only"
+        );
+        assert_eq!(
+            loc::t(loc::Key::ScreenTimeStyleIconsOnlyDesc.locale("en-US")),
+            "Top 3 app icons, no time text"
+        );
+        assert_eq!(
+            loc::t(loc::Key::ScreenTimeStyleIconsOnly.locale("tr-TR")),
+            "Yalnızca Simgeler"
+        );
+        assert_eq!(
+            loc::t(loc::Key::ScreenTimeStyleIconsOnlyDesc.locale("tr-TR")),
+            "İlk 3 uygulama simgesi, süre yazısı yok"
+        );
     }
 }

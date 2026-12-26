@@ -327,7 +327,7 @@ mod imp {
     /// Store builds declare the protocol in the MSIX manifest
     /// (`windows.protocol` extension in `AppxManifest.Rust.xml`), so the
     /// capability is supported in this channel exactly as in unpackaged
-    /// builds — only the registration mechanism differs. Direct HKCU writes
+    /// builds, only the registration mechanism differs. Direct HKCU writes
     /// stay disabled (they would be virtualized into the package hive).
     #[must_use]
     pub const fn is_supported() -> bool {

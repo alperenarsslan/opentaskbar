@@ -342,7 +342,7 @@ impl DockSettings {
 
     /// Canonicalizes app groups at the settings load/save boundary: member paths are
     /// trimmed, blank members dropped and case-insensitive duplicates collapsed to their
-    /// first occurrence — across groups too, so a path claimed by an earlier group is
+    /// first occurrence, across groups too, so a path claimed by an earlier group is
     /// stripped from later ones (first group wins; an app cannot render in two stacks,
     /// and left-over cross-group duplicates previously made every settings save fail
     /// validation with `AppGroupsInvalid`). Groups left with no members are dropped.
@@ -874,7 +874,7 @@ impl DockSettings {
 
         // Dynamic Island order/placement maps: keys/values must be supported widget IDs
         // (catalog widgets, hidden legacy aliases or `custom:<slug>`), unique under the reference
-        // OrdinalIgnoreCase comparer — `"Clock"` and `"clock"` are the same placement. The caps
+        // OrdinalIgnoreCase comparer, `"Clock"` and `"clock"` are the same placement. The caps
         // are safety limits, not the catalog card count.
         let typed_placements_invalid = self.dynamic_island_placements.len() > MAX_ISLAND_PLACEMENTS
             || has_duplicate_keys_ignore_case(self.dynamic_island_placements.keys())

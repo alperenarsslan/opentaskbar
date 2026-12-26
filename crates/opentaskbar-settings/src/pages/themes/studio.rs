@@ -593,7 +593,7 @@ impl SettingsView {
                 .max_w(px(580.0))
                 .max_h(px(620.0))
                 .rounded(px(crate::components::DIALOG_RADIUS))
-                .bg(rgba(t.surface))
+                .bg(rgba(t.surface | 0xff))
                 .border_1()
                 .border_color(rgba(t.border))
                 .overflow_hidden()

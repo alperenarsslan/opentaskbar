@@ -15,6 +15,7 @@
 
 pub mod dynamic_island;
 pub mod external_command;
+pub mod google_fonts;
 pub mod hotkey;
 pub mod i18n;
 pub mod json;

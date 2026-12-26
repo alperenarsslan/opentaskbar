@@ -558,7 +558,7 @@ pub fn ai_cli_sign_in_command(provider_id: &str) -> Option<(&'static str, Vec<&'
 /// 10 S mode, which blocks `cmd.exe`), the exact command line is copied to
 /// the clipboard instead so the sign-in can still be run manually; the
 /// feature outcome is preserved. The CLI name and arguments come from the
-/// fixed provider table above — no user input reaches the command line.
+/// fixed provider table above, no user input reaches the command line.
 pub fn launch_ai_cli_sign_in(provider_id: &str) -> bool {
     let Some((executable, args)) = ai_cli_sign_in_command(provider_id) else {
         return false;

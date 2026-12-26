@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use opentaskbar_core::settings::{self, DockSettings};
 use serde_json::{Value, json};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_NAME};
 
 use super::collect;
 use super::collect::DiagnosticSources;
@@ -322,6 +323,44 @@ fn archive_write_failure_is_reported() {
         error,
         DiagnosticError::Io(_) | DiagnosticError::Archive(_)
     ));
+}
+
+#[test]
+fn log_open_recovers_when_rotation_finishes() {
+    let dir = TempDir::new("rotation-retry");
+    fs::write(dir.0.join("log.txt"), b"new log").expect("write replacement");
+    for (name, expected) in [("log.txt", Some("new log")), ("log.old.txt", None)] {
+        let mut attempts = 0;
+        let file = collect::open_log_file(&dir.0.join(name), |path| {
+            attempts += 1;
+            if attempts == 1 {
+                return Err(std::io::Error::from_raw_os_error(
+                    ERROR_ACCESS_DENIED as i32,
+                ));
+            }
+            fs::File::open(path)
+        })
+        .expect("retry a pending deletion");
+        assert_eq!(attempts, 2);
+        let text = file.map(|file| std::io::read_to_string(file).expect("read replacement"));
+        assert_eq!(text.as_deref(), expected);
+    }
+}
+
+#[test]
+fn log_open_reports_persistent_access_denial_and_other_errors() {
+    let dir = TempDir::new("rotation-errors");
+    let path = dir.0.join("log.txt");
+    for (code, expected_attempts) in [(ERROR_ACCESS_DENIED, 3), (ERROR_INVALID_NAME, 1)] {
+        let code = code as i32;
+        let mut attempts = 0;
+        let result = collect::open_log_file(&path, |_| {
+            attempts += 1;
+            Err(std::io::Error::from_raw_os_error(code))
+        });
+        assert!(matches!(result, Err(DiagnosticError::Io(e)) if e.raw_os_error() == Some(code)));
+        assert_eq!(attempts, expected_attempts);
+    }
 }
 
 #[test]

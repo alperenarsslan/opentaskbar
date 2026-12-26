@@ -32,6 +32,10 @@ pub(crate) fn widgets_enabled() -> bool {
     WIDGETS_ENABLED.load(Ordering::SeqCst)
 }
 
+pub(crate) fn safe_mode() -> bool {
+    OVERRIDES.get().is_some_and(|launch| launch.safe_mode)
+}
+
 /// Re-applies the session overrides after a settings reload. No-op before
 /// `install` (tests and short-lived helper modes keep their caller's settings).
 pub(crate) fn apply_overrides(settings: &mut DockSettings) {

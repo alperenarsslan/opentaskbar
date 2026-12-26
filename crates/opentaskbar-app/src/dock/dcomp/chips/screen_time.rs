@@ -1,5 +1,6 @@
-//! Direct2D rendering for all 6 Screen Time dock chip layouts:
-//! `AppStack` (default), `TimeOnly`, `GoalRing`, `SegmentedBar`, `Remaining`, and `FocusCapsule`.
+//! Direct2D rendering for all 7 Screen Time dock chip layouts:
+//! `AppStack` (default), `TimeOnly`, `GoalRing`, `SegmentedBar`, `Remaining`, `FocusCapsule`,
+//! and `IconsOnly`.
 #![allow(clippy::borrow_as_ptr)]
 
 use opentaskbar_core::settings::ScreenTimeChipStyle;
@@ -73,6 +74,133 @@ fn card_clip_rrect(width_dips: f32, height_dips: f32, chrome: ChipChrome) -> D2D
 }
 
 impl DcompEngine {
+    /// Draws up to 3 overlapping top-app icons back-to-front. When `allow_initial_fallback` is
+    /// false, apps without a valid uploaded bitmap are skipped instead of showing letter badges.
+    /// Returns the number of slots drawn.
+    #[allow(clippy::too_many_arguments, clippy::undocumented_unsafe_blocks)]
+    unsafe fn paint_screen_time_app_stack(
+        &self,
+        dc: &ID2D1RenderTarget,
+        apps: &[&ScreenTimeChipApp],
+        start_x: f32,
+        cy: f32,
+        pal: &design::Palette,
+        p_brush: &ID2D1SolidColorBrush,
+        initial_format: &IDWriteTextFormat,
+        draw_text: &impl Fn(&str, &IDWriteTextFormat, D2D_RECT_F, &ID2D1SolidColorBrush),
+        allow_initial_fallback: bool,
+    ) -> Result<usize> {
+        let icon = SCREEN_TIME_PILL_ICON;
+        let step = SCREEN_TIME_PILL_STEP;
+        let halo = color_rgba(pal.dock_pill.0, pal.dock_pill.1, pal.dock_pill.2, 0.96);
+        let halo_brush = unsafe { dc.CreateSolidColorBrush(&halo, None)? };
+        let fallback_brush = unsafe {
+            dc.CreateSolidColorBrush(
+                &color_rgba(
+                    pal.text_secondary.0,
+                    pal.text_secondary.1,
+                    pal.text_secondary.2,
+                    0.30,
+                ),
+                None,
+            )?
+        };
+        let mut drawn = 0_usize;
+        // Back-to-front so the top app overlaps the others.
+        for (idx, app) in apps.iter().take(3).enumerate().rev() {
+            let left = start_x + idx as f32 * step;
+            let cx = left + icon * 0.5;
+            let r = icon * 0.5;
+            let dest = rect(left, cy - r, left + icon, cy + r);
+            let bitmap = app.icon.as_ref().and_then(|(bw, bh, straight)| {
+                let pitch = bgra_upload_pitch(*bw, *bh, straight.len())?;
+                // Cached icons are straight-alpha BGRA; D2D wants premultiplied.
+                let mut pixels = straight.to_vec();
+                for px in pixels.as_chunks_mut::<4>().0 {
+                    let a = u32::from(px[3]);
+                    px[0] = ((u32::from(px[0]) * a + 127) / 255) as u8;
+                    px[1] = ((u32::from(px[1]) * a + 127) / 255) as u8;
+                    px[2] = ((u32::from(px[2]) * a + 127) / 255) as u8;
+                }
+                let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                };
+                unsafe {
+                    dc.CreateBitmap(
+                        D2D_SIZE_U {
+                            width: *bw,
+                            height: *bh,
+                        },
+                        Some(pixels.as_ptr().cast()),
+                        pitch,
+                        &props,
+                    )
+                    .ok()
+                }
+            });
+            if bitmap.is_none() && !allow_initial_fallback {
+                continue;
+            }
+            unsafe {
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: cy },
+                        radiusX: r + 1.3,
+                        radiusY: r + 1.3,
+                    },
+                    &halo_brush,
+                );
+            }
+            if let Some(bitmap) = bitmap {
+                unsafe {
+                    dc.DrawBitmap(
+                        &bitmap,
+                        Some(&dest),
+                        1.0,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        None,
+                    );
+                }
+            } else {
+                unsafe {
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 { X: cx, Y: cy },
+                            radiusX: r,
+                            radiusY: r,
+                        },
+                        &fallback_brush,
+                    );
+                }
+                let initial = app
+                    .display_name
+                    .chars()
+                    .find(|c| c.is_alphanumeric())
+                    .and_then(|c| c.to_uppercase().next())
+                    .unwrap_or('A');
+                let mut buf = [0u8; 4];
+                // Keep initials inside the visible part of overlapping discs.
+                let mut label = dest;
+                if idx > 0 {
+                    label.left += icon - step;
+                }
+                draw_text(
+                    initial.encode_utf8(&mut buf),
+                    initial_format,
+                    label,
+                    p_brush,
+                );
+            }
+            drawn += 1;
+        }
+        Ok(drawn)
+    }
+
     /// Paints the interior of [`WidgetChipSpec::ScreenTime`] after the card chrome has been drawn.
     #[allow(clippy::too_many_arguments, clippy::undocumented_unsafe_blocks)]
     pub(crate) unsafe fn paint_screen_time_chip(
@@ -101,7 +229,7 @@ impl DcompEngine {
         let fmt_11_b_l = self.cached_text_format(design::fonts::scaled_size(11.0), true, 1)?;
         let fmt_10_l = self.cached_text_format(design::fonts::scaled_size(10.0), false, 1)?;
         let fmt_10_r = self.cached_text_format(design::fonts::scaled_size(10.0), false, 2)?;
-        let fmt_9_l = self.cached_text_format(design::fonts::scaled_size(9.0), false, 1)?;
+        let initial_format = self.cached_text_format(design::fonts::scaled_size(9.0), true, 0)?;
 
         let draw_text =
             |text: &str, fmt: &IDWriteTextFormat, rc: D2D_RECT_F, brush: &ID2D1SolidColorBrush| {
@@ -167,7 +295,8 @@ impl DcompEngine {
 
         match style {
             ScreenTimeChipStyle::AppStack => {
-                let shown = top_apps.len().min(3);
+                let apps: Vec<&ScreenTimeChipApp> = top_apps.iter().take(3).collect();
+                let shown = apps.len();
                 let text_w = measure_w(total, &fmt_12_b_l);
                 let natural_w = screen_time_chip_width_for_style(style, shown, text_w, 0.0);
                 let compact = width_dips < natural_w - 0.5;
@@ -183,101 +312,18 @@ impl DcompEngine {
                         0.96,
                     )?;
                 } else {
-                    let icon = SCREEN_TIME_PILL_ICON;
-                    let step = SCREEN_TIME_PILL_STEP;
-                    let halo = color_rgba(pal.dock_pill.0, pal.dock_pill.1, pal.dock_pill.2, 0.96);
-                    let halo_brush = unsafe { dc.CreateSolidColorBrush(&halo, None)? };
-                    let fallback_brush = unsafe {
-                        dc.CreateSolidColorBrush(
-                            &color_rgba(
-                                pal.text_secondary.0,
-                                pal.text_secondary.1,
-                                pal.text_secondary.2,
-                                0.30,
-                            ),
-                            None,
-                        )?
-                    };
-                    // Back-to-front so the top app overlaps the others.
-                    for (idx, app) in top_apps.iter().take(3).enumerate().rev() {
-                        let left = pad + idx as f32 * step;
-                        let cx = left + icon * 0.5;
-                        let r = icon * 0.5;
-                        unsafe {
-                            dc.FillEllipse(
-                                &D2D1_ELLIPSE {
-                                    point: Vector2 { X: cx, Y: cy },
-                                    radiusX: r + 1.3,
-                                    radiusY: r + 1.3,
-                                },
-                                &halo_brush,
-                            );
-                        }
-                        let dest = rect(left, cy - r, left + icon, cy + r);
-                        let mut drew = false;
-                        if let Some((bw, bh, straight)) = app.icon.as_ref()
-                            && let Some(pitch) = bgra_upload_pitch(*bw, *bh, straight.len())
-                        {
-                            // Cached icons are straight-alpha BGRA; D2D wants premultiplied.
-                            let mut pixels = straight.to_vec();
-                            for px in pixels.as_chunks_mut::<4>().0 {
-                                let a = u32::from(px[3]);
-                                px[0] = ((u32::from(px[0]) * a + 127) / 255) as u8;
-                                px[1] = ((u32::from(px[1]) * a + 127) / 255) as u8;
-                                px[2] = ((u32::from(px[2]) * a + 127) / 255) as u8;
-                            }
-                            let props =
-                                windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
-                                    pixelFormat: D2D1_PIXEL_FORMAT {
-                                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                                    },
-                                    dpiX: 96.0,
-                                    dpiY: 96.0,
-                                };
-                            if let Ok(bitmap) = unsafe {
-                                dc.CreateBitmap(
-                                    D2D_SIZE_U {
-                                        width: *bw,
-                                        height: *bh,
-                                    },
-                                    Some(pixels.as_ptr().cast()),
-                                    pitch,
-                                    &props,
-                                )
-                            } {
-                                unsafe {
-                                    dc.DrawBitmap(
-                                        &bitmap,
-                                        Some(&dest),
-                                        1.0,
-                                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                                        None,
-                                    );
-                                }
-                                drew = true;
-                            }
-                        }
-                        if !drew {
-                            unsafe {
-                                dc.FillEllipse(
-                                    &D2D1_ELLIPSE {
-                                        point: Vector2 { X: cx, Y: cy },
-                                        radiusX: r,
-                                        radiusY: r,
-                                    },
-                                    &fallback_brush,
-                                );
-                            }
-                            let initial = app
-                                .display_name
-                                .chars()
-                                .find(|c| c.is_alphanumeric())
-                                .and_then(|c| c.to_uppercase().next())
-                                .unwrap_or('A');
-                            let mut buf = [0u8; 4];
-                            draw_text(initial.encode_utf8(&mut buf), &fmt_9_l, dest, p_brush);
-                        }
+                    unsafe {
+                        self.paint_screen_time_app_stack(
+                            dc,
+                            &apps,
+                            pad,
+                            cy,
+                            pal,
+                            p_brush,
+                            &initial_format,
+                            &draw_text,
+                            true,
+                        )?;
                     }
                 }
                 let text_l = pad + stack_w + SCREEN_TIME_PILL_GAP;
@@ -288,6 +334,47 @@ impl DcompEngine {
                     rect(text_l, 0.0, text_r, height_dips - 3.0),
                     p_brush,
                 );
+            }
+            ScreenTimeChipStyle::IconsOnly => {
+                let icon_apps: Vec<&ScreenTimeChipApp> = top_apps
+                    .iter()
+                    .take(3)
+                    .filter(|app| {
+                        app.icon
+                            .as_ref()
+                            .is_some_and(|(w, h, px)| bgra_upload_pitch(*w, *h, px.len()).is_some())
+                    })
+                    .collect();
+                let stack_w = screen_time_stack_width(icon_apps.len());
+                let start_x = ((width_dips - stack_w) * 0.5).max(0.0);
+                let drawn = if icon_apps.is_empty() {
+                    0
+                } else {
+                    unsafe {
+                        self.paint_screen_time_app_stack(
+                            dc,
+                            &icon_apps,
+                            start_x,
+                            cy,
+                            pal,
+                            p_brush,
+                            &initial_format,
+                            &draw_text,
+                            false,
+                        )?
+                    }
+                };
+                if drawn == 0 {
+                    let sz = SCREEN_TIME_PILL_EMPTY_ICON;
+                    let icon_l = ((width_dips - sz) * 0.5).max(0.0);
+                    draw_glyph(
+                        opentaskbar_widgets_ui::screen_time::SCREEN_TIME_GLYPH_STR,
+                        rect(icon_l, cy - sz * 0.5, icon_l + sz, cy + sz * 0.5),
+                        sz - 1.0,
+                        pal.widget_accent,
+                        0.96,
+                    )?;
+                }
             }
             ScreenTimeChipStyle::TimeOnly => {
                 let text_w = measure_w(total, &fmt_12_b_l);
@@ -610,5 +697,125 @@ impl DcompEngine {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opentaskbar_ui::chip_spec::{ChipPaintData, WidgetChipSpec};
+
+    fn solid_icon(b: u8, g: u8, r: u8) -> (u32, u32, std::sync::Arc<[u8]>) {
+        let mut pixels = Vec::with_capacity(16 * 16 * 4);
+        for _ in 0..256 {
+            pixels.extend_from_slice(&[b, g, r, 255]);
+        }
+        (16, 16, std::sync::Arc::from(pixels))
+    }
+
+    fn render_chip(
+        engine: &DcompEngine,
+        spec: &WidgetChipSpec,
+        dpi: f32,
+    ) -> (f32, image::RgbaImage) {
+        let width = engine
+            .dock_count_chip_width(spec)
+            .expect("screen time chip width");
+        let img = engine
+            .paint_widget_chip_surface(
+                spec,
+                width,
+                38.0,
+                dpi,
+                true,
+                WidgetInteraction::Idle,
+                None,
+                1.0,
+                ChipChrome::FrostedPill,
+                &ChipPaintData::Live,
+                |engine, w, h, paint| engine.preview_pixels(w, h, &mut |dc| paint(dc)),
+            )
+            .expect("render screen time chip");
+        (width, img)
+    }
+
+    #[test]
+    fn icons_only_renders_icons_without_text_and_falls_back_to_clock() {
+        let engine = DcompEngine::for_previews().expect("DcompEngine::for_previews");
+        let make_app = |key: &str, icon| ScreenTimeChipApp {
+            exe_key: key.to_owned(),
+            display_name: key.to_owned(),
+            icon,
+            seconds: 600,
+        };
+        let spec_for = |total: &str, apps: Vec<ScreenTimeChipApp>| WidgetChipSpec::ScreenTime {
+            style: ScreenTimeChipStyle::IconsOnly,
+            total: std::sync::Arc::from(total),
+            secondary: std::sync::Arc::from("70%"),
+            goal_ratio_permille: 700,
+            paused: false,
+            top_apps: std::sync::Arc::from(apps),
+            revision: 1,
+        };
+
+        let empty = spec_for("4h 13m", Vec::new());
+        let missing_icon = spec_for("4h 13m", vec![make_app("a.exe", None)]);
+        let bad_icon = spec_for(
+            "4h 13m",
+            vec![make_app("a.exe", Some((0, 0, std::sync::Arc::from([]))))],
+        );
+        let one = spec_for(
+            "4h 13m",
+            vec![make_app("a.exe", Some(solid_icon(240, 120, 40)))],
+        );
+        let one_other_text = spec_for(
+            "99h 59m",
+            vec![make_app("a.exe", Some(solid_icon(240, 120, 40)))],
+        );
+        let two = spec_for(
+            "4h 13m",
+            vec![
+                make_app("a.exe", Some(solid_icon(240, 120, 40))),
+                make_app("b.exe", Some(solid_icon(60, 200, 100))),
+            ],
+        );
+        let three = spec_for(
+            "4h 13m",
+            vec![
+                make_app("a.exe", Some(solid_icon(240, 120, 40))),
+                make_app("b.exe", Some(solid_icon(60, 200, 100))),
+                make_app("c.exe", Some(solid_icon(80, 90, 230))),
+            ],
+        );
+
+        let (w0, img_empty) = render_chip(&engine, &empty, 2.0);
+        let (w_missing, img_missing) = render_chip(&engine, &missing_icon, 2.0);
+        let (w_bad, img_bad) = render_chip(&engine, &bad_icon, 2.0);
+        assert_eq!((w0, w_missing, w_bad), (36.0, 36.0, 36.0));
+        assert!(
+            img_empty.as_raw() == img_missing.as_raw(),
+            "missing icon did not match clock fallback"
+        );
+        assert!(
+            img_empty.as_raw() == img_bad.as_raw(),
+            "invalid icon did not match clock fallback"
+        );
+        assert!(img_empty.as_raw().iter().any(|&b| b != 0));
+
+        let (w1, img1) = render_chip(&engine, &one, 2.0);
+        let (w1_other, img1_other) = render_chip(&engine, &one_other_text, 2.0);
+        let (w2, img2) = render_chip(&engine, &two, 2.0);
+        let (w3, img3) = render_chip(&engine, &three, 2.0);
+        assert_eq!((w1, w1_other, w2, w3), (38.0, 38.0, 49.0, 60.0));
+        assert!(
+            img1.as_raw() == img1_other.as_raw(),
+            "IconsOnly output changed when total text changed"
+        );
+        assert!(img2.width() > img1.width() && img3.width() > img2.width());
+
+        // High DPI scales the physical buffer without changing logical DIP width.
+        let (w3_1x, img3_1x) = render_chip(&engine, &three, 1.0);
+        assert_eq!(w3_1x, w3);
+        assert_eq!(img3.width(), img3_1x.width() * 2);
     }
 }

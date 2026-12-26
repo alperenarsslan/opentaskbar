@@ -14,6 +14,26 @@ use opentaskbar_ui::flyout::{BarTone, ClipboardItemKind, FlyoutBlock, FlyoutButt
 pub const NOTE_NEW_ID: u32 = 1;
 pub const NOTE_TITLE_ID: u32 = 2;
 pub const NOTE_BODY_ID: u32 = 3;
+pub const TEXT_NOTES_TAB: u32 = 501;
+pub const CHECKLIST_TAB: u32 = 502;
+
+pub fn note_tabs(checklist: bool) -> FlyoutBlock {
+    FlyoutBlock::SegmentedTabs {
+        items: vec![
+            (
+                TEXT_NOTES_TAB,
+                loc::t(loc::Key::ClipboardText).to_owned(),
+                !checklist,
+            ),
+            (
+                CHECKLIST_TAB,
+                loc::t(loc::Key::WidgetViewList).to_owned(),
+                checklist,
+            ),
+        ],
+        disabled: false,
+    }
+}
 pub const NOTE_SAVE_ID: u32 = 4;
 pub const NOTE_PIN_ID: u32 = 5;
 pub const NOTE_DELETE_ID: u32 = 6;
@@ -321,6 +341,10 @@ pub struct FileDropView {
     pub message: Option<String>,
 }
 
+type DecodedThumbInbox = std::sync::Arc<
+    std::sync::Mutex<Vec<(u64, Option<crate::clipboard_cache::ClipboardThumbnail>)>>,
+>;
+
 #[derive(Default)]
 pub struct ClipboardHistoryView {
     pub search: String,
@@ -333,15 +357,58 @@ pub struct ClipboardHistoryView {
     /// Bounded per-flyout-session RAM-limited thumbnail cache; dropped on flyout close
     /// and cleared immediately on delete/clear/disable.
     thumb_cache: std::cell::RefCell<crate::clipboard_cache::ClipboardThumbnailCache>,
+    /// When set, cache misses are decoded on the shared worker pool instead of
+    /// blocking the UI thread during flyout spec construction.
+    async_notify: Option<opentaskbar_ui::flyout::LiveUpdateHandle>,
+    pending_decodes: std::cell::RefCell<std::collections::HashSet<u64>>,
+    failed_decodes: std::cell::RefCell<std::collections::HashSet<u64>>,
+    decoded_inbox: DecodedThumbInbox,
 }
 
 impl ClipboardHistoryView {
+    pub fn enable_async_thumbnails(&mut self, handle: opentaskbar_ui::flyout::LiveUpdateHandle) {
+        self.async_notify = Some(handle);
+    }
+
     pub fn evict_cached_image(&self, entry_id: u64) {
         self.thumb_cache.borrow_mut().remove(entry_id);
+        self.pending_decodes.borrow_mut().remove(&entry_id);
+        self.failed_decodes.borrow_mut().remove(&entry_id);
     }
 
     pub fn clear_cache(&self) {
         self.thumb_cache.borrow_mut().clear();
+        self.pending_decodes.borrow_mut().clear();
+        self.failed_decodes.borrow_mut().clear();
+        if let Ok(mut inbox) = self.decoded_inbox.lock() {
+            inbox.clear();
+        }
+    }
+
+    fn drain_decoded_thumbnails(&self) {
+        let Ok(mut inbox) = self.decoded_inbox.lock() else {
+            return;
+        };
+        if inbox.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut *inbox);
+        drop(inbox);
+        let mut cache = self.thumb_cache.borrow_mut();
+        let mut pending = self.pending_decodes.borrow_mut();
+        let mut failed = self.failed_decodes.borrow_mut();
+        for (entry_id, decoded) in batch {
+            pending.remove(&entry_id);
+            match decoded {
+                Some(thumb) => {
+                    failed.remove(&entry_id);
+                    cache.insert(entry_id, thumb);
+                }
+                None => {
+                    failed.insert(entry_id);
+                }
+            }
+        }
     }
 
     #[must_use]
@@ -372,7 +439,7 @@ pub fn quick_notes_spec(
     }
     let data = store.data();
     let notes = data.map(ordered_notes).unwrap_or_default();
-    let amber = crate::flyout_detail::gallery_tones(is_dark).amber;
+    let accent = crate::flyout_detail::gallery_tones(is_dark).accent;
     let selected_idx = view
         .selected_id
         .and_then(|id| notes.iter().position(|note| note.id == id));
@@ -394,14 +461,15 @@ pub fn quick_notes_spec(
 
     let mut blocks = vec![
         FlyoutBlock::HeaderBar {
-            glyph: 0xE70B,
-            glyph_color: amber,
+            glyph: 0xE70F,
+            glyph_color: accent,
             title: Cow::Borrowed(loc::t(loc::Key::WidgetQuickNotes)),
             right_text: None,
             right_text_color: None,
             action_id: Some(NOTE_NEW_ID),
             action_glyph: Some(0xE710),
         },
+        note_tabs(false),
         FlyoutBlock::NotePaperEditor {
             id: NOTE_BODY_ID,
             value: editor_val,
@@ -411,7 +479,7 @@ pub fn quick_notes_spec(
             save_id: NOTE_SAVE_ID,
             save_label: loc::t(loc::Key::AiUsageApiKeySave).to_owned(),
             save_disabled,
-            accent: amber,
+            accent,
         },
     ];
 
@@ -425,7 +493,7 @@ pub fn quick_notes_spec(
                 loc::t(loc::Key::QuickNotesDiscard),
                 true,
             )
-            .with_accent(amber),
+            .with_accent(accent),
             FlyoutButton::new(NOTE_CANCEL_DISCARD_ID, loc::t(loc::Key::Cancel), false),
         ]));
     } else if let Some(delete_id) = view.confirm_delete_id
@@ -440,7 +508,7 @@ pub fn quick_notes_spec(
                 loc::t(loc::Key::ThemePackDelete),
                 true,
             )
-            .with_accent(amber),
+            .with_accent(accent),
             FlyoutButton::new(NOTE_CANCEL_DELETE_ID, loc::t(loc::Key::Cancel), false),
         ]));
     }
@@ -473,6 +541,22 @@ pub fn quick_notes_spec(
     }
 }
 
+impl TodoView {
+    pub fn submit(&mut self, store: &mut LocalWidgetStore) {
+        match store.transact(|data| data.add_task(self.draft_text.clone(), current_unix_millis())) {
+            Ok(task_id) => {
+                self.selected_id = Some(task_id);
+                self.draft_text.clear();
+                self.message_key = None;
+            }
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                self.message_key = Some("DeveloperInvalidInput");
+            }
+            Err(_) => self.message_key = Some("LocalWidgetDataSaveError"),
+        }
+    }
+}
+
 pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> FlyoutSpec {
     if store.failed() {
         return failed_store_spec("WidgetTodo", TASK_RETRY_ID);
@@ -485,15 +569,15 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> Fl
     } else {
         completed as f32 / total as f32
     };
-    let mint = crate::flyout_detail::gallery_tones(is_dark).mint;
+    let accent = crate::flyout_detail::gallery_tones(is_dark).accent;
 
     let mut blocks = vec![
         FlyoutBlock::HeaderBar {
             glyph: 0xE9D5,
-            glyph_color: mint,
+            glyph_color: accent,
             title: Cow::Borrowed(loc::t(loc::Key::WidgetTodo)),
             right_text: Some(format!("{completed} / {total}")),
-            right_text_color: Some(mint),
+            right_text_color: Some(accent),
             action_id: None,
             action_glyph: None,
         },
@@ -511,7 +595,7 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> Fl
             button_id: TASK_ADD_BTN_ID,
             button_label: String::new(),
             button_glyph: Some(0xE710),
-            accent: Some(mint),
+            accent: Some(accent),
         },
     ];
 
@@ -970,7 +1054,14 @@ pub fn clipboard_history_spec(
                 ClipboardEntryContent::Text(_) => text_entries.push(entry),
             }
         }
+        view.drain_decoded_thumbnails();
         view.thumb_cache.borrow_mut().retain_ids(&live_image_ids);
+        view.pending_decodes
+            .borrow_mut()
+            .retain(|id| live_image_ids.contains(id));
+        view.failed_decodes
+            .borrow_mut()
+            .retain(|id| live_image_ids.contains(id));
 
         if image_entries.is_empty() && text_entries.is_empty() {
             if has_entries && !view.search.trim().is_empty() {
@@ -993,7 +1084,42 @@ pub fn clipboard_history_spec(
                     .enumerate()
                     .map(|(index, (entry, b64))| {
                         let source = clean_source_app_label(entry.source_app.as_deref());
-                        let decoded = cache.get_or_decode(entry.id, b64);
+                        let decoded = if let Some(notify) = &view.async_notify {
+                            if let Some(cached) = cache.get_cached(entry.id) {
+                                Some(cached)
+                            } else {
+                                if !view.failed_decodes.borrow().contains(&entry.id)
+                                    && view.pending_decodes.borrow_mut().insert(entry.id)
+                                {
+                                    let entry_id = entry.id;
+                                    let owned_b64 = (*b64).to_owned();
+                                    let inbox = std::sync::Arc::clone(&view.decoded_inbox);
+                                    let notify = notify.clone();
+                                    let submitted =
+                                        opentaskbar_widgets::telemetry::worker_pool::submit(
+                                            Box::new(move || {
+                                                let thumb =
+                                                    crate::clipboard_cache::decode_clipboard_thumbnail_bounded(
+                                                        &owned_b64,
+                                                    );
+                                                if let Ok(mut guard) = inbox.lock() {
+                                                    guard.push((entry_id, thumb));
+                                                }
+                                                notify.notify();
+                                            }),
+                                        );
+                                    if let Err(err) = submitted {
+                                        view.pending_decodes.borrow_mut().remove(&entry.id);
+                                        opentaskbar_core::log::warn(format!(
+                                            "Clipboard thumbnail decode could not be scheduled: {err}"
+                                        ));
+                                    }
+                                }
+                                None
+                            }
+                        } else {
+                            cache.get_or_decode(entry.id, b64)
+                        };
                         let (label, thumbnail) = match decoded {
                             Some(thumb) => {
                                 if view.enlarged_image_id == Some(entry.id) {
@@ -1187,14 +1313,14 @@ pub fn clipboard_history_chip_text(
     }
     if !collection_enabled {
         return (
-            "—".to_owned(),
+            "–".to_owned(),
             loc::t(loc::Key::DetailClipboardPaused).to_owned(),
             false,
         );
     }
     let Some(data) = store.data() else {
         return (
-            "—".to_owned(),
+            "–".to_owned(),
             loc::t(loc::Key::WidgetDetailStatus).to_owned(),
             false,
         );
@@ -1375,7 +1501,7 @@ pub fn local_widget_chip_text(
     }
     let Some(data) = store.data() else {
         return (
-            "—".to_owned(),
+            "–".to_owned(),
             loc::t(loc::Key::WidgetDetailStatus).to_owned(),
             false,
         );
@@ -1391,7 +1517,7 @@ pub fn local_widget_chip_text(
                 )
             } else if notes.is_empty() {
                 (
-                    "—".to_owned(),
+                    "–".to_owned(),
                     loc::t(loc::Key::QuickNotesEmpty).to_owned(),
                     false,
                 )
@@ -1407,7 +1533,7 @@ pub fn local_widget_chip_text(
             let tasks = data.tasks();
             if tasks.is_empty() {
                 (
-                    "—".to_owned(),
+                    "–".to_owned(),
                     loc::t(loc::Key::TodoEmpty).to_owned(),
                     false,
                 )
@@ -1424,7 +1550,7 @@ pub fn local_widget_chip_text(
             let count = data.file_drop_entries().len();
             if count == 0 {
                 (
-                    "—".to_owned(),
+                    "–".to_owned(),
                     loc::t(loc::Key::FileDropEmpty).to_owned(),
                     false,
                 )
@@ -1436,7 +1562,7 @@ pub fn local_widget_chip_text(
                 )
             }
         }
-        _ => ("—".to_owned(), String::new(), false),
+        _ => ("–".to_owned(), String::new(), false),
     }
 }
 

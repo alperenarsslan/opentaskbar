@@ -460,6 +460,13 @@ const C3_NEW_KEYS: &[&str] = &[
     "SettingShowDesktopModeWindowsDefault",
     "SettingShowDesktopModeMonitorUnderCursor",
     "SettingShowDesktopModeActiveWindowMonitor",
+    // Wi-Fi join results shown on the network row.
+    "QuickWiFiWrongPassword",
+    "QuickWiFiPasswordRequired",
+    "QuickWiFiNameRequired",
+    "QuickWiFiNotInRange",
+    "QuickWiFiTimedOut",
+    "QuickWiFiSignInUnsupported",
 ];
 
 #[test]
@@ -601,6 +608,8 @@ const TRANSLATED_EVERYWHERE: &[&str] = &[
     "CornerStyleLabel",
     "GlassRimLabel",
     "GlassNoiseLabel",
+    "GlassMaterialLabel",
+    "SettingDescGlassMaterial",
     "IconContainerLabel",
     "ActiveIndicatorLabel",
     "OledReduceGlow",
@@ -653,28 +662,28 @@ const ENGLISH_IDENTICAL_BUDGET: &[(&str, usize)] = &[
     // "Ethernet" is the same word in most Latin and Cyrillic catalogs.
     ("ar", 149),
     ("bg-BG", 179),
-    ("de-DE", 113),
-    ("es-ES", 91),
-    ("fr-FR", 125),
+    ("de-DE", 121),
+    ("es-ES", 101),
+    ("fr-FR", 136),
     ("hi-IN", 150),
     ("id-ID", 197),
-    ("it-IT", 113),
-    ("ja-JP", 63),
-    ("ko-KR", 62),
-    ("nl-NL", 131),
-    ("pl-PL", 90),
-    ("pt-BR", 107),
-    ("ru-RU", 55),
+    ("it-IT", 124),
+    ("ja-JP", 65),
+    ("ko-KR", 63),
+    ("nl-NL", 141),
+    ("pl-PL", 100),
+    ("pt-BR", 117),
+    ("ru-RU", 56),
     ("si-LK", 182),
     ("sr-Cyrl-RS", 141),
     ("sr-Latn-RS", 155),
     ("sv-SE", 209),
     ("ta-LK", 149),
-    ("tr-TR", 49),
-    ("uk-UA", 57),
+    ("tr-TR", 54),
+    ("uk-UA", 58),
     ("yue-Hant-HK", 152),
-    ("zh-CN", 50),
-    ("zh-TW", 48),
+    ("zh-CN", 51),
+    ("zh-TW", 50),
 ];
 
 #[test]
@@ -800,6 +809,19 @@ fn no_catalog_has_empty_values_or_lost_placeholders() {
                 placeholders(value),
                 placeholders(i18n::t(key.as_str().locale(DEFAULT_LANGUAGE))),
                 "{tag}/{key} lost or gained a placeholder",
+            );
+        }
+    }
+}
+
+#[test]
+fn no_catalog_joins_phrases_with_an_em_dash() {
+    for tag in LANGS {
+        for key in i18n::keys(DEFAULT_LANGUAGE) {
+            let value = i18n::t(key.as_str().locale(tag));
+            assert!(
+                !value.contains('\u{2014}'),
+                "{tag}/{key} uses an em dash: {value}"
             );
         }
     }

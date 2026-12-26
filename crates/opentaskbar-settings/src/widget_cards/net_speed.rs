@@ -125,7 +125,10 @@ impl SettingsView {
                     );
                 let preview = div()
                     .w_full()
-                    .h(px(38.))
+                    .h(px(super::preview::appearance_preview_box_height(
+                        &self.settings,
+                        super::preview::APPEARANCE_CHIP_FIT,
+                    )))
                     .flex_shrink_0()
                     .rounded(px(7.))
                     .bg(rgba(t.canvas_bg))

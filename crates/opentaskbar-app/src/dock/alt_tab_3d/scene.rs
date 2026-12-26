@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 
 use crate::design;
 use crate::dock::dcomp::{DcompEngine, VisualNode, color_rgba, rrect};
-use crate::platform::icon_cache::{self, RawIcon};
+use crate::platform::icon_cache;
 use opentaskbar_core::settings::AltTabStyle;
 use opentaskbar_shell::tracker::RunningWindow;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_SIZE_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED,
+    D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+    D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectComposition::{
@@ -55,8 +57,12 @@ fn child(
     Ok(node)
 }
 
-fn place_icon(node: &VisualNode, x: f32, y: f32, side: f32) {
-    let scale = (side / icon_cache::ICON_PX as f32).max(0.01);
+fn switcher_icon_px(dpi: f32) -> u32 {
+    if dpi > 1.25 { 256 } else { 128 }
+}
+
+fn place_icon(node: &VisualNode, x: f32, y: f32, side: f32, icon_px: u32) {
+    let scale = (side / icon_px.max(1) as f32).max(0.01);
     node.set_transform(
         scale,
         scale,
@@ -69,17 +75,12 @@ fn icon(
     engine: &DcompEngine,
     window: &RunningWindow,
     palette: &design::Palette,
+    px: u32,
 ) -> Result<IDCompositionSurface> {
-    let px = icon_cache::ICON_PX;
     if window.hwnd == 0 {
         return draw_desktop_icon_surface(engine, px, palette);
     }
-    let cached = icon_cache::lookup_memory_cached(&window.exe_path, px)
-        .map(|(width, height, pixels)| RawIcon {
-            width,
-            height,
-            pixels: pixels.into(),
-        })
+    let cached = icon_cache::lookup_or_extract_sized(&window.exe_path, px)
         .or_else(|| icon_cache::extract_process_icon_cached(&window.exe_path));
     if let Some(raw) = cached {
         engine.create_scaled_icon_surface(&raw, px, px)
@@ -90,6 +91,207 @@ fn icon(
             palette,
         )
     }
+}
+
+/// Captures the monitor hosting `hwnd` at 1/4 resolution into a top-down opaque BGRA buffer
+/// so Direct2D can run a fast GPU Gaussian blur uniformly on both Windows 10 and Windows 11.
+fn capture_monitor_downsampled(hwnd: usize) -> Option<(u32, u32, Vec<u8>)> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, HALFTONE, MONITOR_DEFAULTTONEAREST,
+        MONITORINFO, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject, SetBrushOrgEx,
+        SetStretchBltMode, StretchBlt,
+    };
+
+    // SAFETY: read-only GDI screen snapshot of the target monitor with every resource released.
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &raw mut info) == 0 {
+            return None;
+        }
+        let r = info.rcMonitor;
+        let mon_w = r.right - r.left;
+        let mon_h = r.bottom - r.top;
+        if mon_w <= 0 || mon_h <= 0 {
+            return None;
+        }
+        let dst_w = (mon_w / 4).clamp(160, 640);
+        let dst_h = (mon_h / 4).clamp(90, 360);
+
+        let screen_dc = GetDC(std::ptr::null_mut());
+        if screen_dc.is_null() {
+            return None;
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_null() {
+            ReleaseDC(std::ptr::null_mut(), screen_dc);
+            return None;
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: dst_w,
+                biHeight: -dst_h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let dib = CreateDIBSection(
+            mem_dc,
+            &raw const bmi,
+            DIB_RGB_COLORS,
+            &raw mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
+        if dib.is_null() || bits.is_null() {
+            DeleteDC(mem_dc);
+            ReleaseDC(std::ptr::null_mut(), screen_dc);
+            return None;
+        }
+        let old = SelectObject(mem_dc, dib);
+        SetStretchBltMode(mem_dc, HALFTONE);
+        let _ = SetBrushOrgEx(mem_dc, 0, 0, std::ptr::null_mut());
+        let ok = StretchBlt(
+            mem_dc, 0, 0, dst_w, dst_h, screen_dc, r.left, r.top, mon_w, mon_h, SRCCOPY,
+        ) != 0;
+
+        let out = if ok {
+            let len = (dst_w as usize) * (dst_h as usize) * 4;
+            let mut buf = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+            // Force opaque alpha so D2D GaussianBlur never treats desktop pixels as transparent.
+            for px in buf.as_chunks_mut::<4>().0 {
+                px[3] = 0xFF;
+            }
+            Some((dst_w as u32, dst_h as u32, buf))
+        } else {
+            None
+        };
+
+        SelectObject(mem_dc, old);
+        DeleteObject(dib);
+        DeleteDC(mem_dc);
+        ReleaseDC(std::ptr::null_mut(), screen_dc);
+        out
+    }
+}
+
+/// Builds the full-screen frosted-glass + dim backdrop surface using GPU D2D GaussianBlur.
+/// Works identically on Windows 10 and Windows 11 with graceful fallback to pure dim scrim.
+fn draw_backdrop_surface(
+    engine: &DcompEngine,
+    hwnd: usize,
+    is_dark: bool,
+) -> Result<(IDCompositionSurface, u32, u32)> {
+    let scrim_color = if is_dark {
+        color_rgba(8, 10, 16, 0.52)
+    } else {
+        color_rgba(16, 20, 28, 0.36)
+    };
+    if let Some((bw, bh, pixels)) = capture_monitor_downsampled(hwnd) {
+        let surf = engine.draw_surface(bw, bh, |dc, w, h| {
+            // SAFETY: bitmap, blur effect, and brush live strictly inside this draw callback.
+            unsafe {
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    ..Default::default()
+                };
+                if let Ok(bitmap) = dc.CreateBitmap(
+                    D2D_SIZE_U {
+                        width: bw,
+                        height: bh,
+                    },
+                    Some(pixels.as_ptr().cast()),
+                    bw * 4,
+                    &raw const props,
+                ) {
+                    if let Ok(blur) = dc.CreateEffect(&CLSID_D2D1GaussianBlur) {
+                        blur.SetInput(0, &bitmap, true);
+                        let sigma: f32 = 7.5;
+                        let _ = blur.SetValue(
+                            D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                            D2D1_PROPERTY_TYPE_UNKNOWN,
+                            &sigma.to_ne_bytes(),
+                        );
+                        // 1 = D2D1_BORDER_MODE_HARD (prevents transparent edge bleed).
+                        let border_mode: u32 = 1;
+                        let _ = blur.SetValue(
+                            D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
+                            D2D1_PROPERTY_TYPE_UNKNOWN,
+                            &border_mode.to_ne_bytes(),
+                        );
+                        if let Ok(output) = blur.GetOutput() {
+                            dc.DrawImage(
+                                &output,
+                                None,
+                                None,
+                                D2D1_INTERPOLATION_MODE_LINEAR,
+                                D2D1_COMPOSITE_MODE_SOURCE_OVER,
+                            );
+                        }
+                    } else {
+                        let dst = D2D_RECT_F {
+                            left: 0.0,
+                            top: 0.0,
+                            right: w,
+                            bottom: h,
+                        };
+                        dc.DrawBitmap(
+                            &bitmap,
+                            Some(&raw const dst),
+                            1.0,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            None,
+                            None,
+                        );
+                    }
+                }
+                let scrim = dc.CreateSolidColorBrush(std::ptr::from_ref(&scrim_color), None)?;
+                let rect = D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: w,
+                    bottom: h,
+                };
+                dc.FillRectangle(&raw const rect, &scrim);
+            }
+            Ok(())
+        })?;
+        return Ok((surf, bw, bh));
+    }
+
+    let surf = engine.draw_surface(4, 4, |dc, w, h| {
+        // SAFETY: brush lives inside this draw callback.
+        unsafe {
+            let scrim = dc.CreateSolidColorBrush(std::ptr::from_ref(&scrim_color), None)?;
+            let rect = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: w,
+                bottom: h,
+            };
+            dc.FillRectangle(&raw const rect, &scrim);
+        }
+        Ok(())
+    })?;
+    Ok((surf, 4, 4))
 }
 
 fn draw_desktop_icon_surface(
@@ -502,12 +704,17 @@ fn draw_radial_wedge(
         |dc, _, _| {
             // SAFETY: path geometry and brushes are local to this draw callback.
             unsafe {
+                // Subtle, light recessed well + delicate inner shadow and accent rim.
+                let recessed =
+                    dc.CreateSolidColorBrush(std::ptr::from_ref(&color_rgba(0, 0, 0, 0.16)), None)?;
                 let fill = dc.CreateSolidColorBrush(
-                    std::ptr::from_ref(&color_rgba(accent.0, accent.1, accent.2, 0.52)),
+                    std::ptr::from_ref(&color_rgba(accent.0, accent.1, accent.2, 0.22)),
                     None,
                 )?;
+                let inner_shadow =
+                    dc.CreateSolidColorBrush(std::ptr::from_ref(&color_rgba(0, 0, 0, 0.22)), None)?;
                 let rim = dc.CreateSolidColorBrush(
-                    std::ptr::from_ref(&color_rgba(accent.0, accent.1, accent.2, 0.95)),
+                    std::ptr::from_ref(&color_rgba(accent.0, accent.1, accent.2, 0.82)),
                     None,
                 )?;
                 if slices == 1 {
@@ -518,6 +725,7 @@ fn draw_radial_wedge(
                         radiusX: r_mid,
                         radiusY: r_mid,
                     };
+                    dc.DrawEllipse(&raw const ellipse, &recessed, stroke_w, None);
                     dc.DrawEllipse(&raw const ellipse, &fill, stroke_w, None);
                     let outer = D2D1_ELLIPSE {
                         point: Vector2 { X: half, Y: half },
@@ -567,8 +775,10 @@ fn draw_radial_wedge(
                 });
                 sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                 sink.Close()?;
+                dc.FillGeometry(&path, &recessed, None);
                 dc.FillGeometry(&path, &fill, None);
-                dc.DrawGeometry(&path, &rim, 1.5, None);
+                dc.DrawGeometry(&path, &inner_shadow, 1.5, None);
+                dc.DrawGeometry(&path, &rim, 1.25, None);
             }
             Ok(())
         },
@@ -817,7 +1027,9 @@ struct ReflectiveBar {
 
 pub(super) struct Scene {
     engine: Rc<DcompEngine>,
+    backdrop: VisualNode,
     group: VisualNode,
+    icon_px: u32,
     base: Option<IDCompositionSurface>,
     outline: Option<IDCompositionSurface>,
     close_btn_surface: Option<IDCompositionSurface>,
@@ -831,6 +1043,8 @@ pub(super) struct Scene {
     title_icon: VisualNode,
     caption_bounds: Option<(i32, i32, i32, i32)>,
     highlight: Option<VisualNode>,
+    strip_first: usize,
+    strip_icons: Vec<VisualNode>,
     reflective_bar: Option<ReflectiveBar>,
     radial_state: Option<RadialState>,
     cards: HashMap<usize, Card>,
@@ -903,6 +1117,16 @@ impl Scene {
         let l = Layout::new(style, width, height, dpi, windows.len());
         let palette = design::active_palette(is_dark);
         let accent = palette.accent;
+        let icon_px = switcher_icon_px(dpi);
+
+        let (backdrop_surf, bw, bh) = draw_backdrop_surface(&engine, hwnd, is_dark)?;
+        let backdrop = child(&engine, &engine.root, Some(&backdrop_surf))?;
+        backdrop.set_transform(
+            width / bw.max(1) as f32,
+            height / bh.max(1) as f32,
+            0.0,
+            0.0,
+        );
 
         let group = child(&engine, &engine.root, None)?;
 
@@ -960,13 +1184,14 @@ impl Scene {
         let mut closable = Vec::with_capacity(windows.len());
         let mut keys = Vec::with_capacity(windows.len());
         for window in windows {
-            icons.push(icon(&engine, window, &palette)?);
+            icons.push(icon(&engine, window, &palette, icon_px)?);
             titles.push(window.title.to_string());
             closable.push(window.hwnd != 0);
             keys.push(PreviewKey::new(window.hwnd, window.pid));
         }
 
         let mut highlight: Option<VisualNode> = None;
+        let mut strip_icons = Vec::new();
         let mut reflective_bar = None;
         let mut radial_state = None;
 
@@ -1008,16 +1233,15 @@ impl Scene {
                 },
             )?;
             highlight = Some(child(&engine, &engine.root, Some(&active))?);
-            let dir = opentaskbar_ui::direction::direction();
-            let count = icons.len();
             for (i, surface) in icons.iter().enumerate() {
-                let vis_i = opentaskbar_ui::direction::grid_col(dir, i, count);
+                let vis_i = l.strip_column(i);
                 let node = child(&engine, &engine.root, Some(surface))?;
                 place_icon(
                     &node,
                     l.strip_left + (vis_i as f32 + 0.5) * l.slot,
                     l.strip_y,
                     l.slot * 0.68,
+                    icon_px,
                 );
             }
         } else if style == AltTabStyle::ReflectiveDeck && !windows.is_empty() {
@@ -1077,14 +1301,17 @@ impl Scene {
             let active_surf =
                 panel_colored(&engine, slot, slot, slot * 0.30, accent, 0.56, accent, 0.92)?;
             highlight = Some(child(&engine, &engine.root, Some(&active_surf))?);
-            for (i, surface) in icons.iter().enumerate() {
+            for i in l.icon_strip_window(icons.len(), 0, 0) {
+                let surface = &icons[i];
                 let node = child(&engine, &engine.root, Some(surface))?;
                 place_icon(
                     &node,
                     start_x + (i as f32 + 0.5) * slot,
                     center_y,
                     slot * 0.66,
+                    icon_px,
                 );
+                strip_icons.push(node);
             }
         } else if style == AltTabStyle::RadialWheel && !windows.is_empty() {
             let (cx, cy, r_inner, r_outer, slices) = l.radial_metrics(windows.len(), 0);
@@ -1147,7 +1374,9 @@ impl Scene {
         }
         Ok(Self {
             engine,
+            backdrop,
             group,
+            icon_px,
             base,
             outline,
             close_btn_surface,
@@ -1161,6 +1390,8 @@ impl Scene {
             title_icon,
             caption_bounds: None,
             highlight,
+            strip_first: 0,
+            strip_icons,
             reflective_bar,
             radial_state,
             cards: HashMap::new(),
@@ -1177,8 +1408,9 @@ impl Scene {
 
     pub fn set_root_opacity(&self, opacity: f32) -> Result<()> {
         let clamped = opacity.clamp(0.0, 1.0);
-        // SAFETY: group and root visuals belong to this engine.
+        // SAFETY: backdrop, group, and root visuals belong to this engine.
         unsafe {
+            self.backdrop.set_opacity(clamped);
             self.group.set_opacity(clamped);
             self.title_pill.set_opacity(clamped);
             self.title.set_opacity(clamped);
@@ -1226,9 +1458,9 @@ impl Scene {
     pub fn hit(&self, count: usize, selected: usize, x: f32, y: f32) -> Option<usize> {
         let l = self.layout;
         match l.style {
-            AltTabStyle::IconStrip => l.icon_strip_at(count, x, y),
+            AltTabStyle::IconStrip => l.icon_strip_at(count, self.strip_first, x, y),
             AltTabStyle::RadialWheel => l.radial_slice_at(count, selected, x, y),
-            _ => l.icon_at(count, x, y).or_else(|| {
+            _ => l.icon_at(x, y).or_else(|| {
                 self.stack
                     .iter()
                     .rev()
@@ -1347,6 +1579,7 @@ impl Scene {
                 left - 22.0 * l.dpi,
                 caption_y,
                 24.0 * l.dpi,
+                self.icon_px,
             );
         } else {
             self.title_icon.hide();
@@ -1354,11 +1587,7 @@ impl Scene {
         if l.shows_bottom_strip()
             && let Some(highlight) = &self.highlight
         {
-            let vis_i = opentaskbar_ui::direction::grid_col(
-                opentaskbar_ui::direction::direction(),
-                i,
-                self.cards.len(),
-            );
+            let vis_i = l.strip_column(i);
             highlight.set_transform(
                 1.0,
                 1.0,
@@ -1379,7 +1608,13 @@ impl Scene {
         let icon_side = (r_inner * 0.44).clamp(24.0 * l.dpi, 56.0 * l.dpi);
 
         radial.hub_icon.try_set_content(Some(&self.icons[i]))?;
-        place_icon(&radial.hub_icon, cx, cy - r_inner * 0.34, icon_side);
+        place_icon(
+            &radial.hub_icon,
+            cx,
+            cy - r_inner * 0.34,
+            icon_side,
+            self.icon_px,
+        );
 
         let app_name = app_display_name(window);
         let app_h = (22.0 * l.dpi).round();
@@ -1455,6 +1690,7 @@ impl Scene {
             l.width * 0.5,
             l.height * 0.5,
             (l.height * 0.34).min(112.0 * l.dpi),
+            self.icon_px,
         );
         let image = child(engine, &root.visual, None)?;
         image.set_opacity(0.0);
@@ -1500,6 +1736,7 @@ impl Scene {
                 10.0 * l.dpi + mini_icon_side * 0.5,
                 bar_y + bar_h * 0.5,
                 mini_icon_side,
+                self.icon_px,
             );
             let text_left = 16.0 * l.dpi + mini_icon_side;
             let text_w = (l.width - text_left - 10.0 * l.dpi).max(24.0);
@@ -1550,6 +1787,7 @@ impl Scene {
                 l.width * 0.5,
                 l.height * 0.5,
                 (l.height * 0.34).min(112.0 * l.dpi),
+                self.icon_px,
             );
             let refl_image = child(engine, &refl_root.visual, None)?;
             refl_image.set_opacity(0.0);
@@ -1600,7 +1838,7 @@ impl Scene {
         let selected = selected.min(count - 1);
         match self.layout.style {
             AltTabStyle::IconStrip => {
-                self.arrange_icon_strip(count, selected, offset);
+                self.arrange_icon_strip(count, selected, offset)?;
                 return self.commit();
             }
             AltTabStyle::RadialWheel => {
@@ -1670,18 +1908,28 @@ impl Scene {
         self.commit()
     }
 
-    fn arrange_icon_strip(&self, count: usize, selected: usize, offset: f32) {
+    fn arrange_icon_strip(&mut self, count: usize, selected: usize, offset: f32) -> Result<()> {
         let Some(highlight) = &self.highlight else {
-            return;
+            return Ok(());
         };
-        let (_, _, _, _, slot, start_x, center_y) = self.layout.icon_strip_metrics(count);
-        let visual_idx = (selected as f32 - offset).clamp(0.0, count.saturating_sub(1) as f32);
+        let l = self.layout;
+        let visible = l.icon_strip_window(count, self.strip_first, selected);
+        if visible.start != self.strip_first {
+            for (node, surface) in self.strip_icons.iter().zip(&self.icons[visible.clone()]) {
+                node.try_set_content(Some(surface))?;
+            }
+            self.strip_first = visible.start;
+        }
+        let (_, _, _, _, slot, start_x, center_y) = l.icon_strip_metrics(count);
+        let local = selected - visible.start;
+        let visual_idx = (local as f32 - offset).clamp(0.0, visible.len().saturating_sub(1) as f32);
         highlight.set_transform(
             1.0,
             1.0,
             (start_x + visual_idx * slot).round(),
             (center_y - slot * 0.5).round(),
         );
+        Ok(())
     }
 
     fn arrange_radial_wheel(&mut self, count: usize, selected: usize, offset: f32) -> Result<()> {
@@ -1727,7 +1975,7 @@ impl Scene {
                     if local < len {
                         node.try_set_content(Some(&self.icons[start + local]))?;
                         let (ix, iy) = l.radial_slice_center(count, selected, local);
-                        place_icon(node, ix, iy, icon_side);
+                        place_icon(node, ix, iy, icon_side, self.icon_px);
                     } else {
                         node.hide();
                     }
@@ -1741,6 +1989,24 @@ impl Scene {
             let angle_deg = visual_slot * (360.0 / slices.max(1) as f32);
             let half = st.wheel_size * 0.5;
             let tx = (cx - half).round();
+            let icon_side = ((r_outer - r_inner) * 0.46)
+                .min(TAU * ((r_inner + r_outer) * 0.5) / slices as f32 * 0.58)
+                .clamp(22.0 * l.dpi, 48.0 * l.dpi);
+            for (idx, node) in st.icons.iter().enumerate() {
+                if idx < len {
+                    let (ix, iy) = l.radial_slice_center(count, selected, idx);
+                    let is_active = idx == local;
+                    // Gently recess the active slice icon (0.95x) at full opacity while
+                    // keeping inactive icons softly dimmed (0.78) for a light, tactile feel.
+                    let side = if is_active {
+                        icon_side * 0.95
+                    } else {
+                        icon_side
+                    };
+                    place_icon(node, ix, iy, side, self.icon_px);
+                    node.set_opacity(if is_active { 1.0 } else { 0.78 });
+                }
+            }
             let ty = (cy - half).round();
             st.wedge
                 .set_rotated_transform(1.0, 1.0, tx, ty, angle_deg, (tx + half, ty + half));
@@ -2089,5 +2355,13 @@ mod tests {
         card.fallback()?;
         assert!(card.surface.is_none());
         scene.commit()
+    }
+
+    #[test]
+    fn switcher_icon_px_scales_for_high_dpi() {
+        assert_eq!(switcher_icon_px(1.0), 128);
+        assert_eq!(switcher_icon_px(1.25), 128);
+        assert_eq!(switcher_icon_px(1.5), 256);
+        assert_eq!(switcher_icon_px(2.0), 256);
     }
 }

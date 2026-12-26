@@ -7,15 +7,19 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use windows::Devices::WiFi::{
-    WiFiAccessStatus, WiFiAdapter, WiFiAvailableNetwork, WiFiConnectionStatus, WiFiReconnectionKind,
-};
+use windows::Devices::WiFi::{WiFiAccessStatus, WiFiAdapter, WiFiAvailableNetwork};
 use windows::Networking::Connectivity::{NetworkAuthenticationType, NetworkInformation};
-use windows::Security::Credentials::PasswordCredential;
 use windows::core::RuntimeType;
 use windows_future::{AsyncStatus, IAsyncAction, IAsyncOperation};
 
 use crate::com::ComApartment;
+
+mod connect;
+mod pending;
+mod profile;
+mod wlan;
+
+pub use connect::{WifiConnectOutcome, WifiConnectRequest, WifiPassword, connect_wifi};
 
 const WIFI_TIMEOUT: Duration = Duration::from_secs(6);
 const BLUETOOTH_TIMEOUT: Duration = Duration::from_secs(4);
@@ -123,9 +127,56 @@ fn wifi_security_from_auth(auth: NetworkAuthenticationType) -> WifiSecurity {
     }
 }
 
+/// What joining a network asks of the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiSignIn {
+    /// No credentials, including encrypted networks without a password.
+    Open,
+    /// This PC already holds a profile, so no password is needed.
+    Saved,
+    Password,
+    /// An account or certificate, which only the system dialog can collect.
+    Enterprise,
+}
+
+/// Maps a WinRT authentication type to its sign-in. Unknown types ask for a
+/// password, as every personal network does.
+fn wifi_sign_in_from_auth(auth: NetworkAuthenticationType) -> WifiSignIn {
+    match auth {
+        NetworkAuthenticationType::None
+        | NetworkAuthenticationType::Open80211
+        | NetworkAuthenticationType::Owe => WifiSignIn::Open,
+        // `Wpa3` is the 192-bit enterprise mode; personal WPA3 is `Wpa3Sae`.
+        NetworkAuthenticationType::Wpa
+        | NetworkAuthenticationType::Rsna
+        | NetworkAuthenticationType::Wpa3
+        | NetworkAuthenticationType::Wpa3Enterprise => WifiSignIn::Enterprise,
+        _ => WifiSignIn::Password,
+    }
+}
+
+/// Maps a Win32 `DOT11_AUTH_ALGORITHM` value to its sign-in. An open algorithm
+/// with security enabled is WEP, which has a key.
+const fn wifi_sign_in_from_dot11(
+    auth: windows_sys::Win32::NetworkManagement::WiFi::DOT11_AUTH_ALGORITHM,
+    secured: bool,
+) -> WifiSignIn {
+    use windows_sys::Win32::NetworkManagement::WiFi::{
+        DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_OWE, DOT11_AUTH_ALGO_RSNA, DOT11_AUTH_ALGO_WPA,
+        DOT11_AUTH_ALGO_WPA3, DOT11_AUTH_ALGO_WPA3_ENT,
+    };
+    match auth {
+        DOT11_AUTH_ALGO_80211_OPEN if !secured => WifiSignIn::Open,
+        DOT11_AUTH_ALGO_OWE => WifiSignIn::Open,
+        DOT11_AUTH_ALGO_WPA
+        | DOT11_AUTH_ALGO_RSNA
+        | DOT11_AUTH_ALGO_WPA3
+        | DOT11_AUTH_ALGO_WPA3_ENT => WifiSignIn::Enterprise,
+        _ => WifiSignIn::Password,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-// Each flag is an independent fact Windows reports about the network.
-#[allow(clippy::struct_excessive_bools)]
 pub struct WifiNetwork {
     pub ssid: String,
     pub signal_bars: u8,
@@ -139,8 +190,8 @@ pub struct WifiNetwork {
     pub band: Option<WifiBand>,
     /// Coarse security class from the network authentication type.
     pub security: WifiSecurity,
-    /// Windows keeps a profile for it, so it connects without asking for the password.
-    pub saved: bool,
+    /// What joining asks of the user.
+    pub sign_in: WifiSignIn,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -248,7 +299,8 @@ fn wifi_adapters() -> Result<Vec<WiFiAdapter>, WifiAccess> {
     Ok(adapters)
 }
 
-/// SSID of the profile Windows is currently connected to, if any.
+/// SSID of the profile that carries the internet traffic, if it is Wi-Fi. With
+/// a wired connection this is empty even while Wi-Fi is connected.
 fn connected_ssid() -> Option<String> {
     let profile = NetworkInformation::GetInternetConnectionProfile().ok()?;
     let details = profile.WlanConnectionProfileDetails().ok()?;
@@ -289,175 +341,79 @@ fn sort_wifi_networks(rows: &mut [WifiNetwork]) {
     });
 }
 
-struct WlanHandle(windows_sys::Win32::Foundation::HANDLE);
-
-impl Drop for WlanHandle {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is a live handle opened by `WlanOpenHandle`.
-        unsafe {
-            windows_sys::Win32::NetworkManagement::WiFi::WlanCloseHandle(self.0, std::ptr::null());
-        }
-    }
-}
-
-struct WlanMemory<T>(*mut T);
-
-impl<T> Drop for WlanMemory<T> {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: `self.0` was allocated by a `Wlan*` API and is freed once.
-            unsafe {
-                windows_sys::Win32::NetworkManagement::WiFi::WlanFreeMemory(self.0.cast());
-            }
-        }
-    }
-}
-
 /// Fallback Wi-Fi enumeration via Win32 `wlanapi.dll` for unpackaged Windows 11
 /// sessions where WinRT `WiFiAdapter` reports `Unavailable` or an empty list.
 fn scan_wifi_wlanapi() -> Vec<WifiNetwork> {
     use std::collections::HashMap;
-    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
     use windows_sys::Win32::NetworkManagement::WiFi::{
-        WLAN_AVAILABLE_NETWORK, WLAN_AVAILABLE_NETWORK_CONNECTED,
-        WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
-        WLAN_AVAILABLE_NETWORK_INCLUDE_ALL_MANUAL_HIDDEN_PROFILES, WLAN_AVAILABLE_NETWORK_LIST,
-        WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WlanEnumInterfaces,
-        WlanGetAvailableNetworkList, WlanOpenHandle,
+        WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
     };
 
-    let mut negotiated_version: u32 = 0;
-    let mut raw_handle: HANDLE = std::ptr::null_mut();
-    // SAFETY: out pointers are valid and properly aligned; handle is owned by `WlanHandle`.
-    let status = unsafe {
-        WlanOpenHandle(
-            2,
-            std::ptr::null(),
-            &raw mut negotiated_version,
-            &raw mut raw_handle,
-        )
-    };
-    if status != ERROR_SUCCESS || raw_handle.is_null() {
-        // WlanOpenHandle documents a null handle on failure, but close a
-        // non-null handle anyway so a contract-violating callee cannot leak it.
-        if !raw_handle.is_null() {
-            // SAFETY: `raw_handle` was returned by `WlanOpenHandle` and is not
-            // owned anywhere else yet.
-            unsafe {
-                windows_sys::Win32::NetworkManagement::WiFi::WlanCloseHandle(
-                    raw_handle,
-                    std::ptr::null(),
-                );
-            }
-        }
-        return Vec::new();
-    }
-    let handle = WlanHandle(raw_handle);
-
-    let mut raw_ifaces: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
-    // SAFETY: `handle.0` is live; returned buffer is freed by `WlanMemory`.
-    let status = unsafe { WlanEnumInterfaces(handle.0, std::ptr::null(), &raw mut raw_ifaces) };
-    if status != ERROR_SUCCESS || raw_ifaces.is_null() {
-        return Vec::new();
-    }
-    let ifaces = WlanMemory(raw_ifaces);
-
-    // SAFETY: `ifaces.0` is non-null and initialized by `WlanEnumInterfaces`;
-    // `InterfaceInfo` is a flexible array of `dwNumberOfItems` elements.
-    let iface_slice = unsafe {
-        let count = (*ifaces.0).dwNumberOfItems as usize;
-        if count == 0 || count > isize::MAX as usize / size_of::<WLAN_INTERFACE_INFO>() {
-            return Vec::new();
-        }
-        let first = (&raw const (*ifaces.0).InterfaceInfo).cast::<WLAN_INTERFACE_INFO>();
-        std::slice::from_raw_parts(first, count)
-    };
-
+    let listed = wlan::WlanClient::open()
+        .and_then(|client| client.visible_networks())
+        .unwrap_or_default();
     let mut rows: Vec<WifiNetwork> = Vec::new();
     let mut ssid_index: HashMap<String, usize> = HashMap::new();
     let mut saw_hidden = false;
 
-    for iface in iface_slice {
-        let mut raw_list: *mut WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
-        // SAFETY: `handle.0` and `iface.InterfaceGuid` are valid; buffer freed by `WlanMemory`.
-        let status = unsafe {
-            WlanGetAvailableNetworkList(
-                handle.0,
-                &raw const iface.InterfaceGuid,
-                WLAN_AVAILABLE_NETWORK_INCLUDE_ALL_MANUAL_HIDDEN_PROFILES,
-                std::ptr::null(),
-                &raw mut raw_list,
-            )
-        };
-        if status != ERROR_SUCCESS || raw_list.is_null() {
+    for (_, network) in &listed {
+        let ssid = String::from_utf8_lossy(wlan::ssid_bytes(&network.dot11Ssid)).into_owned();
+        let hidden = ssid.trim().is_empty();
+        let signal_bars = wifi_signal_bars_from_quality(network.wlanSignalQuality);
+        let auth = network.dot11DefaultAuthAlgorithm;
+        let security = wifi_security_from_dot11_auth(auth);
+        let secured = network.bSecurityEnabled != 0 || security != WifiSecurity::Open;
+        let connected = (network.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED) != 0;
+        let saved = (network.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE) != 0;
+
+        if hidden {
+            if saw_hidden {
+                continue;
+            }
+            saw_hidden = true;
+        } else if let Some(&idx) = ssid_index.get(&ssid) {
+            let existing = &mut rows[idx];
+            existing.connected |= connected;
+            existing.signal_bars = existing.signal_bars.max(signal_bars);
+            if saved {
+                existing.sign_in = WifiSignIn::Saved;
+            }
             continue;
+        } else {
+            ssid_index.insert(ssid.clone(), rows.len());
         }
-        let list = WlanMemory(raw_list);
-        // SAFETY: `list.0` is non-null and initialized by `WlanGetAvailableNetworkList`;
-        // `Network` is a flexible array of `dwNumberOfItems` elements.
-        let networks = unsafe {
-            let count = (*list.0).dwNumberOfItems as usize;
-            if count == 0 || count > isize::MAX as usize / size_of::<WLAN_AVAILABLE_NETWORK>() {
-                continue;
-            }
-            let first = (&raw const (*list.0).Network).cast::<WLAN_AVAILABLE_NETWORK>();
-            std::slice::from_raw_parts(first, count)
-        };
-
-        for network in networks {
-            let ssid_len =
-                (network.dot11Ssid.uSSIDLength as usize).min(network.dot11Ssid.ucSSID.len());
-            let ssid = String::from_utf8_lossy(&network.dot11Ssid.ucSSID[..ssid_len]).into_owned();
-            let hidden = ssid.trim().is_empty();
-            let signal_bars = wifi_signal_bars_from_quality(network.wlanSignalQuality);
-            let security = wifi_security_from_dot11_auth(network.dot11DefaultAuthAlgorithm);
-            let secured = network.bSecurityEnabled != 0 || security != WifiSecurity::Open;
-            let connected = (network.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED) != 0;
-            let saved = (network.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE) != 0;
-
-            if hidden {
-                if saw_hidden {
-                    continue;
-                }
-                saw_hidden = true;
-                rows.push(WifiNetwork {
-                    ssid,
-                    signal_bars,
-                    secured,
-                    connected,
-                    hidden: true,
-                    band: None,
-                    security,
-                    saved,
-                });
-                continue;
-            }
-
-            if let Some(&idx) = ssid_index.get(&ssid) {
-                let existing = &mut rows[idx];
-                existing.connected |= connected;
-                existing.saved |= saved;
-                existing.signal_bars = existing.signal_bars.max(signal_bars);
-                continue;
-            }
-
-            let idx = rows.len();
-            ssid_index.insert(ssid.clone(), idx);
-            rows.push(WifiNetwork {
-                ssid,
-                signal_bars,
-                secured,
-                connected,
-                hidden: false,
-                band: None,
-                security,
-                saved,
-            });
-        }
+        rows.push(WifiNetwork {
+            ssid,
+            signal_bars,
+            secured,
+            connected,
+            hidden,
+            band: None,
+            security,
+            sign_in: if saved && !hidden {
+                WifiSignIn::Saved
+            } else {
+                wifi_sign_in_from_dot11(auth, network.bSecurityEnabled != 0)
+            },
+        });
     }
 
     sort_wifi_networks(&mut rows);
     rows
+}
+
+/// Marks rows that this PC has a profile for or is connected to. WinRT reports
+/// neither per network, and the connected one only while it carries the internet
+/// traffic.
+fn apply_native_state(rows: &mut [WifiNetwork], native: &[WifiNetwork]) {
+    for row in rows.iter_mut().filter(|row| !row.hidden) {
+        if let Some(known) = native.iter().find(|known| known.ssid == row.ssid) {
+            row.connected |= known.connected;
+            if known.sign_in == WifiSignIn::Saved {
+                row.sign_in = WifiSignIn::Saved;
+            }
+        }
+    }
 }
 
 fn scan_wifi_winrt() -> WifiScan {
@@ -533,8 +489,7 @@ fn scan_wifi_winrt() -> WifiScan {
                     hidden,
                     band,
                     security,
-                    // Filled from the WLAN list in `scan_wifi`; WinRT does not report it.
-                    saved: false,
+                    sign_in: wifi_sign_in_from_auth(auth),
                 });
             }
             if rows.len() == before {
@@ -542,6 +497,7 @@ fn scan_wifi_winrt() -> WifiScan {
             }
         }
     }
+    apply_native_state(&mut rows, &scan_wifi_wlanapi());
     sort_wifi_networks(&mut rows);
     WifiScan {
         access: WifiAccess::Allowed,
@@ -561,12 +517,11 @@ pub fn cached_wifi_networks() -> Vec<WifiNetwork> {
 /// collapse into one entry.
 #[must_use]
 pub fn scan_wifi() -> WifiScan {
-    let mut winrt = scan_wifi_winrt();
-    let fallback = scan_wifi_wlanapi();
+    let winrt = scan_wifi_winrt();
     if winrt.access == WifiAccess::Denied || !winrt.networks.is_empty() {
-        mark_saved_networks(&mut winrt.networks, &fallback);
         return winrt;
     }
+    let fallback = scan_wifi_wlanapi();
     if !fallback.is_empty() {
         return WifiScan {
             access: WifiAccess::Allowed,
@@ -574,130 +529,6 @@ pub fn scan_wifi() -> WifiScan {
         };
     }
     winrt
-}
-
-/// Copies the WLAN list's saved-profile flags onto `networks` by SSID.
-fn mark_saved_networks(networks: &mut [WifiNetwork], wlan: &[WifiNetwork]) {
-    for network in networks.iter_mut().filter(|network| !network.hidden) {
-        network.saved = wlan
-            .iter()
-            .any(|known| known.saved && known.ssid == network.ssid);
-    }
-}
-
-/// Attempts to join one visible network, supplying `password` through
-/// `ConnectWithPasswordCredentialAsync` for secured networks.
-#[must_use]
-pub fn connect_wifi_with_password(ssid: &str, password: Option<&str>) -> bool {
-    let Some(_com) = com_apartment() else {
-        return false;
-    };
-    let credential = match password {
-        Some(password) if !password.is_empty() => {
-            let ssid_h = windows::core::HSTRING::from(ssid);
-            let empty = windows::core::HSTRING::from("");
-            let password_h = windows::core::HSTRING::from(password);
-            match PasswordCredential::CreatePasswordCredential(&ssid_h, &empty, &password_h) {
-                Ok(credential) => Some(credential),
-                Err(_) => return false,
-            }
-        }
-        _ => None,
-    };
-    let Ok(adapters) = wifi_adapters() else {
-        return false;
-    };
-    for adapter in &adapters {
-        // The picker just listed the network, so the adapter's last report usually
-        // holds it: connect at once and scan only when it does not. Cold scans can
-        // miss the target SSID; a second scan covers the warm-up.
-        for cycle in 0..3 {
-            if cycle > 0
-                && let Ok(scan) = adapter.ScanAsync()
-            {
-                let _ = wait_action(scan, WIFI_TIMEOUT);
-            }
-            let networks = if cycle == 0 {
-                collect_available_networks(adapter)
-            } else {
-                wait_for_available_networks(adapter)
-            };
-            for network in networks {
-                if network.Ssid().is_ok_and(|value| value == ssid) {
-                    let operation = match &credential {
-                        Some(credential) => adapter.ConnectWithPasswordCredentialAsync(
-                            &network,
-                            WiFiReconnectionKind::Automatic,
-                            credential,
-                        ),
-                        None => adapter.ConnectAsync(&network, WiFiReconnectionKind::Automatic),
-                    };
-                    let Ok(operation) = operation else {
-                        return false;
-                    };
-                    let Some(result) = wait_operation(operation, WIFI_TIMEOUT) else {
-                        return false;
-                    };
-                    return result
-                        .ConnectionStatus()
-                        .is_ok_and(|status| status == WiFiConnectionStatus::Success);
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Joins a broadcast-hidden network by its real SSID + password, using the
-/// first empty-SSID scan entry as the connection target.
-#[must_use]
-pub fn connect_wifi_hidden(ssid: &str, password: &str) -> bool {
-    if ssid.is_empty() || password.is_empty() {
-        return false;
-    }
-    let Some(_com) = com_apartment() else {
-        return false;
-    };
-    let ssid_h = windows::core::HSTRING::from(ssid);
-    let empty = windows::core::HSTRING::from("");
-    let password_h = windows::core::HSTRING::from(password);
-    let Ok(credential) = PasswordCredential::CreatePasswordCredential(&ssid_h, &empty, &password_h)
-    else {
-        return false;
-    };
-    let Ok(adapters) = wifi_adapters() else {
-        return false;
-    };
-    for adapter in &adapters {
-        for _cycle in 0..2 {
-            if let Ok(scan) = adapter.ScanAsync() {
-                let _ = wait_action(scan, WIFI_TIMEOUT);
-            }
-            let networks = wait_for_available_networks(adapter);
-            for network in networks {
-                let is_hidden = network
-                    .Ssid()
-                    .is_ok_and(|value| value.to_string().trim().is_empty());
-                if is_hidden {
-                    let Ok(operation) = adapter.ConnectWithPasswordCredentialAndSsidAsync(
-                        &network,
-                        WiFiReconnectionKind::Automatic,
-                        &credential,
-                        &ssid_h,
-                    ) else {
-                        return false;
-                    };
-                    let Some(result) = wait_operation(operation, WIFI_TIMEOUT) else {
-                        return false;
-                    };
-                    return result
-                        .ConnectionStatus()
-                        .is_ok_and(|status| status == WiFiConnectionStatus::Success);
-                }
-            }
-        }
-    }
-    false
 }
 
 /// Disconnects every Wi-Fi adapter from its current network.
@@ -709,7 +540,8 @@ pub fn disconnect_wifi() -> bool {
         return false;
     };
     let Ok(adapters) = wifi_adapters() else {
-        return false;
+        // The WLAN service still answers in sessions where WinRT access is denied.
+        return wlan::WlanClient::open().is_ok_and(|client| client.disconnect_all());
     };
     let mut disconnected = false;
     for adapter in &adapters {
@@ -941,6 +773,68 @@ mod tests {
         assert_eq!(WifiSecurity::Wpa2.short_label(), Some("WPA2"));
         assert_eq!(WifiSecurity::Wpa3.short_label(), Some("WPA3"));
         assert_eq!(WifiSecurity::Secured.short_label(), Some("WPA2"));
+    }
+
+    fn network(ssid: &str, sign_in: WifiSignIn, connected: bool) -> WifiNetwork {
+        WifiNetwork {
+            ssid: ssid.to_owned(),
+            signal_bars: 3,
+            secured: sign_in != WifiSignIn::Open,
+            connected,
+            hidden: ssid.is_empty(),
+            band: None,
+            security: WifiSecurity::Wpa2,
+            sign_in,
+        }
+    }
+
+    #[test]
+    fn native_state_marks_saved_and_connected_rows_only() {
+        let mut rows = [
+            network("Home", WifiSignIn::Password, false),
+            network("Cafe", WifiSignIn::Password, false),
+            network("", WifiSignIn::Password, false),
+        ];
+        let native = [
+            network("Home", WifiSignIn::Saved, true),
+            network("Cafe", WifiSignIn::Password, false),
+            network("", WifiSignIn::Saved, true),
+        ];
+        apply_native_state(&mut rows, &native);
+        assert_eq!(rows[0], network("Home", WifiSignIn::Saved, true));
+        assert_eq!(rows[1], network("Cafe", WifiSignIn::Password, false));
+        // Hidden rows cannot be matched by name.
+        assert_eq!(rows[2], network("", WifiSignIn::Password, false));
+    }
+
+    #[test]
+    fn sign_in_asks_for_a_password_only_where_one_exists() {
+        use windows_sys::Win32::NetworkManagement::WiFi::{
+            DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_OWE, DOT11_AUTH_ALGO_RSNA,
+            DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA3_SAE,
+        };
+        for (auth, sign_in) in [
+            (NetworkAuthenticationType::Open80211, WifiSignIn::Open),
+            (NetworkAuthenticationType::Owe, WifiSignIn::Open),
+            (NetworkAuthenticationType::RsnaPsk, WifiSignIn::Password),
+            (NetworkAuthenticationType::Wpa3Sae, WifiSignIn::Password),
+            (NetworkAuthenticationType::Unknown, WifiSignIn::Password),
+            (NetworkAuthenticationType::Rsna, WifiSignIn::Enterprise),
+            (NetworkAuthenticationType::Wpa3, WifiSignIn::Enterprise),
+        ] {
+            assert_eq!(wifi_sign_in_from_auth(auth), sign_in);
+        }
+        for (auth, secured, sign_in) in [
+            (DOT11_AUTH_ALGO_80211_OPEN, false, WifiSignIn::Open),
+            // WEP
+            (DOT11_AUTH_ALGO_80211_OPEN, true, WifiSignIn::Password),
+            (DOT11_AUTH_ALGO_OWE, true, WifiSignIn::Open),
+            (DOT11_AUTH_ALGO_RSNA_PSK, true, WifiSignIn::Password),
+            (DOT11_AUTH_ALGO_WPA3_SAE, true, WifiSignIn::Password),
+            (DOT11_AUTH_ALGO_RSNA, true, WifiSignIn::Enterprise),
+        ] {
+            assert_eq!(wifi_sign_in_from_dot11(auth, secured), sign_in);
+        }
     }
 
     #[test]

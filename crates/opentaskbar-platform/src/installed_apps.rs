@@ -1,7 +1,7 @@
 //! Installed app enumeration for the app-group editor.
 //!
-//! [`enumerate_installed_apps`] walks the shell's app list — the same view the
-//! Start menu's "All apps" page shows, with the same localized names — and maps
+//! [`enumerate_installed_apps`] walks the shell's app list, the same view the
+//! Start menu's "All apps" page shows, with the same localized names, and maps
 //! every entry to the launch spec, icon source, and identity keys the dock and
 //! the editor work with. A recursive Start-menu shortcut scan is the fallback
 //! when the shell app list is unavailable. Everything here is blocking and
@@ -72,8 +72,8 @@ pub struct AppIdentityKeys {
 }
 
 impl AppIdentityKeys {
-    /// True when `spec` — a stored dock/group spec: a `.lnk` path, an
-    /// executable path, or `shell:AppsFolder\<id>` — names this app.
+    /// True when `spec`, a stored dock/group spec: a `.lnk` path, an
+    /// executable path, or `shell:AppsFolder\<id>`, names this app.
     ///
     /// Key comparisons answer most specs without touching the system; anything
     /// else is resolved through the pin importer, which may read the
@@ -738,8 +738,8 @@ fn sort_by_name(apps: &mut [InstalledApp]) {
 /// Largest icon rasterization size the icon cache supports.
 const MAX_ICON_PX: u32 = 256;
 
-/// Rasterizes an [`InstalledApp::icon_source`] to premultiplied BGRA pixels —
-/// the same buffers the dock composites — at `px x px` device pixels.
+/// Rasterizes an [`InstalledApp::icon_source`] to premultiplied BGRA pixels,
+/// the same buffers the dock composites, at `px x px` device pixels.
 ///
 /// The exact requested device size is passed through (clamped into the icon
 /// cache's supported 1..256 range) so tiles stay crisp at any DPI; results

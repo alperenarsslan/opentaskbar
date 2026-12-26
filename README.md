@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — A dock for Windows, like the one on macOS." width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: A dock for Windows, like the one on macOS." width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar replaces the Windows taskbar with a floating row of app icons. Hover over an icon and it grows; click it and the app opens. It works on Windows 10 and 11. Get it from the [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8), use the MSI installer to put it in whichever folder you want, or just run the portable EXE — neither option needs administrator rights.
+OpenTaskbar replaces the Windows taskbar with a floating row of app icons. Hover over an icon and it grows; click it and the app opens. It works on Windows 10 and 11. Get it from the [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8), use the MSI installer to put it in whichever folder you want, or just run the portable EXE; neither option needs administrator rights.
 
 ## What you can do with it
 
@@ -31,7 +31,7 @@ OpenTaskbar replaces the Windows taskbar with a floating row of app icons. Hover
 - **Keep your apps handy.** Drag an app onto the dock to pin it. Move icons around, put related apps in a group, or make a folder stack. Drag an icon off the dock to unpin it.
 - **Reach Windows controls.** Start, Search, Task View and the Recycle Bin have their own buttons. Give the Start, Search and Task View icons their own colors, or leave them matching your theme. The Recycle Bin is the same size as your app icons and magnifies and animates like them. Right-click an app to see its Windows Jump List (pinned tasks and recent files).
 - **Hide it when you want.** Choose to keep it always visible, hide it when a window covers it, or hide it until you move your mouse to its edge. It also gets out of the way for fullscreen games and videos.
-- **Make it look like yours.** Move it to the bottom, left or right of your screen; change its size, corners and see-through look; pick one of 12 color themes or add your own. Make the dock much smaller or larger, size its icons separately and pull them closer together — see [Customize your dock](#customize-your-dock). You can even change the app icons — see [Themes](docs/guides/themes.md).
+- **Make it look like yours.** Move it to the bottom, left or right of your screen; change its size, corners and see-through look; pick one of 12 color themes or add your own. Make the dock much smaller or larger, size its icons separately and pull them closer together, see [Customize your dock](#customize-your-dock). You can even change the app icons, see [Themes](docs/guides/themes.md).
 - **Animate your icons.** Tune how much icons magnify, and choose what happens when you point at, open, restore or close an app, or when an app needs attention.
 - **See useful things at a glance.** 62 built-in widgets appear in the catalog (65 total including dock-only helpers Folder Stacks and App Groups, and the Show Desktop shell action), including clock & date, weather, day progress, stopwatch, countdown, system stats, net speed, battery, Bluetooth battery, storage, nine AI quota providers, media, audio, quick settings, keyboard layout, focus, screen time, power mode, and screenshot. You can also [add custom widgets](docs/guides/custom-widgets.md), which are loaded dynamically. Turn on **Compact AI usage** to shrink each AI quota to its logo and what is left of the 5 hour limit; point at one to expand it. **Compact media** does the same for the media widget: it shrinks to the album art and a sound wave that moves with the music, and opens to the title, artist and time left.
 - **Use your whole screen.** With the dock at the bottom, maximized windows end right at its top, even when the dock is shorter than the Windows taskbar, and follow it when you resize it.
@@ -89,7 +89,7 @@ The Settings window itself has a flat, neutral look: small corners, grey focus a
 1. Go to [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) and download the MSI installer: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (most PCs) or [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (32-bit Windows).
 2. Double-click it and pick any folder you like on the **Destination Folder** page. It installs for your user only, adds a Start Menu shortcut, and can be removed from Settings → Apps. No admin rights or extra software needed.
 
-Prefer not to install anything? Download [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (or the x86 build) instead and double-click it — it runs from wherever you put it. The portable build checks for new versions itself. Releases also include a portable ZIP, a Store-ready MSIX package and `checksums.txt` (SHA-256) for verification.
+Prefer not to install anything? Download [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (or the x86 build) instead and double-click it; it runs from wherever you put it. The portable build checks for new versions itself. Releases also include a portable ZIP, a Store-ready MSIX package and `checksums.txt` (SHA-256) for verification.
 
 You need Windows 10 (version 2004 or newer) or Windows 11. See [Installing](docs/guides/installing.md) for language transforms, silent deployment and package-manager notes, and [Distribution](docs/guides/distribution.md) for every official channel (Microsoft Store, GitHub Releases, WinGet sources) and the status of third-party catalogs.
 
@@ -99,12 +99,12 @@ If you have trouble restoring windows that run as administrator, the MSI and por
 
 ## Privacy and license
 
-OpenTaskbar doesn't collect anything about you. The portable build checks for updates by default; turn that off in Settings if you don't want the check. Otherwise it only goes online when you turn on a feature that needs it, such as weather, and your credentials stay on your computer. See [PRIVACY.md](PRIVACY.md). It's free under the MIT license — see [LICENSE](LICENSE).
+OpenTaskbar doesn't collect anything about you. The portable build checks for updates by default; turn that off in Settings if you don't want the check. Otherwise it only goes online when you turn on a feature that needs it, such as weather, and your credentials stay on your computer. See [PRIVACY.md](PRIVACY.md). It's free under the MIT license, see [LICENSE](LICENSE).
 
 <details>
 <summary><strong>Technical details (for developers)</strong></summary>
 
-Version **v0.3.6-stable** (stable channel; development releases use `vX.Y.Z-<8-character Git HEAD SHA>`). The repository root is a Cargo workspace; run all commands below from there.
+Version **v0.3.8-stable** (stable channel; development releases use `vX.Y.Z-<8-character Git HEAD SHA>`). The repository root is a Cargo workspace; run all commands below from there.
 
 ### Build and check it
 

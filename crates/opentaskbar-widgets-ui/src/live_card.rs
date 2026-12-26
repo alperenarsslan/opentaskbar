@@ -374,7 +374,7 @@ struct StreamChannel<'a> {
     is_live: bool,
     title: &'a str,
     category: &'a str,
-    viewers: u64,
+    viewers: Option<u64>,
     followers: Option<u64>,
     started_at_unix: Option<i64>,
 }
@@ -447,7 +447,7 @@ fn stream_card(
         active: true,
         meta: live_meta(elapsed),
         eyebrow: channel.category.trim().to_owned(),
-        viewers: Some(live_viewer_text(channel.viewers)),
+        viewers: channel.viewers.map(live_viewer_text),
         timeline: elapsed.map(stream_timeline),
         ..status_card(platform, name, title, link)
     }
@@ -465,7 +465,7 @@ pub fn twitch_live_detail(
         is_live: c.is_live,
         title: &c.title,
         category: &c.game_name,
-        viewers: c.viewers,
+        viewers: (!c.viewers_unknown).then_some(c.viewers),
         followers: c.followers,
         started_at_unix: c.started_at_unix,
     });
@@ -490,7 +490,7 @@ pub fn kick_live_detail(
         is_live: c.is_live,
         title: &c.title,
         category: &c.category_name,
-        viewers: c.viewers,
+        viewers: (!c.viewers_unknown).then_some(c.viewers),
         followers: c.followers,
         started_at_unix: c.started_at_unix,
     });
@@ -555,7 +555,7 @@ pub fn youtube_live_detail(
         );
     };
     let subscribers = if stats.hidden_subscriber_count {
-        "—".to_owned()
+        "–".to_owned()
     } else {
         telemetry::format_social_compact_count(stats.subscriber_count)
     };
@@ -744,7 +744,7 @@ mod tests {
         assert_eq!(live_viewer_text(125_400), "125.4K");
         assert_eq!(channel_monogram("  denizplays"), "D");
         assert_eq!(channel_monogram("_42x"), "4");
-        assert_eq!(channel_monogram("—"), "");
+        assert_eq!(channel_monogram("–"), "");
     }
 
     #[test]

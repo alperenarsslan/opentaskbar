@@ -334,7 +334,44 @@ impl Drop for PdhGpu {
     }
 }
 
-pub static GPU_QUERY: OnceLock<Mutex<Option<PdhGpu>>> = OnceLock::new();
+/// How long a failed PDH GPU query waits before it is initialized again.
+/// A counter set that is not ready on the first sample after boot must not
+/// disable GPU utilisation for the rest of the session.
+const GPU_PDH_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether a PDH query whose last initialization attempt failed at
+/// `failed_at` may be retried at `now`.
+fn gpu_pdh_init_due(failed_at: Option<Instant>, now: Instant) -> bool {
+    failed_at.is_none_or(|at| now.saturating_duration_since(at) >= GPU_PDH_RETRY_BACKOFF)
+}
+
+/// Long-lived PDH GPU query slot that retries a failed initialization after a
+/// `GPU_PDH_RETRY_BACKOFF` delay instead of storing `None` forever.
+pub struct PdhSlot {
+    query: Option<PdhGpu>,
+    last_failure: Option<Instant>,
+}
+
+impl PdhSlot {
+    fn new() -> Self {
+        let query = PdhGpu::new();
+        let last_failure = query.is_none().then(Instant::now);
+        Self {
+            query,
+            last_failure,
+        }
+    }
+
+    fn ensure(&mut self, now: Instant) -> Option<&mut PdhGpu> {
+        if self.query.is_none() && gpu_pdh_init_due(self.last_failure, now) {
+            self.query = PdhGpu::new();
+            self.last_failure = self.query.is_none().then_some(now);
+        }
+        self.query.as_mut()
+    }
+}
+
+pub static GPU_QUERY: OnceLock<Mutex<PdhSlot>> = OnceLock::new();
 
 /// One PDH sample of the GPU engine counter: `(load in [0, 1], busiest engine name)`.
 ///
@@ -342,10 +379,10 @@ pub static GPU_QUERY: OnceLock<Mutex<Option<PdhGpu>>> = OnceLock::new();
 /// `None`, and only a new query's first sample waits briefly for its baseline. A valid but idle
 /// GPU yields `Some((0.0, engine))`.
 pub fn sample_gpu_pdh() -> Option<(f32, String)> {
-    let slot = GPU_QUERY.get_or_init(|| Mutex::new(PdhGpu::new()));
+    let slot = GPU_QUERY.get_or_init(|| Mutex::new(PdhSlot::new()));
     let mut guard = slot.try_lock().ok()?;
     let best = {
-        let query = guard.as_mut()?;
+        let query = guard.ensure(Instant::now())?;
         // The query is long-lived, so each read measures the time since the previous refresh.
         // Only a brand-new query lacks a baseline: prime it and wait a short, real interval.
         // Two back-to-back reads would rate the engines over a near-zero window, which
@@ -362,7 +399,7 @@ pub fn sample_gpu_pdh() -> Option<(f32, String)> {
     ratio.is_finite().then(|| (ratio.clamp(0.0, 1.0), best.1))
 }
 
-pub static GPU_PROCESS_QUERY: OnceLock<Mutex<Option<PdhGpu>>> = OnceLock::new();
+pub static GPU_PROCESS_QUERY: OnceLock<Mutex<PdhSlot>> = OnceLock::new();
 
 /// Per-process GPU utilization (percent by process ID) from the GPU Engine counter.
 ///
@@ -370,9 +407,9 @@ pub static GPU_PROCESS_QUERY: OnceLock<Mutex<Option<PdhGpu>>> = OnceLock::new();
 /// baseline. Call it from background sweep threads only: a brand-new query is
 /// primed with one short wait, exactly like [`sample_gpu_pdh`].
 pub fn sample_gpu_per_process() -> Option<HashMap<u32, f32>> {
-    let slot = GPU_PROCESS_QUERY.get_or_init(|| Mutex::new(PdhGpu::new()));
+    let slot = GPU_PROCESS_QUERY.get_or_init(|| Mutex::new(PdhSlot::new()));
     let mut guard = slot.try_lock().ok()?;
-    let query = guard.as_mut()?;
+    let query = guard.ensure(Instant::now())?;
     if !query.primed {
         let _ = query.read_per_process();
         query.primed = true;
@@ -587,7 +624,7 @@ pub fn sample_wddm_temperature() -> Option<f32> {
     }
     let mut hottest = 0.0f32;
     for info in &mut adapters {
-        // Skip software-only adapters (e.g. Microsoft Basic Render Driver) — they have no
+        // Skip software-only adapters (e.g. Microsoft Basic Render Driver), they have no
         // physical thermal sensor and would otherwise mask a real GPU's reading with zero.
         let mut adapter_type = 0u32;
         let mut type_query = D3dkmtQueryAdapterInfo {

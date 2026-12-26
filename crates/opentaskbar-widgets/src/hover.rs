@@ -1,4 +1,4 @@
-//! `WidgetHoverCoordinator` — `WidgetHoverCoordinator.cs` parity.
+//! `WidgetHoverCoordinator`, `WidgetHoverCoordinator.cs` parity.
 //!
 //! Owns hover-to-expand intent (350 ms), inline widget expansion, slider pointer capture,
 //! cursor verification against the widget rectangle, and post-click suppression (300 ms).
@@ -18,9 +18,9 @@ pub const SUPPRESS_MS: u64 = 300;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoverChange {
     None,
-    /// Hover intent fired — expand this widget inline.
+    /// Hover intent fired, expand this widget inline.
     Expand,
-    /// Cursor left / capture ended — collapse this widget inline.
+    /// Cursor left / capture ended, collapse this widget inline.
     Collapse,
 }
 

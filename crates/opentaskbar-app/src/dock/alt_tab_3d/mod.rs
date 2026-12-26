@@ -20,6 +20,7 @@ use opentaskbar_core::{
     settings::{AltTabStyle, AltTabWindowScope, DockSettings},
     wide,
 };
+use opentaskbar_platform::mouse_hook::MouseHook;
 use opentaskbar_shell::tracker::{self, RunningWindow};
 use windows::core::{Error, Result};
 use windows_sys::Win32::{
@@ -885,10 +886,9 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                         if foreground == claim.hwnd {
                             RELEASED_GESTURE.set(Some(release));
                             false
-                        } else if previous_is_foreground(claim, foreground) {
-                            relay_alt_release(event, release)
                         } else {
-                            false
+                            previous_is_foreground(claim, foreground)
+                                && relay_alt_release(event, release)
                         }
                     } else {
                         false
@@ -1025,7 +1025,10 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                     trace::event(owner, "gesture-begin", &fields);
                 }
                 if !active {
-                    if !claim_keyboard(owner)
+                    // A hung dock UI cannot show the switcher. The native one
+                    // must get the chord before the input window takes focus.
+                    if super::run::window_hangs(TARGET_HWND.load(Ordering::Acquire))
+                        || !claim_keyboard(owner)
                         || NEXT_GESTURE.load(Ordering::Acquire) != owner.wrapping_add(1)
                     {
                         clear_keyboard(INPUT_WINDOW.get(), owner);
@@ -1130,6 +1133,7 @@ struct Session {
     windows: Vec<RunningWindow>,
     selected: usize,
     pressed_close: Option<(usize, u32)>,
+    last_mouse_pos: Option<(i16, i16)>,
     pending_closes: Vec<((usize, u32), Instant)>,
     scene: Option<Scene>,
     revealed: bool,
@@ -1140,7 +1144,7 @@ struct Session {
     next_liveness: Instant,
     shown_at: Option<Instant>,
     fade_done: bool,
-    wheel: HHOOK,
+    wheel: Option<MouseHook>,
     accessible: accessible::Selection,
 }
 
@@ -1149,7 +1153,7 @@ impl Drop for Session {
         retire(self.gesture);
         release_keyboard(self.gesture);
         FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
-        unhook(self.wheel);
+        self.wheel = None;
         // SAFETY: the owning popup is destroyed only after the session ends.
         unsafe {
             KillTimer(self.hwnd, FRAME);
@@ -1254,6 +1258,7 @@ impl Session {
             windows,
             selected,
             pressed_close: None,
+            last_mouse_pos: None,
             pending_closes: Vec::new(),
             scene: None,
             revealed: false,
@@ -1264,7 +1269,7 @@ impl Session {
             next_liveness: now,
             shown_at: None,
             fade_done: false,
-            wheel: null_mut(),
+            wheel: None,
             accessible: accessible::Selection::default(),
         };
         // A fast tap can commit straight from the snapshot, before allocating surfaces.
@@ -1374,13 +1379,11 @@ impl Session {
             fields.extend(trace::overlay_fields());
             trace::event(self.gesture, "overlay-reveal", &fields);
         }
-        // SAFETY: installs the session mouse-wheel hook on this UI thread and
-        // reveals the prepared popup without activating it.
+        self.wheel = MouseHook::start("alt-tab-wheel-hook", wheel)
+            .inspect_err(|error| log::warn(format!("Alt+Tab wheel hook: {error}")))
+            .ok();
+        // SAFETY: reveals the prepared popup without activating it.
         unsafe {
-            self.wheel = SetWindowsHookExW(WH_MOUSE_LL, Some(wheel), GetModuleHandleW(null()), 0);
-            if self.wheel.is_null() {
-                log::warn(format!("Alt+Tab wheel hook: {}", Error::from_thread()));
-            }
             ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
         self.sync_accessible();
@@ -1902,6 +1905,36 @@ fn handle(
         }
         return Ok(None);
     }
+    if msg == WM_MOUSEMOVE {
+        let (ix, iy) = (l as i16, (l >> 16) as i16);
+        // Ignore the synthetic WM_MOUSEMOVE Windows emits when the overlay first
+        // appears under a stationary cursor; only follow genuine pointer motion.
+        match session.last_mouse_pos {
+            None => {
+                session.last_mouse_pos = Some((ix, iy));
+                return Ok(None);
+            }
+            Some((lx, ly)) if (ix - lx).abs() < 3 && (iy - ly).abs() < 3 => {
+                return Ok(None);
+            }
+            Some(_) => {
+                session.last_mouse_pos = Some((ix, iy));
+            }
+        }
+        let (x, y) = (f32::from(ix), f32::from(iy));
+        if let Some(idx) = session.hit(x, y)
+            && idx != session.selected
+            && idx < session.windows.len()
+        {
+            session.selected = idx;
+            session.spring = Spring::default();
+            if let Some(scene) = session.scene.as_mut() {
+                scene.focus(idx, &session.windows[idx])?;
+                scene.arrange(idx, 0.0)?;
+            }
+        }
+        return Ok(None);
+    }
     if msg == WM_LBUTTONDOWN {
         let (x, y) = (f32::from(l as i16), f32::from((l >> 16) as i16));
         session.pressed_close = session
@@ -2084,6 +2117,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 | WM_CLOSE
                 | WM_DISPLAYCHANGE
                 | WM_DPICHANGED
+                | WM_MOUSEMOVE
                 | WM_LBUTTONDOWN
                 | WM_LBUTTONUP
                 | WM_MBUTTONUP
@@ -2215,7 +2249,7 @@ fn dispatch_command(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
                 // session rebinds to the same target.
                 session.scene = None;
                 session.revealed = false;
-                unhook(std::mem::replace(&mut session.wheel, null_mut()));
+                session.wheel = None;
                 // SAFETY: this popup belongs to the current UI thread.
                 unsafe {
                     KillTimer(hwnd, FRAME);

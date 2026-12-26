@@ -24,8 +24,24 @@ const GITHUB_RESPONSE_SHARE_WINDOW: Duration = Duration::from_secs(30);
 type RecentResponses = Mutex<HashMap<(String, String), (Instant, Value)>>;
 static RECENT_RESPONSES: OnceLock<RecentResponses> = OnceLock::new();
 
+/// Hard cap on shared documents. Twenty repositories produce a few paths each
+/// (user, counts and one search per column), so this comfortably covers an
+/// active session while bounding memory if the widget is later disabled.
+const MAX_RECENT_RESPONSES: usize = 64;
+
 fn recent_responses() -> &'static RecentResponses {
     RECENT_RESPONSES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Drops the least recently fetched document when the cache is full.
+fn evict_oldest_response(cache: &mut HashMap<(String, String), (Instant, Value)>) {
+    if let Some(oldest) = cache
+        .iter()
+        .min_by_key(|(_, (fetched_at, _))| *fetched_at)
+        .map(|(key, _)| key.clone())
+    {
+        cache.remove(&oldest);
+    }
 }
 
 /// Digest used as the cache key so one account's response is never served to another.
@@ -38,6 +54,30 @@ fn credential_digest(token: &str) -> String {
         let _ = write!(hex, "{byte:02x}");
     }
     hex
+}
+
+/// Stores a document in the shared response cache, dropping expired entries and
+/// evicting the oldest one when the entry cap is reached.
+fn insert_recent_response(
+    cache: &mut HashMap<(String, String), (Instant, Value)>,
+    key: (String, String),
+    now: Instant,
+    value: Value,
+) {
+    cache.retain(|_, (fetched_at, _)| {
+        now.saturating_duration_since(*fetched_at) < GITHUB_RESPONSE_SHARE_WINDOW
+    });
+    if cache.len() >= MAX_RECENT_RESPONSES {
+        evict_oldest_response(cache);
+    }
+    cache.insert(key, (now, value));
+}
+
+/// Drops every shared GitHub API document, e.g. when the widget is released.
+pub fn clear_recent_github_responses() {
+    if let Ok(mut cache) = recent_responses().lock() {
+        cache.clear();
+    }
 }
 
 /// Runs `fetch` once per credential and path within the share window and returns the parsed
@@ -63,7 +103,7 @@ fn cached_github_json(
     }
     let value = fetch()?;
     if let Ok(mut cache) = recent_responses().lock() {
-        cache.insert(key, (now, value.clone()));
+        insert_recent_response(&mut cache, key, now, value.clone());
     }
     Ok(value)
 }
@@ -702,6 +742,9 @@ fn parse_latest_workflow(value: &Value) -> Result<Option<GitHubWorkflowSummary>,
 mod tests {
     use super::*;
 
+    /// Serializes tests that inspect or clear the shared response cache.
+    static RESPONSE_CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn search_counts_require_a_complete_valid_response() {
         let complete: Value =
@@ -874,6 +917,9 @@ mod tests {
 
     #[test]
     fn responses_are_shared_per_credential_and_path_until_the_window_expires() {
+        let _lock = RESPONSE_CACHE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
         let fetches = std::cell::Cell::new(0);
         let fetch = |value: &str| {
@@ -924,5 +970,59 @@ mod tests {
         })
         .unwrap();
         assert_eq!(retried["value"], "retry");
+    }
+
+    #[test]
+    fn clearing_recent_responses_drops_shared_documents() {
+        let _lock = RESPONSE_CACHE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        let fetches = std::cell::Cell::new(0);
+        let fetch = |value: &str| {
+            cached_github_json("clear-test-path", "clear-test-token", now, || {
+                fetches.set(fetches.get() + 1);
+                Ok(serde_json::json!({ "value": value }))
+            })
+        };
+        assert_eq!(fetch("first").unwrap()["value"], "first");
+        assert_eq!(fetch("cached").unwrap()["value"], "first");
+        assert_eq!(fetches.get(), 1);
+
+        clear_recent_github_responses();
+
+        assert_eq!(fetch("after-clear").unwrap()["value"], "after-clear");
+        assert_eq!(fetches.get(), 2);
+    }
+
+    #[test]
+    fn recent_responses_evict_expired_entries_and_cap_the_cache() {
+        let now = Instant::now();
+        let mut cache = HashMap::new();
+        let key = |index: usize| ("digest".to_owned(), format!("path-{index}"));
+        let value = |index: usize| serde_json::json!({ "index": index });
+
+        // Expired documents are dropped before a new one is stored.
+        let expired_at = now
+            .checked_sub(GITHUB_RESPONSE_SHARE_WINDOW)
+            .expect("the monotonic clock covers the share window");
+        cache.insert(key(0), (expired_at, value(0)));
+        insert_recent_response(&mut cache, key(1), now, value(1));
+        assert!(!cache.contains_key(&key(0)));
+        assert!(cache.contains_key(&key(1)));
+
+        // Filling past the cap drops the least recently fetched document, so
+        // the cache stays at its hard bound.
+        for index in 2..=MAX_RECENT_RESPONSES + 1 {
+            insert_recent_response(
+                &mut cache,
+                key(index),
+                now + Duration::from_millis(index as u64),
+                value(index),
+            );
+        }
+        assert_eq!(cache.len(), MAX_RECENT_RESPONSES);
+        assert!(!cache.contains_key(&key(1)), "the oldest entry is evicted");
+        assert!(cache.contains_key(&key(MAX_RECENT_RESPONSES + 1)));
     }
 }

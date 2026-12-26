@@ -1394,6 +1394,68 @@ fn middle_click_records_lap_when_running_and_resets_when_stopped() {
 }
 
 #[test]
+fn middle_click_laps_stay_bounded_for_a_long_running_stopwatch() {
+    let cap = crate::model::MAX_STOPWATCH_LAPS;
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    runtime.stopwatch_running = true;
+    for secs in 1..=cap as u64 + 3 {
+        runtime.stopwatch_secs = secs;
+        assert!(runtime.handle_middle_click("stopwatch", &settings));
+    }
+    assert_eq!(runtime.stopwatch_laps.len(), cap);
+    assert_eq!(
+        runtime.stopwatch_laps.first(),
+        Some(&(4, 0)),
+        "the oldest laps are dropped once the cap is reached"
+    );
+    assert_eq!(runtime.stopwatch_laps.last(), Some(&(cap as u64 + 3, 0)));
+}
+
+#[test]
+fn stats_temperature_unit_applies_to_island_card_and_tooltip() {
+    use opentaskbar_core::settings::TemperatureUnit;
+    let mut runtime = WidgetRuntime {
+        gpu_samples: 4,
+        gpu_temp_c: Some(70),
+        ..WidgetRuntime::default()
+    };
+    let settings = DockSettings {
+        weather_unit: TemperatureUnit::Celsius,
+        stats_temperature_unit: Some(TemperatureUnit::Fahrenheit),
+        stats_meters: 16 | 32,
+        ..DockSettings::default()
+    };
+
+    // Expanded island Stats card.
+    let (_, card) = runtime
+        .island_system_detail("stats", &settings)
+        .expect("stats is a system widget");
+    let crate::island_system::SystemCard::Stats(card) = card else {
+        panic!("stats card expected");
+    };
+    let temperature = card
+        .metrics
+        .iter()
+        .find_map(|metric| metric.temperature.clone());
+    assert_eq!(temperature.as_deref(), Some("158°F"));
+
+    // Island detail spec row.
+    let spec = runtime.island_detail_spec("stats", &settings);
+    let row = spec
+        .rows
+        .iter()
+        .find(|row| row.label == loc::t(loc::Key::GpuTemperature))
+        .expect("GPU temperature row");
+    assert_eq!(row.value, "158°F");
+
+    // Hover tooltip.
+    let tooltip = runtime.build_hover_tooltip("stats", None, &settings);
+    assert!(tooltip.contains("158°F"), "{tooltip}");
+    assert!(!tooltip.contains("70°C"), "{tooltip}");
+}
+
+#[test]
 fn clock_weekday_redundancy_and_percent_helpers() {
     assert!(clock_weekday_is_redundant("Fri, Nov 27", "Fri"));
     assert!(clock_weekday_is_redundant("Cum, 27 Kas", "cum"));
@@ -1440,6 +1502,61 @@ fn audio_wheel_settings_default_on_and_clamp_the_step() {
             serde_json::json!(stored),
         );
         assert_eq!(volume_wheel_step(&settings), expected);
+    }
+}
+
+#[test]
+fn cursor_and_copilot_chips_refresh_cached_countdowns() {
+    let runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    for (reset_unix_ms, expected) in [(None, "1h 42m"), (Some(1_000), loc::t(loc::Key::Expired))] {
+        let shown = ["aiusage_cursor", "aiusage_copilot"].map(|id| {
+            runtime.ai_usage.lock().unwrap().providers.insert(
+                id.to_owned(),
+                telemetry::AiUsageSnapshot {
+                    has_cred: true,
+                    windows: vec![telemetry::AiWindowData {
+                        label: "30d".to_owned(),
+                        used: 0.25,
+                        reset_text: "1h 42m".to_owned(),
+                        reset_unix_ms,
+                    }],
+                    ..Default::default()
+                },
+            );
+            match runtime.chip_spec(id, &settings, true) {
+                WidgetChipSpec::AiDual { rows, .. } => rows[0].3.clone(),
+                WidgetChipSpec::AiCopilot { meta_text, .. } => meta_text,
+                _ => panic!("unexpected chip for {id}"),
+            }
+        });
+        assert_eq!(shown, [expected, expected]);
+    }
+}
+
+#[test]
+fn ai_usage_ring_recognizes_legacy_period_values_before_the_unknown_fallback() {
+    let mut settings = DockSettings::default();
+    for (value, expected) in [
+        ("5h", AiUsageRing::Session),
+        ("1h", AiUsageRing::Session),
+        (" session ", AiUsageRing::Session),
+        ("7d", AiUsageRing::Weekly),
+        ("30d", AiUsageRing::Weekly),
+        ("monthly", AiUsageRing::Weekly),
+        ("WEEKLY", AiUsageRing::Weekly),
+        ("highest", AiUsageRing::Highest),
+        ("future-period", AiUsageRing::Unknown),
+    ] {
+        settings.extra.insert(
+            "AiUsageRingOverrides".to_owned(),
+            serde_json::json!({ "AiUsageClaude": value }),
+        );
+        assert_eq!(
+            resolved_ai_usage_ring(&settings, "aiusage_claude"),
+            expected,
+            "{value}"
+        );
     }
 }
 
@@ -1527,7 +1644,7 @@ fn ai_usage_ring_changes_ai_chip_spec_and_honors_per_provider_override() {
     else {
         panic!("expected AiOpenCode");
     };
-    assert_eq!(highest_cols[0].0, "30d");
+    assert_eq!(highest_cols[0].0, ai_period_label("30d"));
     let left: Vec<_> = highest_cols.iter().map(|column| column.1.clone()).collect();
     assert_eq!(left[0], format_percent(10));
     // The island keeps the same card, so both show what is left of every quota.
@@ -1643,6 +1760,26 @@ fn ai_quota_missing_window_is_distinct_from_zero_usage() {
     assert_eq!(
         rows.iter().find(|row| row.0 == "7d").map(|row| row.1),
         Some(None)
+    );
+}
+
+#[test]
+fn network_detail_follows_chip_units_and_precision() {
+    let mut runtime = WidgetRuntime::default();
+    runtime.net.rx_bps = Some(1_512_345);
+    runtime.net.tx_bps = Some(0);
+    let settings = DockSettings {
+        net_speed_unit: opentaskbar_core::settings::NetSpeedUnit::Bits,
+        net_speed_show_decimals: false,
+        ..DockSettings::default()
+    };
+    let WidgetChipSpec::NetSpeed { down, up, .. } = runtime.chip_spec("netspeed", &settings, true)
+    else {
+        panic!()
+    };
+    assert_eq!(
+        runtime.island_detail_spec("netspeed", &settings).headline,
+        format!("↓ {down} · ↑ {up}")
     );
 }
 
@@ -2200,11 +2337,13 @@ fn clock_and_weather_atmospheres_reach_chips_and_flyout_specs() {
     use opentaskbar_ui::atmosphere::SurfaceAtmosphere;
     let runtime = WidgetRuntime::default();
     let settings = DockSettings::default();
-    assert!(matches!(
-        runtime.chip_spec("clock", &settings, true).atmosphere(),
-        Some(SurfaceAtmosphere::Clock(_))
-    ));
-    assert!(matches!(
+    assert!(
+        runtime
+            .chip_spec("clock", &settings, true)
+            .atmosphere()
+            .is_none()
+    );
+    assert!(
         WidgetRuntime::build_calendar_spec(
             2026,
             12,
@@ -2214,16 +2353,14 @@ fn clock_and_weather_atmospheres_reach_chips_and_flyout_specs() {
             None,
             &settings,
         )
-        .atmosphere,
-        Some(SurfaceAtmosphere::Clock(_))
-    ));
-    assert_eq!(
+        .atmosphere
+        .is_none()
+    );
+    assert!(
         runtime
             .prayer_flyout_for("prayer", &settings, true)
-            .atmosphere,
-        runtime
-            .prayer_period(&settings)
-            .map(SurfaceAtmosphere::Prayer)
+            .atmosphere
+            .is_none()
     );
     let mut cache = runtime.weather.lock().expect("weather fixture");
     *cache = telemetry::WeatherCache::default();
@@ -2242,15 +2379,18 @@ fn clock_and_weather_atmospheres_reach_chips_and_flyout_specs() {
     let mut cache = runtime.weather.lock().expect("weather fixture");
     cache.temp_c = "15".to_owned();
     cache.kind = WeatherKind::Rain;
-    assert!(matches!(
-        WidgetRuntime::weather_spec(&cache, &settings, false).atmosphere,
-        Some(SurfaceAtmosphere::Weather(WeatherKind::Rain, _))
-    ));
+    assert!(
+        WidgetRuntime::weather_spec(&cache, &settings, false)
+            .atmosphere
+            .is_none()
+    );
     drop(cache);
-    assert!(matches!(
-        runtime.chip_spec("weather", &settings, false).atmosphere(),
-        Some(SurfaceAtmosphere::Weather(WeatherKind::Rain, _))
-    ));
+    assert!(
+        runtime
+            .chip_spec("weather", &settings, false)
+            .atmosphere()
+            .is_none()
+    );
 }
 
 #[test]
@@ -3027,18 +3167,17 @@ fn configured_prayer_flyout_and_chip_share_the_active_period() {
         tz: "UTC".to_owned(),
         days: [day(day_min), day(day_min + 1440)],
     });
-    let expected = Some(opentaskbar_ui::atmosphere::SurfaceAtmosphere::Prayer(
-        telemetry::PrayerPeriod::Isha,
-    ));
-    assert_eq!(
+    assert!(
         runtime
             .prayer_flyout_for("prayer", &settings, true)
-            .atmosphere,
-        expected
+            .atmosphere
+            .is_none()
     );
-    assert_eq!(
-        runtime.chip_spec("prayer", &settings, true).atmosphere(),
-        expected
+    assert!(
+        runtime
+            .chip_spec("prayer", &settings, true)
+            .atmosphere()
+            .is_none()
     );
 }
 
@@ -3064,7 +3203,7 @@ fn weather_flyout_uses_the_gallery_surface_in_every_theme() {
     };
     for is_dark in [false, true] {
         let spec = WidgetRuntime::weather_spec(&cache, &settings, is_dark);
-        assert!(spec.atmosphere.is_some());
+        assert!(spec.atmosphere.is_none());
         assert!(matches!(
             gallery_items(&spec).next(),
             Some(GalleryItem::Surface(GallerySurface::Weather))
@@ -3078,6 +3217,32 @@ fn weather_flyout_uses_the_gallery_surface_in_every_theme() {
     let unavailable = telemetry::WeatherCache::default();
     let neutral = WidgetRuntime::weather_spec(&unavailable, &settings, false);
     assert!(neutral.atmosphere.is_none());
+}
+
+#[test]
+fn weather_without_readings_offers_only_the_relevant_action() {
+    use opentaskbar_ui::flyout::{FlyoutBlock, FlyoutStateKind};
+    let settings = DockSettings {
+        weather_city: String::new(),
+        ..Default::default()
+    };
+    for (loading, fetch_failed, expected, action) in [
+        (true, false, FlyoutStateKind::Loading, None),
+        (false, false, FlyoutStateKind::Unconfigured, Some(2)),
+        (false, true, FlyoutStateKind::Error, Some(1)),
+    ] {
+        let cache = telemetry::WeatherCache {
+            loading,
+            fetch_failed,
+            ..Default::default()
+        };
+        let spec = WidgetRuntime::weather_spec(&cache, &settings, false);
+        assert!(matches!(
+            spec.blocks.as_slice(),
+            [_, _, FlyoutBlock::StateBanner { kind, action_id, .. }]
+                if *kind == expected && *action_id == action
+        ));
+    }
 }
 
 #[test]
@@ -3097,6 +3262,50 @@ fn disconnected_wireless_devices_are_not_shown() {
     assert_eq!(rows.len(), 0);
     assert!(!none_found);
     assert!(connected_wireless_rows(Vec::new()).1);
+}
+
+#[test]
+fn stream_headers_distinguish_pending_and_failed_requests_from_offline_channels() {
+    let runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+    for (spec, key) in [
+        (
+            runtime.twitch_flyout_with_logins(&settings).0,
+            loc::Key::TwitchUnconfigured,
+        ),
+        (
+            runtime.kick_flyout_with_logins(&settings, true).0,
+            loc::Key::KickUnconfigured,
+        ),
+    ] {
+        assert!(matches!(&spec.blocks[0], FlyoutBlock::HeroHeader {
+            subtitle: Some(text), right_value: None, ..
+        } if text == loc::t(key)));
+    }
+    for key in [TWITCH_CHANNELS_SETTING, KICK_CHANNELS_SETTING] {
+        settings
+            .extra
+            .insert(key.to_owned(), serde_json::json!(["test"]));
+    }
+    for failed in [false, true] {
+        runtime.twitch.lock().unwrap().error = failed;
+        runtime.kick.lock().unwrap().error = failed;
+        let status = loc::t(if failed {
+            loc::Key::SystemDataUnavailable
+        } else {
+            loc::Key::AiUsageStatusLoading
+        });
+        for (spec, logins) in [
+            runtime.twitch_flyout_with_logins(&settings),
+            runtime.kick_flyout_with_logins(&settings, false),
+        ] {
+            assert_eq!(spec.title, "");
+            assert_eq!(logins, Vec::<String>::new());
+            assert!(matches!(&spec.blocks[0], FlyoutBlock::HeroHeader {
+                subtitle: Some(text), right_value: None, ..
+            } if text == status));
+        }
+    }
 }
 
 #[test]
@@ -3166,7 +3375,7 @@ fn twitch_flyout_builds_clickable_live_and_offline_rows_with_followers() {
     assert_eq!(rows[1].0, 101);
     assert_eq!(rows[1].1, "Beta");
     assert_eq!(rows[1].2, None);
-    assert_eq!(rows[1].3.as_deref(), Some("950.0K"));
+    assert_eq!(rows[1].3.as_deref(), Some("950K"));
 }
 
 #[test]
@@ -3188,15 +3397,15 @@ fn twitch_chip_and_flyout_hero_adapt_for_single_and_multi_channel_states() {
     let runtime = WidgetRuntime::default();
     let mut settings = DockSettings::default();
 
-    // Unconfigured: `—`
-    assert_eq!(twitch_chip(&runtime, &settings), (0, false, "—".to_owned()));
+    // Unconfigured: `–`
+    assert_eq!(twitch_chip(&runtime, &settings), (0, false, "–".to_owned()));
 
-    // Single configured channel, before first poll completes: `—` (never fabricates 0 followers)
+    // Single configured channel, before first poll completes: `–` (never fabricates 0 followers)
     settings.extra.insert(
         TWITCH_CHANNELS_SETTING.to_owned(),
         serde_json::json!(["elraenn"]),
     );
-    assert_eq!(twitch_chip(&runtime, &settings), (0, true, "—".to_owned()));
+    assert_eq!(twitch_chip(&runtime, &settings), (0, true, "–".to_owned()));
 
     // Single configured channel, offline with known followers: `<followers>`
     {
@@ -3226,9 +3435,16 @@ fn twitch_chip_and_flyout_hero_adapt_for_single_and_multi_channel_states() {
     assert!(offline_tooltip.contains("Elraenn"));
     assert!(offline_tooltip.contains("4.8M"));
 
-    // Single configured channel, offline with unknown followers: `—`
+    // Single configured channel, offline with unknown followers: `–`
     runtime.twitch.lock().unwrap().channels[0].followers = None;
-    assert_eq!(twitch_chip(&runtime, &settings), (0, true, "—".to_owned()));
+    assert!(matches!(
+        &runtime.twitch_flyout_with_logins(&settings).0.blocks[0],
+        FlyoutBlock::HeroHeader {
+            right_value: None,
+            ..
+        }
+    ));
+    assert_eq!(twitch_chip(&runtime, &settings), (0, true, "–".to_owned()));
 
     // Single configured channel, live: `● <viewers>` on chip, `<viewers>` on hero
     {
@@ -3260,6 +3476,16 @@ fn twitch_chip_and_flyout_hero_adapt_for_single_and_multi_channel_states() {
     let live_tooltip = runtime.build_hover_tooltip("twitch", None, &settings);
     assert!(live_tooltip.contains("● 14.2K"));
     assert!(live_tooltip.contains("4.8M"));
+    runtime.twitch.lock().unwrap().channels[0].viewers_unknown = true;
+    assert_eq!(twitch_chip(&runtime, &settings).2, "● –");
+    assert!(matches!(
+        &runtime.twitch_flyout_with_logins(&settings).0.blocks[0],
+        FlyoutBlock::HeroHeader {
+            right_value: None,
+            ..
+        }
+    ));
+    runtime.twitch.lock().unwrap().channels[0].viewers_unknown = false;
 
     // Multiple channels: `● <live_count>` when live, `0` when all offline
     settings.extra.insert(
@@ -3338,7 +3564,7 @@ fn twitch_island_detail_shows_live_and_follower_stats_and_actions() {
     assert!(spec.rows[0].value.contains("● 14.2K"));
     assert!(spec.rows[0].value.contains("4.8M"));
     assert_eq!(spec.rows[1].label, "shroud");
-    assert!(spec.rows[1].value.contains("11.0M"));
+    assert!(spec.rows[1].value.contains("11M"));
     // The live card's only control is the live-first primary channel link.
     let actions: Vec<(&str, &str)> = spec
         .actions
@@ -3518,10 +3744,7 @@ fn worldclock_chip_middle_click_cycle_and_flyout_atmosphere_shift() {
         panic!("expected WorldClock chip spec, got {spec:?}");
     };
     assert_eq!(code, "IST");
-    assert!(matches!(
-        spec.atmosphere(),
-        Some(SurfaceAtmosphere::WorldClock { .. })
-    ));
+    assert!(spec.atmosphere().is_none());
 
     // With a picked watchlist every city has its own chip showing its own city,
     // and middle-click no longer cycles a shared active city.
@@ -3692,16 +3915,19 @@ fn brightness_chip_widths_tooltips_flyout_and_wheel_work_deterministically() {
     assert_eq!(snap.monitors[0].level, 65);
     assert_eq!(snap.monitors[1].level, 80);
 
-    // Flyout: 320 DIP, one hero, 3 monitor cards and the tools below them. No step buttons.
+    // Three monitor rows share the tools below the list.
     let mut session = BrightnessSession::default();
     let flyout_spec = runtime.build_brightness_spec(&settings, true, &mut session.slots);
-    assert_eq!(flyout_spec.width_dips, 320.0);
+    assert_eq!(flyout_spec.width_dips, 360.0);
     assert_eq!(flyout_spec.title, "");
     assert!(matches!(
         &flyout_spec.blocks[0],
-        FlyoutBlock::HeroHeader { right_value: Some(value), .. }
-            if *value == format_percent(65)
+        FlyoutBlock::PanelHeader { subtitle: None, .. }
     ));
+    assert!(flyout_spec.blocks.iter().any(|b| matches!(b, FlyoutBlock::BrightnessSlider { value_text, .. } if *value_text == format_percent(65))));
+    assert!(
+        matches!(flyout_spec.blocks.last(), Some(FlyoutBlock::ButtonBar(buttons)) if buttons.len() == 2 && buttons[0].id == 2 && buttons[1].id == 3)
+    );
     assert_eq!(slider_ids(&flyout_spec), [100, 101, 102]);
     let tools: Vec<u32> = flyout_spec
         .blocks
@@ -4007,10 +4233,7 @@ fn awake_chip_middle_click_toggles_and_reports_the_caffeine_atmosphere() {
         };
 
         let off = runtime.chip_spec("awake", &settings, true);
-        assert_eq!(
-            off.atmosphere(),
-            Some(SurfaceAtmosphere::Caffeine(CaffeineMood::Off))
-        );
+        assert!(off.atmosphere().is_none());
         assert!(matches!(
             &off,
             WidgetChipSpec::Awake {
@@ -4022,10 +4245,7 @@ fn awake_chip_middle_click_toggles_and_reports_the_caffeine_atmosphere() {
         assert!(runtime.handle_middle_click("Awake", &settings));
         assert!(runtime.awake.holds_request());
         let on = runtime.chip_spec("awake", &settings, true);
-        assert_eq!(
-            on.atmosphere(),
-            Some(SurfaceAtmosphere::Caffeine(CaffeineMood::ActiveTimed))
-        );
+        assert!(on.atmosphere().is_none());
         let WidgetChipSpec::Awake { remaining, .. } = &on else {
             panic!("awake chip spec expected");
         };
@@ -4045,14 +4265,11 @@ fn awake_chip_middle_click_toggles_and_reports_the_caffeine_atmosphere() {
         assert!(!runtime.awake.is_active());
         assert!(!runtime.awake.holds_request());
 
-        // Indefinite default shows the infinity label and the overdrive mood.
+        // Indefinite default shows the infinity label.
         settings.awake_default_minutes = 0;
         assert!(runtime.handle_middle_click("awake", &settings));
         let forever = runtime.chip_spec("awake", &settings, false);
-        assert_eq!(
-            forever.atmosphere(),
-            Some(SurfaceAtmosphere::Caffeine(CaffeineMood::ActiveIndefinite))
-        );
+        assert!(forever.atmosphere().is_none());
         assert!(
             matches!(&forever, WidgetChipSpec::Awake { remaining: Some(r), .. } if r == "\u{221E}")
         );
@@ -4187,15 +4404,20 @@ fn kick_flyout_renders_live_and_clickable_offline_rows_with_followers() {
 fn kick_chip_and_single_channel_hero_show_viewers_or_followers() {
     use opentaskbar_ui::flyout::FlyoutBlock;
 
-    assert_eq!(kick_chip_label(false, 0, 0, 0, None), "—");
+    assert_eq!(kick_chip_label(false, 0, 0, None, None), "–");
     assert_eq!(
-        kick_chip_label(true, 1, 1, 7_669, Some(1_942_619)),
+        kick_chip_label(true, 1, 1, Some(7_669), Some(1_942_619)),
         "● 7.7K"
     );
-    assert_eq!(kick_chip_label(true, 0, 1, 0, Some(1_546_197)), "1.5M");
-    assert_eq!(kick_chip_label(true, 0, 1, 0, None), "0");
-    assert_eq!(kick_chip_label(true, 2, 3, 7_669, Some(1_942_619)), "● 2");
-    assert_eq!(kick_chip_label(true, 0, 3, 0, Some(1_546_197)), "0");
+    assert_eq!(kick_chip_label(true, 0, 1, None, Some(1_546_197)), "1.5M");
+    assert_eq!(kick_chip_label(true, 0, 1, None, None), "–");
+    assert_eq!(kick_chip_label(true, 1, 1, None, None), "● –");
+    assert_eq!(kick_chip_label(true, 1, 1, Some(0), None), "● 0");
+    assert_eq!(
+        kick_chip_label(true, 2, 3, Some(7_669), Some(1_942_619)),
+        "● 2"
+    );
+    assert_eq!(kick_chip_label(true, 0, 3, None, Some(1_546_197)), "0");
 
     let mut settings = opentaskbar_core::settings::DockSettings::default();
     settings.extra.insert(
@@ -4397,6 +4619,39 @@ fn timer_toggle_books_running_time_and_ignores_paused_time() {
 }
 
 #[test]
+fn compact_clipboard_exposes_only_the_count_or_unavailable_state() {
+    use crate::island_productivity::ProductivityChip;
+    use opentaskbar_core::local_widget_data::{ClipboardEntryContent, LocalWidgetData};
+    let runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+    let mut data = LocalWidgetData::default();
+    data.add_clipboard_entry(ClipboardEntryContent::Text("private".into()), None, 1, 50)
+        .unwrap();
+    runtime
+        .local_widget_store
+        .lock()
+        .unwrap()
+        .publish_load(Ok((data, None)));
+    for (enabled, count) in [(true, Some(1)), (false, None)] {
+        settings.set_clipboard_history_enabled(enabled);
+        assert_eq!(
+            runtime.productivity_chip("clipboardhistory", &settings),
+            Some(ProductivityChip::Clipboard { count })
+        );
+    }
+}
+
+#[test]
+fn month_panel_rounds_like_the_dock() {
+    let spec =
+        WidgetRuntime::build_period_progress_spec_at("monthprogress", 2026, 12, 26, 0, 0, true);
+    assert!(spec.blocks.iter().any(|block| matches!(block,
+        FlyoutBlock::PeriodVisual(opentaskbar_ui::flyout::PeriodVisual::MonthGrid { percent_text, .. })
+        if percent_text == &day_progress_percent_text(25.0/31.0) && percent_text == &format_percent(81)
+    )));
+}
+
+#[test]
 fn unconfigured_and_paused_cards_offer_a_setup_action() {
     let mut runtime = WidgetRuntime::default();
     let mut settings = DockSettings::default();
@@ -4544,9 +4799,9 @@ fn period_progress_display_modes_reach_dock_chips_and_island_pills() {
 
     for (id, unit_key) in cases {
         for (mode, expected_w) in [
-            (PeriodProgressChipMode::Both, 112.0),
-            (PeriodProgressChipMode::Bar, 76.0),
-            (PeriodProgressChipMode::Percent, 52.0),
+            (PeriodProgressChipMode::Both, 152.0),
+            (PeriodProgressChipMode::Bar, 116.0),
+            (PeriodProgressChipMode::Percent, 92.0),
         ] {
             settings.set_period_progress_chip_mode(id, mode);
             assert!(
@@ -4596,16 +4851,7 @@ fn period_progress_flyout_uses_compact_sky_layout() {
     ] {
         let spec = WidgetRuntime::build_period_progress_spec(id, true);
         assert!((spec.width_dips - 360.0).abs() < f32::EPSILON, "{id}");
-        assert!(
-            matches!(
-                (id, spec.atmosphere),
-                ("dayprogress", Some(SurfaceAtmosphere::DayProgress(_)))
-                    | ("weekprogress", Some(SurfaceAtmosphere::WeekProgress))
-                    | ("monthprogress", Some(SurfaceAtmosphere::MonthProgress))
-                    | ("yearprogress", Some(SurfaceAtmosphere::YearProgress))
-            ),
-            "{id}"
-        );
+        assert!(spec.atmosphere.is_none(), "{id}");
         assert!(
             spec.blocks
                 .iter()
@@ -4791,7 +5037,7 @@ fn currency_converter_formats_forward_and_swapped_rates_and_builds_controls() {
     );
     assert_eq!(
         currency::format_converted_currency("x", display.rate_value, "EUR"),
-        "—"
+        "–"
     );
 
     let spec = WidgetRuntime::currency_spec_with_converter(&display, true, "100");
@@ -4848,6 +5094,17 @@ fn stock_and_crypto_flyouts_expose_mode_controls_and_status_banners() {
         GalleryItem::Quotes(rows) if rows.iter().any(|row| row.symbol == "ETH")
     )));
 
+    let mut sparse = crypto_display;
+    sparse.history = vec![None, Some(0.0), Some(f32::NAN)];
+    let no_chart = WidgetRuntime::crypto_spec_with_period(&sparse, true, 24);
+    assert!(!gallery_items(&no_chart).any(|item| matches!(item, GalleryItem::Area { .. })));
+    sparse.history.push(Some(0.0));
+    let zero_chart = WidgetRuntime::crypto_spec_with_period(&sparse, true, 24);
+    assert!(
+        gallery_items(&zero_chart)
+            .any(|item| matches!(item, GalleryItem::Area { values, .. } if values == &[0.0, 0.0]))
+    );
+
     let unconfigured_stock = stock_market::StockMarketDisplay {
         symbol: "INDEXA".to_owned(),
         exchange: "US".to_owned(),
@@ -4865,6 +5122,7 @@ fn stock_and_crypto_flyouts_expose_mode_controls_and_status_banners() {
         candles: Vec::new(),
     };
     let stock_line = WidgetRuntime::stock_market_spec_with_mode(&unconfigured_stock, true, false);
+    assert!(!gallery_items(&stock_line).any(|item| matches!(item, GalleryItem::Area { .. })));
     assert!(stock_line.blocks.iter().any(|b| matches!(
         b,
         FlyoutBlock::StateBanner {
@@ -4886,7 +5144,8 @@ fn email_disclosure_rows_toggle_expanded_state() {
             unread_count: Some(3),
             state: telemetry::EmailAccountState::Available,
             stale: false,
-        }],
+        }]
+        .into(),
         state_key: "EmailAvailable",
         stale: false,
     };
@@ -5384,7 +5643,8 @@ fn dump_lead_d_flyout_pngs_when_requested() {
                 state: telemetry::EmailAccountState::Available,
                 stale: false,
             },
-        ],
+        ]
+        .into(),
         state_key: "EmailAvailable",
         stale: false,
     };
@@ -5622,7 +5882,8 @@ fn email_flyout_lists_one_row_per_connected_account() {
                 state: telemetry::EmailAccountState::Available,
                 stale: false,
             },
-        ],
+        ]
+        .into(),
         state_key: "EmailAvailable",
         stale: false,
     };
@@ -5682,7 +5943,6 @@ fn only_the_exempt_flyouts_keep_a_surface_atmosphere() {
     for spec in quiet {
         assert_eq!(spec.atmosphere, None);
     }
-    // The exempt progress and calendar flyouts keep their scene washes.
     for id in [
         "dayprogress",
         "weekprogress",
@@ -5692,7 +5952,7 @@ fn only_the_exempt_flyouts_keep_a_surface_atmosphere() {
         assert!(
             WidgetRuntime::build_period_progress_spec(id, true)
                 .atmosphere
-                .is_some(),
+                .is_none(),
             "{id}"
         );
     }
@@ -5704,7 +5964,7 @@ fn only_the_exempt_flyouts_keep_a_surface_atmosphere() {
         &settings,
         true,
     );
-    assert!(calendar.atmosphere.is_some());
+    assert!(calendar.atmosphere.is_none());
 }
 
 #[test]
@@ -5786,8 +6046,8 @@ fn legacy_json_preserves_original_widths_and_specs_for_all_nine_widgets() {
         }
     ));
 
-    // 5. Media: 244 DIPs and Original style.
-    assert!((runtime.widget_width_dips_with_settings("media", &settings) - 244.0).abs() < 0.001);
+    // 5. Media: compact at rest and Original style.
+    assert!((runtime.widget_width_dips_with_settings("media", &settings) - 124.0).abs() < 0.001);
     assert_eq!(settings.media_chip_style(), MediaChipStyle::Original);
     assert!(matches!(
         runtime.chip_spec("media", &settings, true),
@@ -6009,4 +6269,78 @@ fn a_loaded_track_stays_present_without_a_recent_tick() {
     assert!(runtime.media_recently_present());
     let gap = runtime.widget_width_dips_with_settings("media", &settings);
     assert!((gap - loaded).abs() < f32::EPSILON);
+}
+
+#[test]
+fn stats_island_honours_the_cpu_meter_flag() {
+    use opentaskbar_core::settings::stats_meters;
+    let mut runtime = WidgetRuntime::default();
+    let cpu_label = loc::t(loc::Key::StatsCpuShort).to_owned();
+    let ram_label = loc::t(loc::Key::StatsRamShort).to_owned();
+
+    // CPU meter on: the card carries exactly one CPU metric.
+    let cpu_settings = DockSettings {
+        stats_meters: stats_meters::CPU as u32,
+        ..DockSettings::default()
+    };
+    let (_, card) = runtime
+        .island_system_detail("stats", &cpu_settings)
+        .expect("stats card");
+    let island_system::SystemCard::Stats(stats) = card else {
+        panic!("expected a stats card");
+    };
+    assert_eq!(stats.metrics.len(), 1);
+    assert_eq!(stats.metrics[0].label, cpu_label);
+
+    // CPU meter off but RAM kept: the CPU tile disappears and RAM leads the
+    // card and the pill instead of a hidden CPU reading.
+    let mem_settings = DockSettings {
+        stats_meters: stats_meters::MEMORY as u32,
+        ..DockSettings::default()
+    };
+    let (_, card) = runtime
+        .island_system_detail("stats", &mem_settings)
+        .expect("stats card");
+    let island_system::SystemCard::Stats(stats) = card else {
+        panic!("expected a stats card");
+    };
+    assert_eq!(stats.metrics.len(), 1);
+    assert_eq!(stats.metrics[0].label, ram_label);
+
+    let Some(island_system::SystemPill::Stats { cpu_label, .. }) =
+        runtime.island_system_pill("stats", &mem_settings)
+    else {
+        panic!("expected a stats pill");
+    };
+    assert_eq!(cpu_label, ram_label);
+}
+#[test]
+fn bluetooth_chip_devices_reuse_the_cached_rows_until_inputs_change() {
+    use opentaskbar_widgets::telemetry::{BluetoothBatteryDevice, BluetoothDeviceKind};
+    let runtime = WidgetRuntime::default();
+    {
+        let mut cache = runtime.bt_battery.lock().unwrap();
+        cache.devices.push(BluetoothBatteryDevice::new(
+            "hid:046D:C547:1".to_owned(),
+            "Mouse".to_owned(),
+            50,
+            BluetoothDeviceKind::Generic,
+        ));
+    }
+    let settings = DockSettings::default();
+    let first = runtime.bluetooth_chip_devices(&settings);
+    assert_eq!(first.len(), 1);
+    assert_eq!(runtime.bluetooth_chip_devices(&settings), first);
+    {
+        let mut cache = runtime.bt_battery.lock().unwrap();
+        cache.devices[0].name = "Renamed".to_owned();
+        cache.revision = cache.revision.wrapping_add(1);
+    }
+    let renamed = runtime.bluetooth_chip_devices(&settings);
+    assert_eq!(renamed[0].name, "Renamed");
+    let mut ignoring = DockSettings::default();
+    ignoring
+        .ignored_wireless_devices
+        .push("hid:046D:C547:1".to_owned());
+    assert_eq!(runtime.bluetooth_chip_devices(&ignoring), []);
 }

@@ -31,7 +31,7 @@ impl QuoteRow {
     fn new(ticker: String, price: Option<String>, change: Option<String>) -> Self {
         Self {
             ticker,
-            price: price.unwrap_or_else(|| "—".into()),
+            price: price.unwrap_or_else(|| "–".into()),
             change,
         }
     }
@@ -89,7 +89,7 @@ impl WidgetRuntime {
         let spec = IslandDetailSpec {
             widget_id: "markets".to_owned(),
             title: loc::t(loc::Key::WidgetMarkets).to_owned(),
-            headline: "—".to_owned(),
+            headline: "–".to_owned(),
             subtitle: loc::t(status).to_owned(),
             rows: Vec::new(),
             actions: vec![Self::island_detail_action(
@@ -221,8 +221,8 @@ impl WidgetRuntime {
                 headline: if conversion.is_empty() {
                     // No conversion result yet (markets/crypto always, and
                     // currency before the first rates snapshot): keep the
-                    // island headline non-empty like other widgets' "—" state.
-                    "—".to_owned()
+                    // island headline non-empty like other widgets' "–" state.
+                    "–".to_owned()
                 } else {
                     conversion
                 },
@@ -256,7 +256,7 @@ mod tests {
             assert_eq!(rows.len(), 2);
             assert_eq!(rows[0].ticker, "AAPL");
             assert_eq!(rows[1].ticker, "NVDA");
-            assert!(rows.iter().all(|q| q.price == "—" && q.change.is_none()));
+            assert!(rows.iter().all(|q| q.price == "–" && q.change.is_none()));
         }
     }
 
@@ -275,10 +275,10 @@ mod tests {
         assert_eq!(spec.widget_id, "markets");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].ticker, "ETH");
-        assert_ne!(rows[0].price, "—");
+        assert_ne!(rows[0].price, "–");
         assert!(rows[0].change.as_deref().is_some_and(|c| c.contains("1.5")));
         assert_eq!(rows[1].ticker, "SOL");
-        assert_eq!(rows[1].price, "—");
+        assert_eq!(rows[1].price, "–");
     }
 
     #[test]

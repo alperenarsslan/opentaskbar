@@ -80,6 +80,9 @@ fn flag(args: &[String], name: &str) -> bool {
 fn usage() {
     eprintln!("Usage: cargo xtask check changed");
     eprintln!("Usage: cargo xtask notice");
+    eprintln!(
+        "Usage: cargo xtask preview [--release] [--preview-surface <name>] [--preview-theme dark|light] [--preview-locale <code>] [--preview-scale <n>] [--preview-filter <text>]"
+    );
     eprintln!("Usage: cargo xtask release --help");
     eprintln!("Usage: cargo xtask target --help");
     eprintln!(
@@ -101,6 +104,36 @@ fn usage() {
     eprintln!(
         "Common: --quiet; --tag, --output-dir, --architecture, --msi-path, --transform, --smoke-install"
     );
+}
+
+fn run_preview(args: &[String]) -> ExitCode {
+    let mut release = false;
+    let mut app_args = vec!["--preview".to_owned()];
+    for arg in args {
+        if arg == "--release" {
+            release = true;
+        } else if arg != "--preview" {
+            app_args.push(arg.clone());
+        }
+    }
+    let mut cmd = std::process::Command::new("cargo");
+    cmd.current_dir(repo_root())
+        .args(["run", "-p", "opentaskbar-app"]);
+    if release {
+        cmd.arg("--release");
+    }
+    cmd.arg("--").args(&app_args);
+    match cmd.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("preview: exited with status {status}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("preview: could not run cargo: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run_gate(args: &[String]) -> Result<String, Vec<String>> {
@@ -172,6 +205,9 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    if args.first().map(String::as_str) == Some("preview") {
+        return run_preview(&args[1..]);
     }
     if args.first().map(String::as_str) == Some("notice") {
         return match notice::run() {

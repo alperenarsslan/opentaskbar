@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — Windows 用嘅 Dock，就好似 macOS 嗰個咁。" width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: Windows 用嘅 Dock，就好似 macOS 嗰個咁。" width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar 用一排浮動嘅應用程式圖示代替 Windows 工作列。將滑鼠移去圖示上面，佢就會變大；撳一下就會開啟應用程式。佢支援 Windows 10 同 11。你可以喺 [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8) 下載，或者用 MSI 安裝程式裝去你想要嘅任何資料夾，又或者直接執行免安裝 EXE — 兩個方法都唔需要管理員權限。
+OpenTaskbar 用一排浮動嘅應用程式圖示代替 Windows 工作列。將滑鼠移去圖示上面，佢就會變大；撳一下就會開啟應用程式。佢支援 Windows 10 同 11。你可以喺 [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8) 下載，或者用 MSI 安裝程式裝去你想要嘅任何資料夾，又或者直接執行免安裝 EXE, 兩個方法都唔需要管理員權限。
 
 ## 你可以用佢做啲咩
 
@@ -31,7 +31,7 @@ OpenTaskbar 用一排浮動嘅應用程式圖示代替 Windows 工作列。將�
 - **將常用應用程式放喺手邊。** 將應用程式拖去 Dock 上面就可以釘選。你可以移動圖示、將相關嘅應用程式放埋一組，或者建立資料夾堆疊。將圖示拖出 Dock 就可以取消釘選。
 - **用到 Windows 嘅控制項。** 開始、搜尋、工作檢視同資源回收筒都有自己嘅按鈕。可以俾開始、搜尋同工作檢視圖示各自嘅顏色，或者留返佢哋跟隨你嘅主題。資源回收筒同你嘅應用程式圖示一樣大，放大同動畫效果都一樣。右鍵撳應用程式，就可以睇佢嘅 Windows 跳躍清單（釘選咗嘅工作同最近嘅檔案）。
 - **想收埋就收埋。** 你可以揀永遠顯示、有視窗遮住佢嗰陣收埋，或者收埋到等你將滑鼠移去邊緣先彈出嚟。全螢幕打機同睇片嗰陣，佢都會自動讓開。
-- **整到似你自己嘅風格。** 可以將佢移去螢幕底部、左邊或者右邊；改佢嘅大小、圓角同透明效果；揀十二款顏色主題其中一款，或者加你自己嘅。可以將 Dock 整到好細或者好大，個別調整圖示大小，再將佢哋拉埋啲 — 睇[自訂你嘅 Dock](#自訂你嘅-dock)。你仲可以換應用程式圖示 — 睇[主題](docs/guides/themes.md)。
+- **整到似你自己嘅風格。** 可以將佢移去螢幕底部、左邊或者右邊；改佢嘅大小、圓角同透明效果；揀十二款顏色主題其中一款，或者加你自己嘅。可以將 Dock 整到好細或者好大，個別調整圖示大小，再將佢哋拉埋啲, 睇[自訂你嘅 Dock](#自訂你嘅-dock)。你仲可以換應用程式圖示, 睇[主題](docs/guides/themes.md)。
 - **幫圖示加動畫。** 調整圖示放大嘅程度，仲可以揀你指向、開啟、還原或者閂應用程式嗰陣，或者應用程式需要你注意嗰陣會發生咩事。
 - **一眼睇到有用嘅嘢。** 目錄入面有 62 個內建小工具（連 Dock 專用輔助嘅資料夾堆疊同應用程式群組，以及顯示桌面 shell 動作，總共 65 個），包括時鐘同日曆、天氣、今日進度、計時器、倒數、系統統計、網速、電池、藍牙電池、儲存空間、九個 AI 額度供應商、媒體、音訊、快速設定、鍵盤配置、專注、螢幕使用時間、電源模式同截圖。你仲可以[加入自訂小工具](docs/guides/custom-widgets.md)，佢哋會動態載入。開啟**精簡 AI 用量**，每個 AI 額度就會縮到只剩標誌同 5 小時上限剩返幾多；指向其中一個就會展開。**精簡媒體**對媒體小工具都一樣：會縮到只剩專輯封面同一道跟住音樂郁嘅聲波，打開就見到標題、歌手同剩餘時間。
 - **用盡成個螢幕。** 當 Dock 放喺底部，最大化嘅視窗會啱啱好停喺佢頂部，即使 Dock 比 Windows 工作列矮都一樣，而且你調整 Dock 大小嗰陣，視窗都會跟住變。
@@ -89,7 +89,7 @@ Dock 執行緊嘅時候，改動會即時生效。
 1. 去 [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) 下載 MSI 安裝程式：[`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi)（大部分電腦）或者 [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi)（32 位元 Windows）。
 2. 雙擊佢，喺**目標資料夾**頁面揀你想要嘅任何資料夾。佢只會為你嘅使用者安裝，加一個開始選單捷徑，之後可以喺設定 → 應用程式移除。唔需要管理員權限，亦唔需要額外軟件。
 
-唔想裝任何嘢？咁就下載 [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe)（或者 x86 版本），雙擊佢就得 — 放喺邊度都可以執行。免安裝版會自己檢查有冇新版本。每個版本仲包括免安裝 ZIP、可以直接上架 Store 嘅 MSIX 套件，同埋用嚟驗證嘅 `checksums.txt`（SHA-256）。
+唔想裝任何嘢？咁就下載 [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe)（或者 x86 版本），雙擊佢就得, 放喺邊度都可以執行。免安裝版會自己檢查有冇新版本。每個版本仲包括免安裝 ZIP、可以直接上架 Store 嘅 MSIX 套件，同埋用嚟驗證嘅 `checksums.txt`（SHA-256）。
 
 你需要 Windows 10（2004 版或者更新）或者 Windows 11。語言轉換、靜默部署同套件管理員相關嘅注意事項，睇[安裝](docs/guides/installing.md)；所有官方渠道（Microsoft Store、GitHub Releases、WinGet 來源）同第三方目錄嘅狀態，就睇[發佈渠道](docs/guides/distribution.md)。
 
@@ -99,12 +99,12 @@ Dock 執行緊嘅時候，改動會即時生效。
 
 ## 私隱同授權
 
-OpenTaskbar 唔會收集你任何資料。免安裝版預設會檢查更新；唔想檢查嘅話可以喺設定度關咗佢。除此之外，佢只會喺你開啟需要上網嘅功能（例如天氣）嗰陣先連線，而你嘅憑證會留喺你部電腦。睇[PRIVACY.md](PRIVACY.md)。佢以 MIT 授權免費提供 — 睇[LICENSE](LICENSE)。
+OpenTaskbar 唔會收集你任何資料。免安裝版預設會檢查更新；唔想檢查嘅話可以喺設定度關咗佢。除此之外，佢只會喺你開啟需要上網嘅功能（例如天氣）嗰陣先連線，而你嘅憑證會留喺你部電腦。睇[PRIVACY.md](PRIVACY.md)。佢以 MIT 授權免費提供, 睇[LICENSE](LICENSE)。
 
 <details>
 <summary><strong>技術細節（俾開發者睇）</strong></summary>
 
-版本 **v0.3.6-stable**（穩定渠道；開發版本用 `vX.Y.Z-<8-character Git HEAD SHA>`）。倉庫根目錄係一個 Cargo 工作區；以下所有指令都要喺嗰度執行。
+版本 **v0.3.8-stable**（穩定渠道；開發版本用 `vX.Y.Z-<8-character Git HEAD SHA>`）。倉庫根目錄係一個 Cargo 工作區；以下所有指令都要喺嗰度執行。
 
 ### 建置同檢查
 

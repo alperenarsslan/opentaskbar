@@ -6,6 +6,12 @@
 // with the affected (locale, key) instead of silently accepting the new value.
 // To re-approve an entry, update its fingerprint after re-review; remove entries
 // whose value is no longer en-US-identical.
+//
+// Reviewed words that are the target language's own term, not a missing translation:
+// - WidgetPresetStreamer: "Streamer" is the established word for a live broadcaster.
+// - WidgetPresetMinimal: "Minimal" names a style; ChipLookMinimal is a separate look.
+// - ChipPartText: "Label" is the native term in id-ID and nl-NL, as elsewhere there.
+// - VisibilityRuleLimit: "Limit" is the Polish word for a numeric bound.
 #[rustfmt::skip]
 pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("ar", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
@@ -14,6 +20,7 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("ar", "other.WorldClockRelativeHours", fnv1a("{0} h")),
     ("ar", "telemetry.BatteryRemainingHours", fnv1a("{0}% · {1}h {2}m")),
     ("ar", "telemetry.BatteryRemainingMinutes", fnv1a("{0}% · {1}m")),
+    ("ar", "telemetry.NetSpeedPing", fnv1a("Ping")),
     ("ar", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("ar", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
     ("ar", "telemetry.StatsAxisSecondsShort", fnv1a("{0}s")),
@@ -40,6 +47,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("bg-BG", "other.WorldClockRelativeHours", fnv1a("{0} h")),
     ("bg-BG", "telemetry.BatteryRemainingHours", fnv1a("{0}% · {1}h {2}m")),
     ("bg-BG", "telemetry.BatteryRemainingMinutes", fnv1a("{0}% · {1}m")),
+    ("bg-BG", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("bg-BG", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("bg-BG", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("bg-BG", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
     ("bg-BG", "telemetry.StatsAxisSecondsShort", fnv1a("{0}s")),
@@ -80,6 +89,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("de-DE", "other.CornerStyleSquircle", fnv1a("Squircle")),
     ("de-DE", "other.Desktop", fnv1a("Desktop")),
     ("de-DE", "other.Downloads", fnv1a("Downloads")),
+    ("de-DE", "other.IconStyleNeon", fnv1a("Neon")),
+    ("de-DE", "other.IconStyleSquircle", fnv1a("Squircle")),
     ("de-DE", "other.Layout", fnv1a("Layout")),
     ("de-DE", "other.MediaLive", fnv1a("Live")),
     ("de-DE", "other.MonthApril", fnv1a("April")),
@@ -94,6 +105,9 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("de-DE", "shell.GitHubActivityRepository", fnv1a("Repository")),
     ("de-DE", "shell.GitHubActivityReviews", fnv1a("Reviews")),
     ("de-DE", "shell.Version", fnv1a("Version")),
+    ("de-DE", "telemetry.NetSpeedLatencyTargetRouter", fnv1a("Router")),
+    ("de-DE", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("de-DE", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("de-DE", "telemetry.NetworkDownload", fnv1a("Download")),
     ("de-DE", "telemetry.NetworkSystemTraffic", fnv1a("System")),
     ("de-DE", "telemetry.NetworkUpload", fnv1a("Upload")),
@@ -114,18 +128,24 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("de-DE", "widgets.WidgetDetailDetail", fnv1a("Detail")),
     ("de-DE", "widgets.WidgetDetailInfo", fnv1a("Info")),
     ("de-DE", "widgets.WidgetDetailStatus", fnv1a("Status")),
+    ("de-DE", "widgets.WidgetPresetMinimal", fnv1a("Minimal")),
+    ("de-DE", "widgets.WidgetPresetStreamer", fnv1a("Streamer")),
     ("de-DE", "widgets.WidgetScreenshot", fnv1a("Screenshot")),
     ("de-DE", "widgets.Widgets", fnv1a("Widgets")),
     ("es-ES", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
     ("es-ES", "other.CornerStyleSquircle", fnv1a("Squircle")),
     ("es-ES", "other.General", fnv1a("General")),
     ("es-ES", "other.HoursMinutesFormat", fnv1a("{0} h {1} min")),
+    ("es-ES", "other.IconStyleSquircle", fnv1a("Squircle")),
     ("es-ES", "other.MinutesFormat", fnv1a("{0} min")),
     ("es-ES", "other.MinutesShort", fnv1a("{0} min")),
     ("es-ES", "other.SecondsValue", fnv1a("{0}s")),
     ("es-ES", "other.TwitchChannelsPlaceholder", fnv1a("elraenn, shroud, lirik")),
     ("es-ES", "other.WorldClockRelativeHours", fnv1a("{0} h")),
     ("es-ES", "settings.SectionSystem", fnv1a("General")),
+    ("es-ES", "telemetry.NetSpeedLatencyTargetRouter", fnv1a("Router")),
+    ("es-ES", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("es-ES", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("es-ES", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("es-ES", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
     ("es-ES", "telemetry.StatsUptimeDaysFormat", fnv1a("{0}d {1}h {2}m")),
@@ -135,11 +155,16 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("es-ES", "themes.ThemeWidgetPackSuffix", fnv1a("Widgets")),
     ("es-ES", "widgets.CountdownMinutesShort", fnv1a("{0} min")),
     ("es-ES", "widgets.CryptoPeriodDay", fnv1a("24 h")),
+    ("es-ES", "widgets.FocusMinutesValue", fnv1a("{0} min")),
     ("es-ES", "widgets.PrayerDhuhr", fnv1a("Dhuhr")),
     ("es-ES", "widgets.PrayerFajr", fnv1a("Fajr")),
     ("es-ES", "widgets.PrayerIsha", fnv1a("Isha")),
     ("es-ES", "widgets.PrayerMaghrib", fnv1a("Maghrib")),
     ("es-ES", "widgets.StopwatchTotalTime", fnv1a("Total")),
+    ("es-ES", "widgets.WidgetInsightHours", fnv1a("{0} h")),
+    ("es-ES", "widgets.WidgetInsightHoursMinutes", fnv1a("{0} h {1} min")),
+    ("es-ES", "widgets.WidgetInsightMinutes", fnv1a("{0} min")),
+    ("es-ES", "widgets.WidgetPresetStreamer", fnv1a("Streamer")),
     ("es-ES", "widgets.Widgets", fnv1a("Widgets")),
     ("fr-FR", "common.OpenTerminalAdmin", fnv1a("Terminal (Admin)")),
     ("fr-FR", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
@@ -150,6 +175,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("fr-FR", "other.Diagnostics", fnv1a("Diagnostics")),
     ("fr-FR", "other.Documents", fnv1a("Documents")),
     ("fr-FR", "other.HoursMinutesFormat", fnv1a("{0} h {1} min")),
+    ("fr-FR", "other.IconStyleMonochrome", fnv1a("Monochrome")),
+    ("fr-FR", "other.IconStyleSquircle", fnv1a("Squircle")),
     ("fr-FR", "other.Microphone", fnv1a("Microphone")),
     ("fr-FR", "other.MinutesFormat", fnv1a("{0} min")),
     ("fr-FR", "other.MinutesShort", fnv1a("{0} min")),
@@ -165,6 +192,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("fr-FR", "shell.GitHubActivityIssues", fnv1a("Issues")),
     ("fr-FR", "shell.Version", fnv1a("Version")),
     ("fr-FR", "telemetry.AudioApps", fnv1a("Applications")),
+    ("fr-FR", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("fr-FR", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("fr-FR", "telemetry.Volume", fnv1a("Volume")),
     ("fr-FR", "themes.ColorAngle", fnv1a("Angle")),
     ("fr-FR", "themes.ColorSwatchAccent", fnv1a("Accent")),
@@ -180,6 +209,7 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("fr-FR", "widgets.CryptoPeriodDay", fnv1a("24 h")),
     ("fr-FR", "widgets.CryptoSource", fnv1a("Source")),
     ("fr-FR", "widgets.DeveloperContributionsTotal", fnv1a("{0} contributions")),
+    ("fr-FR", "widgets.FocusMinutesValue", fnv1a("{0} min")),
     ("fr-FR", "widgets.FocusPause", fnv1a("Pause")),
     ("fr-FR", "widgets.FocusSession", fnv1a("Session {0}")),
     ("fr-FR", "widgets.FocusSessionsLabel", fnv1a("Sessions")),
@@ -197,10 +227,16 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("fr-FR", "widgets.WidgetCrypto", fnv1a("Crypto")),
     ("fr-FR", "widgets.WidgetDate", fnv1a("Date")),
     ("fr-FR", "widgets.WidgetDetailCharge", fnv1a("Charge")),
+    ("fr-FR", "widgets.WidgetInsightHours", fnv1a("{0} h")),
+    ("fr-FR", "widgets.WidgetInsightHoursMinutes", fnv1a("{0} h {1} min")),
+    ("fr-FR", "widgets.WidgetInsightMinutes", fnv1a("{0} min")),
+    ("fr-FR", "widgets.WidgetPresetMinimal", fnv1a("Minimal")),
+    ("fr-FR", "widgets.WidgetPresetStreamer", fnv1a("Streamer")),
     ("fr-FR", "widgets.Widgets", fnv1a("Widgets")),
     ("hi-IN", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
     ("hi-IN", "other.SecondsValue", fnv1a("{0}s")),
     ("hi-IN", "other.TwitchChannelsPlaceholder", fnv1a("elraenn, shroud, lirik")),
+    ("hi-IN", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("hi-IN", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("hi-IN", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
     ("hi-IN", "telemetry.StatsAxisSecondsShort", fnv1a("{0}s")),
@@ -219,10 +255,13 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("id-ID", "other.BluetoothTypeKeyboard", fnv1a("Keyboard")),
     ("id-ID", "other.BluetoothTypeMouse", fnv1a("Mouse")),
     ("id-ID", "other.BluetoothTypeSpeaker", fnv1a("Speaker")),
+    ("id-ID", "other.ChipPartText", fnv1a("Label")),
     ("id-ID", "other.CornerStyleSquircle", fnv1a("Squircle")),
     ("id-ID", "other.Desktop", fnv1a("Desktop")),
     ("id-ID", "other.Edit", fnv1a("Edit")),
     ("id-ID", "other.FolderLabel", fnv1a("Folder")),
+    ("id-ID", "other.IconStyleNeon", fnv1a("Neon")),
+    ("id-ID", "other.IconStyleSquircle", fnv1a("Squircle")),
     ("id-ID", "other.MonthApril", fnv1a("April")),
     ("id-ID", "other.MonthNovember", fnv1a("November")),
     ("id-ID", "other.MonthSeptember", fnv1a("September")),
@@ -230,6 +269,9 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("id-ID", "other.SecondsValue", fnv1a("{0}s")),
     ("id-ID", "other.TwitchChannelsPlaceholder", fnv1a("elraenn, shroud, lirik")),
     ("id-ID", "other.TwitchOfflineSection", fnv1a("Offline")),
+    ("id-ID", "telemetry.NetSpeedLatencyTargetRouter", fnv1a("Router")),
+    ("id-ID", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("id-ID", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("id-ID", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("id-ID", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
     ("id-ID", "telemetry.StatsAxisSecondsShort", fnv1a("{0}s")),
@@ -270,6 +312,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("id-ID", "widgets.WidgetDeviceGamepad", fnv1a("Gamepad")),
     ("id-ID", "widgets.WidgetDeviceHeadset", fnv1a("Headset")),
     ("id-ID", "widgets.WidgetDeviceSpeaker", fnv1a("Speaker")),
+    ("id-ID", "widgets.WidgetPresetMinimal", fnv1a("Minimal")),
+    ("id-ID", "widgets.WidgetPresetStreamer", fnv1a("Streamer")),
     ("id-ID", "widgets.WidgetStopwatch", fnv1a("Stopwatch")),
     ("it-IT", "common.Backup", fnv1a("Backup")),
     ("it-IT", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
@@ -281,6 +325,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("it-IT", "other.CornerStyleSquircle", fnv1a("Squircle")),
     ("it-IT", "other.Desktop", fnv1a("Desktop")),
     ("it-IT", "other.HoursMinutesFormat", fnv1a("{0} h {1} min")),
+    ("it-IT", "other.IconStyleNeon", fnv1a("Neon")),
+    ("it-IT", "other.IconStyleSquircle", fnv1a("Squircle")),
     ("it-IT", "other.Layout", fnv1a("Layout")),
     ("it-IT", "other.MinutesFormat", fnv1a("{0} min")),
     ("it-IT", "other.MinutesShort", fnv1a("{0} min")),
@@ -290,6 +336,9 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("it-IT", "other.WorldClockRelativeHours", fnv1a("{0} h")),
     ("it-IT", "shell.GitHubActivityAccount", fnv1a("Account")),
     ("it-IT", "shell.GitHubActivityRepository", fnv1a("Repository")),
+    ("it-IT", "telemetry.NetSpeedLatencyTargetRouter", fnv1a("Router")),
+    ("it-IT", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("it-IT", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("it-IT", "telemetry.NetworkDownload", fnv1a("Download")),
     ("it-IT", "telemetry.NetworkUpload", fnv1a("Upload")),
     ("it-IT", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
@@ -304,6 +353,7 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("it-IT", "widgets.CountdownMinutesShort", fnv1a("{0} min")),
     ("it-IT", "widgets.CryptoPeriodDay", fnv1a("24 h")),
     ("it-IT", "widgets.DynamicIslandShortMedia", fnv1a("Media")),
+    ("it-IT", "widgets.FocusMinutesValue", fnv1a("{0} min")),
     ("it-IT", "widgets.GitStatusRepository", fnv1a("Repository")),
     ("it-IT", "widgets.PrayerDhuhr", fnv1a("Dhuhr")),
     ("it-IT", "widgets.PrayerFajr", fnv1a("Fajr")),
@@ -313,10 +363,15 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("it-IT", "widgets.WidgetCountdown", fnv1a("Timer")),
     ("it-IT", "widgets.WidgetDensityPerWidget", fnv1a("Per widget")),
     ("it-IT", "widgets.WidgetDetailInfo", fnv1a("Info")),
+    ("it-IT", "widgets.WidgetInsightHours", fnv1a("{0} h")),
+    ("it-IT", "widgets.WidgetInsightHoursMinutes", fnv1a("{0} h {1} min")),
+    ("it-IT", "widgets.WidgetInsightMinutes", fnv1a("{0} min")),
+    ("it-IT", "widgets.WidgetPresetStreamer", fnv1a("Streamer")),
     ("it-IT", "widgets.WidgetScreenshot", fnv1a("Screenshot")),
     ("ja-JP", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
     ("ja-JP", "other.SecondsValue", fnv1a("{0}s")),
     ("ja-JP", "other.TwitchChannelsPlaceholder", fnv1a("elraenn, shroud, lirik")),
+    ("ja-JP", "telemetry.NetSpeedPing", fnv1a("Ping")),
     ("ja-JP", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("ja-JP", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
     ("ja-JP", "widgets.DeveloperCountB", fnv1a("{0}B")),
@@ -337,9 +392,12 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("nl-NL", "other.AiAccountsHeading", fnv1a("Accounts")),
     ("nl-NL", "other.AppGroupAppsCount", fnv1a("{0} apps")),
     ("nl-NL", "other.BluetoothTypeGamepad", fnv1a("Controller")),
+    ("nl-NL", "other.ChipPartText", fnv1a("Label")),
     ("nl-NL", "other.ClipboardLink", fnv1a("Link")),
     ("nl-NL", "other.CornerStyleCapsule", fnv1a("Capsule")),
     ("nl-NL", "other.CornerStyleSquircle", fnv1a("Squircle")),
+    ("nl-NL", "other.IconStyleNeon", fnv1a("Neon")),
+    ("nl-NL", "other.IconStyleSquircle", fnv1a("Squircle")),
     ("nl-NL", "other.MediaLive", fnv1a("Live")),
     ("nl-NL", "other.MinutesFormat", fnv1a("{0} min")),
     ("nl-NL", "other.MinutesShort", fnv1a("{0} min")),
@@ -352,6 +410,9 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("nl-NL", "shell.GitHubActivityIssues", fnv1a("Issues")),
     ("nl-NL", "shell.GitHubActivityRepository", fnv1a("Repository")),
     ("nl-NL", "shell.GitHubActivityReviews", fnv1a("Reviews")),
+    ("nl-NL", "telemetry.NetSpeedLatencyTargetRouter", fnv1a("Router")),
+    ("nl-NL", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("nl-NL", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("nl-NL", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("nl-NL", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
     ("nl-NL", "telemetry.StatsUptimeMinutesFormat", fnv1a("{0}m")),
@@ -376,6 +437,7 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("nl-NL", "widgets.FileDropCountOne", fnv1a("1 item")),
     ("nl-NL", "widgets.FileDropCountTwo", fnv1a("{0} items")),
     ("nl-NL", "widgets.Focus", fnv1a("Focus")),
+    ("nl-NL", "widgets.FocusMinutesValue", fnv1a("{0} min")),
     ("nl-NL", "widgets.GitStatusBranch", fnv1a("Branch")),
     ("nl-NL", "widgets.GitStatusRepository", fnv1a("Repository")),
     ("nl-NL", "widgets.IslandSubmitEnter", fnv1a("Enter")),
@@ -390,6 +452,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("nl-NL", "widgets.WidgetDetailDetail", fnv1a("Detail")),
     ("nl-NL", "widgets.WidgetDetailInfo", fnv1a("Info")),
     ("nl-NL", "widgets.WidgetDetailStatus", fnv1a("Status")),
+    ("nl-NL", "widgets.WidgetInsightMinutes", fnv1a("{0} min")),
+    ("nl-NL", "widgets.WidgetPresetStreamer", fnv1a("Streamer")),
     ("nl-NL", "widgets.WidgetStopwatch", fnv1a("Stopwatch")),
     ("nl-NL", "widgets.Widgets", fnv1a("Widgets")),
     ("pl-PL", "dock.Start", fnv1a("Start")),
@@ -397,6 +461,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("pl-PL", "other.CornerStyleSquircle", fnv1a("Squircle")),
     ("pl-PL", "other.FolderLabel", fnv1a("Folder")),
     ("pl-PL", "other.Gradient", fnv1a("Gradient")),
+    ("pl-PL", "other.IconStyleNeon", fnv1a("Neon")),
+    ("pl-PL", "other.IconStyleSquircle", fnv1a("Squircle")),
     ("pl-PL", "other.MinutesFormat", fnv1a("{0} min")),
     ("pl-PL", "other.MinutesShort", fnv1a("{0} min")),
     ("pl-PL", "other.ScreenshotFolder", fnv1a("Folder")),
@@ -404,6 +470,10 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("pl-PL", "other.TwitchChannelsPlaceholder", fnv1a("elraenn, shroud, lirik")),
     ("pl-PL", "other.TwitchOfflineSection", fnv1a("Offline")),
     ("pl-PL", "other.UnitAuto", fnv1a("Auto")),
+    ("pl-PL", "other.VisibilityRuleLimit", fnv1a("Limit")),
+    ("pl-PL", "telemetry.NetSpeedLatencyTargetRouter", fnv1a("Router")),
+    ("pl-PL", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("pl-PL", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("pl-PL", "telemetry.NetworkSystemTraffic", fnv1a("System")),
     ("pl-PL", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("pl-PL", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
@@ -411,12 +481,15 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("pl-PL", "widgets.CountdownMinutesShort", fnv1a("{0} min")),
     ("pl-PL", "widgets.DynamicIslandShortMedia", fnv1a("Media")),
     ("pl-PL", "widgets.FileDropFolderName", fnv1a("Folder")),
+    ("pl-PL", "widgets.FocusMinutesValue", fnv1a("{0} min")),
     ("pl-PL", "widgets.IslandSubmitEnter", fnv1a("Enter")),
     ("pl-PL", "widgets.PrayerDhuhr", fnv1a("Dhuhr")),
     ("pl-PL", "widgets.PrayerFajr", fnv1a("Fajr")),
     ("pl-PL", "widgets.PrayerIsha", fnv1a("Isha")),
     ("pl-PL", "widgets.PrayerMaghrib", fnv1a("Maghrib")),
     ("pl-PL", "widgets.WidgetDetailStatus", fnv1a("Status")),
+    ("pl-PL", "widgets.WidgetInsightMinutes", fnv1a("{0} min")),
+    ("pl-PL", "widgets.WidgetPresetStreamer", fnv1a("Streamer")),
     ("pt-BR", "common.Backup", fnv1a("Backup")),
     ("pt-BR", "common.OpenTerminalAdmin", fnv1a("Terminal (Admin)")),
     ("pt-BR", "dock.LauncherMouse", fnv1a("Mouse")),
@@ -424,6 +497,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("pt-BR", "other.ClipboardLink", fnv1a("Link")),
     ("pt-BR", "other.CornerStyleSquircle", fnv1a("Squircle")),
     ("pt-BR", "other.HoursMinutesFormat", fnv1a("{0} h {1} min")),
+    ("pt-BR", "other.IconStyleNeon", fnv1a("Neon")),
+    ("pt-BR", "other.IconStyleSquircle", fnv1a("Squircle")),
     ("pt-BR", "other.Layout", fnv1a("Layout")),
     ("pt-BR", "other.MinutesFormat", fnv1a("{0} min")),
     ("pt-BR", "other.MinutesShort", fnv1a("{0} min")),
@@ -433,6 +508,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("pt-BR", "other.UnitPixels", fnv1a("Pixels")),
     ("pt-BR", "other.WorldClockRelativeHours", fnv1a("{0} h")),
     ("pt-BR", "shell.GitHubActivityIssues", fnv1a("Issues")),
+    ("pt-BR", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("pt-BR", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("pt-BR", "telemetry.NetworkDownload", fnv1a("Download")),
     ("pt-BR", "telemetry.NetworkUpload", fnv1a("Upload")),
     ("pt-BR", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
@@ -449,6 +526,7 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("pt-BR", "widgets.CountdownMinutesShort", fnv1a("{0} min")),
     ("pt-BR", "widgets.CryptoPeriodDay", fnv1a("24 h")),
     ("pt-BR", "widgets.FileDropCountOne", fnv1a("1 item")),
+    ("pt-BR", "widgets.FocusMinutesValue", fnv1a("{0} min")),
     ("pt-BR", "widgets.GitStatusBranch", fnv1a("Branch")),
     ("pt-BR", "widgets.IslandSubmitEnter", fnv1a("Enter")),
     ("pt-BR", "widgets.PrayerDhuhr", fnv1a("Dhuhr")),
@@ -456,6 +534,10 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("pt-BR", "widgets.PrayerIsha", fnv1a("Isha")),
     ("pt-BR", "widgets.PrayerMaghrib", fnv1a("Maghrib")),
     ("pt-BR", "widgets.StopwatchTotalTime", fnv1a("Total")),
+    ("pt-BR", "widgets.WidgetInsightHours", fnv1a("{0} h")),
+    ("pt-BR", "widgets.WidgetInsightHoursMinutes", fnv1a("{0} h {1} min")),
+    ("pt-BR", "widgets.WidgetInsightMinutes", fnv1a("{0} min")),
+    ("pt-BR", "widgets.WidgetPresetStreamer", fnv1a("Streamer")),
     ("pt-BR", "widgets.Widgets", fnv1a("Widgets")),
     ("ru-RU", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
     ("ru-RU", "other.SecondsValue", fnv1a("{0}s")),
@@ -471,6 +553,7 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("si-LK", "other.WorldClockRelativeHours", fnv1a("{0} h")),
     ("si-LK", "telemetry.BatteryRemainingHours", fnv1a("{0}% · {1}h {2}m")),
     ("si-LK", "telemetry.BatteryRemainingMinutes", fnv1a("{0}% · {1}m")),
+    ("si-LK", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("si-LK", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("si-LK", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
     ("si-LK", "telemetry.StatsAxisSecondsShort", fnv1a("{0}s")),
@@ -512,10 +595,13 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("sr-Cyrl-RS", "widgets.PrayerMaghrib", fnv1a("Maghrib")),
     ("sr-Cyrl-RS", "widgets.SocialHandlePlaceholder", fnv1a("@handle")),
     ("sr-Latn-RS", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
+    ("sr-Latn-RS", "other.IconStyleNeon", fnv1a("Neon")),
     ("sr-Latn-RS", "other.MinutesFormat", fnv1a("{0} min")),
     ("sr-Latn-RS", "other.MinutesShort", fnv1a("{0} min")),
     ("sr-Latn-RS", "other.TwitchChannelsPlaceholder", fnv1a("elraenn, shroud, lirik")),
     // SI symbol for seconds, written the same way in this language.
+    ("sr-Latn-RS", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("sr-Latn-RS", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("sr-Latn-RS", "telemetry.NetSpeedPollIntervalValue", fnv1a("{0} s")),
     ("sr-Latn-RS", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("sr-Latn-RS", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
@@ -525,6 +611,7 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("sr-Latn-RS", "widgets.DeveloperCountB", fnv1a("{0}B")),
     ("sr-Latn-RS", "widgets.DeveloperCountK", fnv1a("{0}K")),
     ("sr-Latn-RS", "widgets.DeveloperCountM", fnv1a("{0}M")),
+    ("sr-Latn-RS", "widgets.FocusMinutesValue", fnv1a("{0} min")),
     ("sr-Latn-RS", "widgets.IslandSubmitEnter", fnv1a("Enter")),
     ("sr-Latn-RS", "widgets.PrayerDhuhr", fnv1a("Dhuhr")),
     ("sr-Latn-RS", "widgets.PrayerFajr", fnv1a("Fajr")),
@@ -534,11 +621,13 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("sr-Latn-RS", "widgets.SocialHandlePlaceholder", fnv1a("@handle")),
     ("sr-Latn-RS", "widgets.WidgetDetailStatus", fnv1a("Status")),
     ("sr-Latn-RS", "widgets.WidgetGitStatus", fnv1a("Git status")),
+    ("sr-Latn-RS", "widgets.WidgetInsightMinutes", fnv1a("{0} min")),
     ("sv-SE", "dock.AutoHideSmart", fnv1a("Smart")),
     ("sv-SE", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
     ("sv-SE", "dock.Start", fnv1a("Start")),
     ("sv-SE", "other.ClipboardText", fnv1a("Text")),
     ("sv-SE", "other.HoursMinutesFormat", fnv1a("{0} h {1} min")),
+    ("sv-SE", "other.IconStyleNeon", fnv1a("Neon")),
     ("sv-SE", "other.Layout", fnv1a("Layout")),
     ("sv-SE", "other.MediaLive", fnv1a("Live")),
     ("sv-SE", "other.MinutesFormat", fnv1a("{0} min")),
@@ -550,6 +639,9 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("sv-SE", "shell.GitHubActivityRepository", fnv1a("Repository")),
     ("sv-SE", "shell.Version", fnv1a("Version")),
     ("sv-SE", "telemetry.Cpu", fnv1a("Processor")),
+    ("sv-SE", "telemetry.NetSpeedLatencyTargetRouter", fnv1a("Router")),
+    ("sv-SE", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("sv-SE", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("sv-SE", "telemetry.NetworkSystemTraffic", fnv1a("System")),
     // SI symbol for seconds, written the same way in this language.
     ("sv-SE", "telemetry.NetSpeedPollIntervalValue", fnv1a("{0} s")),
@@ -581,6 +673,7 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("sv-SE", "widgets.DeveloperCurrentStreak", fnv1a("{0}d")),
     ("sv-SE", "widgets.DeveloperDays", fnv1a("{0}d")),
     ("sv-SE", "widgets.DynamicIslandShortMedia", fnv1a("Media")),
+    ("sv-SE", "widgets.FocusMinutesValue", fnv1a("{0} min")),
     ("sv-SE", "widgets.GitStatusRepository", fnv1a("Repository")),
     ("sv-SE", "widgets.PrayerDhuhr", fnv1a("Dhuhr")),
     ("sv-SE", "widgets.PrayerFajr", fnv1a("Fajr")),
@@ -601,6 +694,11 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("sv-SE", "widgets.WidgetDurationDay", fnv1a("{0}d")),
     ("sv-SE", "widgets.WidgetDurationDayHour", fnv1a("{0}d {1}h")),
     ("sv-SE", "widgets.WidgetDurationHour", fnv1a("{0}h")),
+    ("sv-SE", "widgets.WidgetInsightHours", fnv1a("{0} h")),
+    ("sv-SE", "widgets.WidgetInsightHoursMinutes", fnv1a("{0} h {1} min")),
+    ("sv-SE", "widgets.WidgetInsightMinutes", fnv1a("{0} min")),
+    ("sv-SE", "widgets.WidgetPresetMinimal", fnv1a("Minimal")),
+    ("sv-SE", "widgets.WidgetPresetStreamer", fnv1a("Streamer")),
     ("ta-LK", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
     ("ta-LK", "other.SecondsValue", fnv1a("{0}s")),
     ("ta-LK", "other.TwitchChannelsPlaceholder", fnv1a("elraenn, shroud, lirik")),
@@ -617,6 +715,10 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("ta-LK", "widgets.PrayerIsha", fnv1a("Isha")),
     ("ta-LK", "widgets.PrayerMaghrib", fnv1a("Maghrib")),
     ("ta-LK", "widgets.SocialHandlePlaceholder", fnv1a("@handle")),
+    ("tr-TR", "other.IconStyleNeon", fnv1a("Neon")),
+    ("tr-TR", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("tr-TR", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
+    ("tr-TR", "widgets.WidgetPresetMinimal", fnv1a("Minimal")),
     ("uk-UA", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
     ("uk-UA", "other.SecondsValue", fnv1a("{0}s")),
     ("uk-UA", "other.TwitchChannelsPlaceholder", fnv1a("elraenn, shroud, lirik")),
@@ -625,6 +727,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("yue-Hant-HK", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
     ("yue-Hant-HK", "other.SecondsValue", fnv1a("{0}s")),
     ("yue-Hant-HK", "other.TwitchChannelsPlaceholder", fnv1a("elraenn, shroud, lirik")),
+    ("yue-Hant-HK", "telemetry.NetSpeedPing", fnv1a("Ping")),
+    ("yue-Hant-HK", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
     ("yue-Hant-HK", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("yue-Hant-HK", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
     ("yue-Hant-HK", "telemetry.StatsAxisSecondsShort", fnv1a("{0}s")),
@@ -640,14 +744,126 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("zh-CN", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
     ("zh-CN", "other.SecondsValue", fnv1a("{0}s")),
     ("zh-CN", "other.TwitchChannelsPlaceholder", fnv1a("elraenn, shroud, lirik")),
+    ("zh-CN", "telemetry.NetSpeedPing", fnv1a("Ping")),
     ("zh-CN", "widgets.DeveloperCountB", fnv1a("{0}B")),
     ("zh-CN", "widgets.DeveloperCountK", fnv1a("{0}K")),
     ("zh-CN", "widgets.DeveloperCountM", fnv1a("{0}M")),
     ("zh-TW", "other.TwitchChannelsPlaceholder", fnv1a("elraenn, shroud, lirik")),
+    ("zh-TW", "telemetry.NetSpeedPing", fnv1a("Ping")),
     ("zh-TW", "widgets.DeveloperCountB", fnv1a("{0}B")),
     ("zh-TW", "widgets.DeveloperCountK", fnv1a("{0}K")),
     ("zh-TW", "widgets.DeveloperCountM", fnv1a("{0}M")),
 ];
+
+/// High-level reason an entry is identical to `en-US`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllowlistCategory {
+    /// Numeric/unit format templates such as `{0}s`, `{0}h {1}m`, or `24 h`.
+    UnitOrFormat,
+    /// Proper nouns, brand names, prayer method names, or example handles.
+    BrandOrProper,
+    /// Established technical terms or loanwords (`Ping`, `Enter`, `Start`, `Wi-Fi`).
+    TechnicalTerm,
+    /// Remaining identical strings worth periodic translation review.
+    ReviewCandidate,
+}
+
+/// Classifies an allowlisted `(key, english_value)` entry for reporting.
+#[must_use]
+pub fn classify_allowlist_entry(key: &str, value: &str) -> AllowlistCategory {
+    if key.contains("Placeholder")
+        || key.contains("PrayerMethod")
+        || matches!(
+            key,
+            "widgets.PrayerDhuhr"
+                | "widgets.PrayerFajr"
+                | "widgets.PrayerIsha"
+                | "widgets.PrayerMaghrib"
+                | "telemetry.RadioBluetoothStatus"
+                | "telemetry.RadioWifiStatus"
+        )
+    {
+        return AllowlistCategory::BrandOrProper;
+    }
+    if value.chars().all(|c| {
+        c.is_ascii_digit()
+            || matches!(
+                c,
+                '{' | '}'
+                    | '%'
+                    | '·'
+                    | '/'
+                    | ':'
+                    | '+'
+                    | '-'
+                    | '('
+                    | ')'
+                    | ' '
+                    | 'd'
+                    | 'h'
+                    | 'm'
+                    | 's'
+                    | 'p'
+                    | 'x'
+                    | 'K'
+                    | 'M'
+                    | 'B'
+                    | 'n'
+                    | 'i'
+            )
+    }) {
+        return AllowlistCategory::UnitOrFormat;
+    }
+    if matches!(
+        value,
+        "Ping"
+            | "Enter"
+            | "Wi-Fi"
+            | "Bluetooth"
+            | "Start"
+            | "Link"
+            | "Text"
+            | "Desktop"
+            | "Squircle"
+            | "Sound"
+            | "Terminal (Admin)"
+            | "Downloads"
+            | "Layout"
+            | "Live"
+            | "Neon"
+            | "Pause"
+            | "Label"
+            | "Limit"
+            | "Minimal"
+            | "Streamer"
+    ) {
+        return AllowlistCategory::TechnicalTerm;
+    }
+    AllowlistCategory::ReviewCandidate
+}
+
+/// Summarizes `(unit_or_format, brand_or_proper, technical_term, review_candidate)`
+/// across `ALLOWED_IDENTICAL` using the `en-US` catalog values.
+#[must_use]
+pub fn category_counts(english: &[(String, String)]) -> (usize, usize, usize, usize) {
+    let mut unit = 0;
+    let mut brand = 0;
+    let mut technical = 0;
+    let mut review = 0;
+    for &(_locale, key, _) in ALLOWED_IDENTICAL {
+        let value = english
+            .iter()
+            .find(|(k, _)| k == key)
+            .map_or("", |(_, v)| v.as_str());
+        match classify_allowlist_entry(key, value) {
+            AllowlistCategory::UnitOrFormat => unit += 1,
+            AllowlistCategory::BrandOrProper => brand += 1,
+            AllowlistCategory::TechnicalTerm => technical += 1,
+            AllowlistCategory::ReviewCandidate => review += 1,
+        }
+    }
+    (unit, brand, technical, review)
+}
 
 /// Stable 64-bit FNV-1a fingerprint of a reviewed en-US-identical value.
 /// `const fn` so every allowlist entry is verified at compile time.
@@ -661,4 +877,29 @@ pub const fn fnv1a(value: &str) -> u64 {
         index += 1;
     }
     hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_allowlist_entries_into_distinct_categories() {
+        assert_eq!(
+            classify_allowlist_entry("other.SecondsValue", "{0}s"),
+            AllowlistCategory::UnitOrFormat
+        );
+        assert_eq!(
+            classify_allowlist_entry("widgets.PrayerFajr", "Fajr"),
+            AllowlistCategory::BrandOrProper
+        );
+        assert_eq!(
+            classify_allowlist_entry("telemetry.NetSpeedPing", "Ping"),
+            AllowlistCategory::TechnicalTerm
+        );
+        assert_eq!(
+            classify_allowlist_entry("shell.GitHubActivityIssues", "Issues"),
+            AllowlistCategory::ReviewCandidate
+        );
+    }
 }

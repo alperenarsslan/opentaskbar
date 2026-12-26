@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
 
 type Rect = (f32, f32, f32, f32);
 
-const NOTE_GLYPH: &str = "\u{E70B}";
+const NOTE_GLYPH: &str = "\u{E70F}";
 const CLIPBOARD_GLYPH: &str = "\u{E8C8}";
 const AWAKE_GLYPH: &str = "\u{EC32}";
 const CHECK_GLYPH: &str = "\u{E73E}";
@@ -22,7 +22,7 @@ struct Theme {
     secondary: Rgb,
     accent: Rgb,
     ok: Rgb,
-    warm: Rgb,
+
     tile: Rgb,
     tile_text: Rgb,
     hinge: (Rgb, f32),
@@ -42,7 +42,7 @@ impl Theme {
             secondary: pal.text_secondary,
             accent: pal.accent,
             ok: pal.success,
-            warm: pal.warning,
+
             tile: if is_dark {
                 (0x2b, 0x2e, 0x35)
             } else {
@@ -76,7 +76,7 @@ fn lerp_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
     (blend(a.0, b.0), blend(a.1, b.1), blend(a.2, b.2))
 }
 
-fn smoothstep(x: f32) -> f32 {
+pub(super) fn smoothstep(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }
@@ -684,7 +684,7 @@ impl DcompEngine {
                         NOTE_GLYPH,
                         (gl, cy - 9.0, gr, cy + 9.0),
                         14.5,
-                        p.ink.warm,
+                        p.ink.accent,
                         0.96,
                     )?;
                     let badge_fmt = p.format(10.5, true, 0)?;
@@ -706,7 +706,7 @@ impl DcompEngine {
                         &primary(0.98)?,
                     )?;
                 }
-                ProductivityChip::Clipboard { latest } => {
+                ProductivityChip::Clipboard { count } => {
                     let dir = opentaskbar_ui::direction::direction();
                     let flip = |l: f32, r: f32| {
                         opentaskbar_ui::direction::mirror_span(dir, 0.0, width, l, r)
@@ -722,8 +722,8 @@ impl DcompEngine {
                     let text_l = pad + 22.0;
                     let (tl, tr) = flip(text_l, (width - pad).max(text_l + 12.0));
                     p.text(
-                        latest,
-                        &p.mono_format(11.5)?,
+                        &count.map_or_else(|| "–".to_owned(), |n| n.to_string()),
+                        &p.format(12.5, true, 1)?,
                         (tl, 0.0, tr, height),
                         &primary(0.98)?,
                     )?;

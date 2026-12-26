@@ -24,7 +24,7 @@ const BIN_EMPTY: &str = DELETE;
 const BIN_FULL: &str = DELETE;
 
 /// One `(Fluent, MDL2)` pair per icon, indexed by `AppIcon` discriminant.
-const GLYPHS: [(&str, &str); 33] = [
+const GLYPHS: [(&str, &str); 36] = [
     ("\u{E721}", "\u{E721}"),     // Search
     ("\u{E7C4}", "\u{E7C4}"),     // TaskView
     (CHEVRON_DOWN, CHEVRON_DOWN), // TrayChevron
@@ -58,6 +58,9 @@ const GLYPHS: [(&str, &str); 33] = [
     ("\u{ECA5}", "\u{ECA5}"),     // Group
     ("\u{E8CB}", "\u{E8CB}"),     // Sort
     (CHECK, CHECK),               // Check
+    ("\u{E77B}", "\u{E77B}"),     // Profile
+    ("\u{EDA2}", "\u{EDA2}"),     // Drive
+    ("\u{F3B1}", "\u{F3B1}"),     // SignOut
 ];
 
 /// Unified icon catalog backed by Windows 11's native `Segoe Fluent Icons` font.
@@ -103,6 +106,9 @@ pub enum AppIcon {
     Group,
     Sort,
     Check,
+    Profile,
+    Drive,
+    SignOut,
 }
 
 /// Official Windows 11 `Segoe Fluent Icons` Unicode codepoint for each icon.

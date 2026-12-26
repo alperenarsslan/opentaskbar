@@ -27,17 +27,7 @@ const GROUPS: [Widget; 5] = [
     Widget::LeetCode,
 ];
 
-const STAR_GOLD: Rgb = (251, 191, 36);
-const PR_GREEN: Rgb = (0x3f, 0xb9, 0x50);
-const ISSUE_BLUE: Rgb = (0x58, 0xa6, 0xff);
-const LEETCODE_AMBER: Rgb = (0xff, 0xb8, 0x30);
-const LINEAR_INDIGO: Rgb = (0x81, 0x8c, 0xf8);
-const RESEND_TEAL: Rgb = (0x2d, 0xd4, 0xbf);
-const SUPABASE_GREEN: Rgb = (0x3e, 0xcf, 0x8e);
-const PUSH_GREEN: Rgb = (0x22, 0xc5, 0x5e);
-const SKY_BLUE: Rgb = (0x38, 0xbd, 0xf8);
-const WARN_AMBER: Rgb = (0xf5, 0x9e, 0x0b);
-const VIOLET: Rgb = (0xa7, 0x8b, 0xfa);
+pub(crate) const DETAIL_WIDTH: f32 = 404.0;
 
 /// Flyout action ids for the Linear, Resend and Supabase button bars.
 const ACTION_REFRESH: u32 = 1;
@@ -129,44 +119,106 @@ fn github_repositories(settings: &DockSettings) -> Vec<String> {
 /// Called from the dock tick and after a settings reload. Only a reload or an account
 /// change probes the credential file, so idle ticks need no disk access.
 pub fn poll(settings: &DockSettings, reloaded: bool) {
+    poll_with(settings, reloaded, credential_file_stamp);
+}
+
+/// Modification time of `group`'s saved DPAPI secret (or the legacy GitHub
+/// activity token), or `None` when neither file exists. Reads file metadata,
+/// so callers must not hold `FEEDS`.
+fn credential_file_stamp(group: Widget) -> Option<SystemTime> {
+    let secret_stamp = group.secret_key().and_then(|key| {
+        telemetry::secret_file_path(key)
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|metadata| metadata.modified().ok())
+    });
+    secret_stamp.or_else(|| {
+        (group == telemetry::DeveloperWidget::GitHubNotifications)
+            .then(|| telemetry::secret_file_path(telemetry::LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET))
+            .flatten()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|metadata| metadata.modified().ok())
+    })
+}
+
+/// Whether a poll re-reads `group`'s credential file: a settings reload, or a
+/// membership, account or saved-secret change since the last poll. A group
+/// with no saved feed and no enabled widgets is skipped entirely.
+fn credential_probe_needed(
+    reloaded: bool,
+    feed: Option<&Feed>,
+    enabled: &[Widget],
+    identity: &str,
+) -> bool {
+    match feed {
+        Some(feed) => {
+            reloaded
+                || !enabled.iter().copied().eq(feed.widgets.iter().copied())
+                || feed.account != identity
+        }
+        None => !enabled.is_empty(),
+    }
+}
+
+/// Enabled widgets of `group` in settings order.
+fn enabled_widgets(group: Widget, settings: &DockSettings) -> Vec<Widget> {
+    Widget::ALL
+        .into_iter()
+        .filter(|widget| widget.group() == group && settings.is_widget_enabled(widget.id()))
+        .collect()
+}
+
+/// Poll with an injectable credential-file stamp probe. The probe runs outside
+/// the `FEEDS` lock so slow file metadata I/O cannot block snapshots.
+fn poll_with(
+    settings: &DockSettings,
+    reloaded: bool,
+    mut probe: impl FnMut(Widget) -> Option<SystemTime>,
+) {
+    let probe_groups: Vec<Widget> = {
+        let Ok(feeds) = FEEDS.lock() else { return };
+        GROUPS
+            .into_iter()
+            .filter(|&group| {
+                let enabled = enabled_widgets(group, settings);
+                credential_probe_needed(
+                    reloaded,
+                    feeds.get(&group),
+                    &enabled,
+                    account(group, settings),
+                )
+            })
+            .collect()
+    };
+    let probes: Vec<(Widget, Option<SystemTime>)> = probe_groups
+        .into_iter()
+        .map(|group| (group, probe(group)))
+        .collect();
     let Ok(mut feeds) = FEEDS.lock() else { return };
     let now = Instant::now();
     let mut repositories = None;
     let offline = std::cell::LazyCell::new(opentaskbar_platform::connectivity::is_offline);
     for group in GROUPS {
-        let enabled = Widget::ALL
-            .into_iter()
-            .filter(|widget| widget.group() == group && settings.is_widget_enabled(widget.id()));
-        if enabled.clone().next().is_none() && !feeds.contains_key(&group) {
+        let enabled = enabled_widgets(group, settings);
+        if enabled.is_empty() && !feeds.contains_key(&group) {
             continue;
         }
         let identity = account(group, settings);
         let repositories = repositories.get_or_insert_with(|| github_repositories(settings));
         let feed = feeds.entry(group).or_default();
-        let membership_changed = !enabled.clone().eq(feed.widgets.iter().copied());
+        let membership_changed = !enabled.iter().copied().eq(feed.widgets.iter().copied());
         let identity_changed = feed.account != identity;
         let repositories_changed = feed.repositories != *repositories;
         let credential_stamp = if reloaded || membership_changed || identity_changed {
-            let secret_stamp = group.secret_key().and_then(|key| {
-                telemetry::secret_file_path(key)
-                    .and_then(|path| std::fs::metadata(path).ok())
-                    .and_then(|metadata| metadata.modified().ok())
-            });
-            secret_stamp.or_else(|| {
-                (group == telemetry::DeveloperWidget::GitHubNotifications)
-                    .then(|| {
-                        telemetry::secret_file_path(telemetry::LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET)
-                    })
-                    .flatten()
-                    .and_then(|path| std::fs::metadata(path).ok())
-                    .and_then(|metadata| metadata.modified().ok())
-            })
+            probes
+                .iter()
+                .find(|(probed, _)| *probed == group)
+                .map_or(feed.credential_stamp, |(_, stamp)| *stamp)
         } else {
             feed.credential_stamp
         };
         let credentials_changed = credential_stamp != feed.credential_stamp;
         if membership_changed || identity_changed || repositories_changed || credentials_changed {
-            feed.widgets = enabled.collect();
+            feed.widgets = enabled;
             identity.clone_into(&mut feed.account);
             feed.repositories.clone_from(repositories);
             feed.credential_stamp = credential_stamp;
@@ -332,6 +384,15 @@ pub fn sample_heatmap_cells(id: &str) -> [u8; HEATMAP_DOCK_DAYS] {
     }
 }
 
+/// Whether the shared `dev_github_activity` feed currently has a fetch in flight.
+pub(crate) fn github_activity_loading() -> bool {
+    FEEDS.lock().is_ok_and(|feeds| {
+        feeds
+            .get(&Widget::GitHubActivity.group())
+            .is_some_and(|feed| feed.busy && feed.widgets.contains(&Widget::GitHubActivity))
+    })
+}
+
 pub(crate) fn snapshot(
     widget: Widget,
     settings: &DockSettings,
@@ -393,7 +454,7 @@ pub(crate) fn format_delta(growth: u64) -> String {
 /// Delivered share of the emails sent in the rolling seven-day window.
 pub(crate) fn delivery_rate(sent: u64, delivered: u64) -> String {
     if sent == 0 {
-        return "—".to_owned();
+        return "–".to_owned();
     }
     let percent = (delivered.saturating_mul(100) + sent / 2)
         .checked_div(sent)
@@ -401,9 +462,12 @@ pub(crate) fn delivery_rate(sent: u64, delivered: u64) -> String {
     format::format_percent(percent)
 }
 
-/// Capitalizes provider-supplied delivery statuses for display. These are external content,
-/// so they are never translation keys.
 fn status_label(status: &str) -> String {
+    match status {
+        "bounced" => return loc::t(loc::Key::DeveloperBounced).to_owned(),
+        "delivered" => return loc::t(loc::Key::DeveloperDelivered).to_owned(),
+        _ => {}
+    }
     let mut chars = status.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -411,11 +475,11 @@ fn status_label(status: &str) -> String {
     }
 }
 
-fn delivery_status_tint(status: &str) -> Rgb {
+fn delivery_status_tint(status: &str, tones: crate::flyout_detail::GalleryTones) -> Rgb {
     match status {
-        "delivered" | "opened" | "clicked" | "sent" => PUSH_GREEN,
-        "bounced" | "complained" | "failed" => WARN_AMBER,
-        _ => RESEND_TEAL,
+        "delivered" | "opened" | "clicked" | "sent" => tones.mint,
+        "bounced" | "complained" | "failed" => tones.amber,
+        _ => tones.accent,
     }
 }
 
@@ -428,7 +492,7 @@ fn delivery_status_glyph(status: &str) -> u16 {
 }
 
 fn format_rank(ranking: Option<u64>) -> String {
-    ranking.map_or_else(|| "—".to_owned(), |r| format!("#{r}"))
+    ranking.map_or_else(|| "–".to_owned(), |r| format!("#{r}"))
 }
 
 fn short_date(iso: &str) -> Option<String> {
@@ -536,7 +600,7 @@ fn metrics(data: &Data) -> Vec<(String, String)> {
             ),
             (
                 loc::t(loc::Key::DeveloperRequestsDay).to_owned(),
-                requests.map_or_else(|| "—".to_owned(), |n| n.to_string()),
+                requests.map_or_else(|| "–".to_owned(), |n| n.to_string()),
             ),
         ],
         Data::GitHubNotifications {
@@ -640,7 +704,7 @@ fn pr_issues_chip_from_data(data: Option<&Data>, error: Option<Error>) -> Widget
             issues_muted,
         }
     } else {
-        let placeholder = if error.is_none() { "…" } else { "—" };
+        let placeholder = if error.is_none() { "…" } else { "–" };
         WidgetChipSpec::GitHubPrIssues {
             prs: placeholder.to_owned(),
             issues: placeholder.to_owned(),
@@ -702,7 +766,7 @@ pub(crate) fn flyout_with_state(
             atmosphere: None,
             title: Cow::Borrowed(""),
             subtitle: None,
-            width_dips: 360.0,
+            width_dips: DETAIL_WIDTH,
             blocks,
         };
     }
@@ -710,7 +774,7 @@ pub(crate) fn flyout_with_state(
         atmosphere: None,
         title: Cow::Owned(widget_name(widget.id())),
         subtitle: data.as_deref().and_then(subtitle),
-        width_dips: 360.0,
+        width_dips: DETAIL_WIDTH,
         blocks,
     }
 }
@@ -732,13 +796,13 @@ pub(crate) fn build_flyout_blocks(
             blocks.push(FlyoutBlock::IconMetricTiles(vec![
                 (
                     0xE8AB,
-                    PR_GREEN,
+                    tones.mint,
                     loc::t(loc::Key::DeveloperOpenPulls).to_owned(),
                     open_prs.to_string(),
                 ),
                 (
                     0xE946,
-                    ISSUE_BLUE,
+                    tones.blue,
                     loc::t(loc::Key::DeveloperOpenIssues).to_owned(),
                     open_issues.to_string(),
                 ),
@@ -746,7 +810,7 @@ pub(crate) fn build_flyout_blocks(
             blocks.push(FlyoutBlock::StatusHeader {
                 title: Cow::Borrowed(loc::t(loc::Key::DeveloperOpenPulls)),
                 status_label: open_prs.to_string(),
-                status_color: PR_GREEN,
+                status_color: tones.mint,
                 action_id: None,
                 action_label: None,
             });
@@ -759,7 +823,7 @@ pub(crate) fn build_flyout_blocks(
                     blocks.push(FlyoutBlock::GlyphActionRow {
                         id: 100 + i as u32,
                         glyph: 0xE8AB,
-                        glyph_color: PR_GREEN,
+                        glyph_color: tones.mint,
                         title: item.title.clone(),
                         subtitle: Some(format!("{} #{}", item.repo, item.number)),
                         badge: short_date(&item.updated_at),
@@ -770,7 +834,7 @@ pub(crate) fn build_flyout_blocks(
             blocks.push(FlyoutBlock::StatusHeader {
                 title: Cow::Borrowed(loc::t(loc::Key::DeveloperOpenIssues)),
                 status_label: open_issues.to_string(),
-                status_color: ISSUE_BLUE,
+                status_color: tones.blue,
                 action_id: None,
                 action_label: None,
             });
@@ -783,7 +847,7 @@ pub(crate) fn build_flyout_blocks(
                     blocks.push(FlyoutBlock::GlyphActionRow {
                         id: 200 + i as u32,
                         glyph: 0xE946,
-                        glyph_color: ISSUE_BLUE,
+                        glyph_color: tones.blue,
                         title: item.title.clone(),
                         subtitle: Some(format!("{} #{}", item.repo, item.number)),
                         badge: short_date(&item.updated_at),
@@ -812,7 +876,7 @@ pub(crate) fn build_flyout_blocks(
             };
             blocks.push(FlyoutBlock::HeroHeader {
                 glyph: 0xE735,
-                glyph_color: STAR_GOLD,
+                glyph_color: tones.amber,
                 title: Cow::Owned(stars.to_string()),
                 subtitle: Some(loc::t(loc::Key::DeveloperTotalStars).to_owned()),
                 right_value: Some(format_delta(selected_growth)),
@@ -844,30 +908,30 @@ pub(crate) fn build_flyout_blocks(
             blocks.push(FlyoutBlock::Chart {
                 label: loc::t(loc::Key::DeveloperStarGrowthPeriod.arg(period_label)),
                 series: vec![(loc::t(loc::Key::DeveloperStars).to_owned(), chart_points)],
-                accent: STAR_GOLD,
+                accent: tones.amber,
             });
             blocks.push(FlyoutBlock::IconMetricTiles(vec![
                 (
                     0xEC92,
-                    STAR_GOLD,
+                    tones.amber,
                     loc::t(loc::Key::DeveloperDay).to_owned(),
                     format_delta(*day_growth),
                 ),
                 (
                     0xE8BF,
-                    (0x38, 0xbd, 0xf8),
+                    tones.blue,
                     loc::t(loc::Key::DeveloperWeek).to_owned(),
                     format_delta(*week_growth),
                 ),
                 (
                     0xE787,
-                    PR_GREEN,
+                    tones.mint,
                     loc::t(loc::Key::DeveloperMonth).to_owned(),
                     format_delta(*month_growth),
                 ),
                 (
                     0xE9D2,
-                    (0xa7, 0x8b, 0xfa),
+                    tones.accent,
                     loc::t(loc::Key::DeveloperYear).to_owned(),
                     format_delta(*year_growth),
                 ),
@@ -877,7 +941,7 @@ pub(crate) fn build_flyout_blocks(
                 blocks.push(FlyoutBlock::StatusHeader {
                     title: Cow::Borrowed(loc::t(loc::Key::DeveloperTopRepos)),
                     status_label: top_repos.len().to_string(),
-                    status_color: STAR_GOLD,
+                    status_color: tones.amber,
                     action_id: None,
                     action_label: None,
                 });
@@ -890,7 +954,7 @@ pub(crate) fn build_flyout_blocks(
                     blocks.push(FlyoutBlock::GlyphActionRow {
                         id: 100 + i as u32,
                         glyph: 0xE735,
-                        glyph_color: STAR_GOLD,
+                        glyph_color: tones.amber,
                         title: repo.name.clone(),
                         subtitle: sub,
                         badge: Some(format!("★ {}", format::compact_count(repo.stars))),
@@ -958,25 +1022,25 @@ pub(crate) fn build_flyout_blocks(
             blocks.push(FlyoutBlock::IconMetricTiles(vec![
                 (
                     0xE930,
-                    LEETCODE_AMBER,
+                    tones.amber,
                     loc::t(loc::Key::DeveloperSolved).to_owned(),
                     solved.to_string(),
                 ),
                 (
                     0xE945,
-                    (0xf5, 0x9e, 0x0b),
+                    tones.amber,
                     loc::t(loc::Key::DeveloperStreak).to_owned(),
                     loc::t(loc::Key::DeveloperDays.arg(&streak.to_string())),
                 ),
                 (
                     0xE735,
-                    STAR_GOLD,
+                    tones.amber,
                     loc::t(loc::Key::DeveloperRank).to_owned(),
                     format_rank(*ranking),
                 ),
                 (
                     0xE787,
-                    (0x38, 0xbd, 0xf8),
+                    tones.blue,
                     loc::t(loc::Key::DeveloperActiveDays).to_owned(),
                     active.to_string(),
                 ),
@@ -984,19 +1048,19 @@ pub(crate) fn build_flyout_blocks(
             blocks.push(FlyoutBlock::IconMetricTiles(vec![
                 (
                     0xE930,
-                    (0x22, 0xc5, 0x5e),
+                    tones.mint,
                     loc::t(loc::Key::DeveloperEasy).to_owned(),
                     easy.to_string(),
                 ),
                 (
                     0xE945,
-                    (0xf5, 0x9e, 0x0b),
+                    tones.amber,
                     loc::t(loc::Key::DeveloperMedium).to_owned(),
                     medium.to_string(),
                 ),
                 (
                     0xE7BA,
-                    (0xef, 0x44, 0x44),
+                    tones.red,
                     loc::t(loc::Key::DeveloperHard).to_owned(),
                     hard.to_string(),
                 ),
@@ -1020,7 +1084,7 @@ pub(crate) fn build_flyout_blocks(
         } => {
             blocks.push(FlyoutBlock::HeroHeader {
                 glyph: 0xE9D9,
-                glyph_color: LINEAR_INDIGO,
+                glyph_color: tones.accent,
                 title: Cow::Owned(format::compact_count(*assigned)),
                 subtitle: Some(name.clone()),
                 right_value: Some(format!("{started}/{assigned}")),
@@ -1028,25 +1092,25 @@ pub(crate) fn build_flyout_blocks(
             blocks.push(FlyoutBlock::IconMetricTiles(vec![
                 (
                     0xE9D9,
-                    LINEAR_INDIGO,
+                    tones.accent,
                     loc::t(loc::Key::DeveloperOpen).to_owned(),
                     assigned.to_string(),
                 ),
                 (
                     0xE768,
-                    SKY_BLUE,
+                    tones.blue,
                     loc::t(loc::Key::DeveloperInProgress).to_owned(),
                     started.to_string(),
                 ),
                 (
                     0xE7BA,
-                    WARN_AMBER,
+                    tones.amber,
                     loc::t(loc::Key::DeveloperHighPriority).to_owned(),
                     high_priority.to_string(),
                 ),
                 (
                     0xE81E,
-                    VIOLET,
+                    tones.accent,
                     loc::t(loc::Key::DeveloperNotStarted).to_owned(),
                     assigned.saturating_sub(*started).to_string(),
                 ),
@@ -1056,7 +1120,7 @@ pub(crate) fn build_flyout_blocks(
                 blocks.push(FlyoutBlock::StatusHeader {
                     title: Cow::Borrowed(loc::t(loc::Key::DeveloperAssigned)),
                     status_label: issues.len().to_string(),
-                    status_color: LINEAR_INDIGO,
+                    status_color: tones.accent,
                     action_id: None,
                     action_label: None,
                 });
@@ -1064,9 +1128,9 @@ pub(crate) fn build_flyout_blocks(
                     blocks.push(FlyoutBlock::GlyphStatRow {
                         glyph: 0xE9D9,
                         glyph_color: if issue.is_high_priority() {
-                            WARN_AMBER
+                            tones.amber
                         } else {
-                            LINEAR_INDIGO
+                            tones.accent
                         },
                         icon: None,
                         label: issue.title.clone(),
@@ -1100,7 +1164,7 @@ pub(crate) fn build_flyout_blocks(
                 .sum();
             blocks.push(FlyoutBlock::HeroHeader {
                 glyph: 0xE715,
-                glyph_color: RESEND_TEAL,
+                glyph_color: tones.accent,
                 title: Cow::Owned(format::compact_count(*sent)),
                 subtitle: Some(loc::t(loc::Key::DeveloperSentWeek).to_owned()),
                 right_value: Some(rate.clone()),
@@ -1108,27 +1172,27 @@ pub(crate) fn build_flyout_blocks(
             blocks.push(FlyoutBlock::IconMetricTiles(vec![
                 (
                     0xE724,
-                    RESEND_TEAL,
-                    loc::t(loc::Key::DeveloperSentWeek).to_owned(),
+                    tones.accent,
+                    loc::t(loc::Key::NetworkSessionSent).to_owned(),
                     sent.to_string(),
                 ),
                 (
                     0xE73E,
-                    PUSH_GREEN,
+                    tones.mint,
                     loc::t(loc::Key::DeveloperDelivered).to_owned(),
                     delivered.to_string(),
                 ),
                 (
                     0xE7BA,
-                    WARN_AMBER,
+                    tones.amber,
                     loc::t(loc::Key::DeveloperBounced).to_owned(),
                     bounced.to_string(),
                 ),
                 (
                     0xE774,
-                    SKY_BLUE,
+                    tones.blue,
                     loc::t(loc::Key::DeveloperDomains).to_owned(),
-                    domains.map_or_else(|| "—".to_owned(), |domains| domains.to_string()),
+                    domains.map_or_else(|| "–".to_owned(), |domains| domains.to_string()),
                 ),
             ]));
             if !statuses.is_empty() {
@@ -1136,14 +1200,14 @@ pub(crate) fn build_flyout_blocks(
                 blocks.push(FlyoutBlock::StatusHeader {
                     title: Cow::Borrowed(loc::t(loc::Key::DeveloperDeliveryRate)),
                     status_label: rate,
-                    status_color: PUSH_GREEN,
+                    status_color: tones.mint,
                     action_id: None,
                     action_label: None,
                 });
                 for (status, count) in statuses {
                     blocks.push(FlyoutBlock::GlyphStatRow {
                         glyph: delivery_status_glyph(status),
-                        glyph_color: delivery_status_tint(status),
+                        glyph_color: delivery_status_tint(status, tones),
                         icon: None,
                         label: status_label(status),
                         detail: None,
@@ -1170,10 +1234,10 @@ pub(crate) fn build_flyout_blocks(
             region,
         } => {
             let healthy = project_state == "ACTIVE_HEALTHY";
-            let requests_text = requests.map_or_else(|| "—".to_owned(), format::compact_count);
+            let requests_text = requests.map_or_else(|| "–".to_owned(), format::compact_count);
             blocks.push(FlyoutBlock::HeroHeader {
                 glyph: 0xE81E,
-                glyph_color: SUPABASE_GREEN,
+                glyph_color: tones.mint,
                 title: Cow::Owned(project_status(project_state)),
                 subtitle: Some(name.clone()),
                 right_value: Some(requests_text.clone()),
@@ -1181,25 +1245,25 @@ pub(crate) fn build_flyout_blocks(
             blocks.push(FlyoutBlock::IconMetricTiles(vec![
                 (
                     0xE9D9,
-                    SUPABASE_GREEN,
+                    tones.mint,
                     loc::t(loc::Key::DeveloperRequests).to_owned(),
                     requests_text,
                 ),
                 (
                     0xE73E,
-                    if healthy { PUSH_GREEN } else { WARN_AMBER },
+                    if healthy { tones.mint } else { tones.amber },
                     loc::t(loc::Key::WidgetDetailStatus).to_owned(),
                     project_status(project_state),
                 ),
                 (
                     0xE774,
-                    SKY_BLUE,
+                    tones.blue,
                     loc::t(loc::Key::DeveloperRegion).to_owned(),
-                    region.clone().unwrap_or_else(|| "—".to_owned()),
+                    region.clone().unwrap_or_else(|| "–".to_owned()),
                 ),
                 (
                     0xE8B7,
-                    VIOLET,
+                    tones.accent,
                     loc::t(loc::Key::DeveloperProjectRef).to_owned(),
                     project_ref.clone(),
                 ),
@@ -1295,7 +1359,7 @@ pub fn island_chip_from_data(
         if error.is_none() {
             "…".to_owned()
         } else {
-            "—".to_owned()
+            "–".to_owned()
         }
     };
     match widget {
@@ -1677,7 +1741,7 @@ pub fn island_dev_detail_from_data(
                     boxed: false,
                     cells: vec![
                         cell(
-                            requests.map_or_else(|| "—".to_owned(), format::compact_count),
+                            requests.map_or_else(|| "–".to_owned(), format::compact_count),
                             loc::t(loc::Key::DeveloperRequests).to_owned(),
                             false,
                         ),
@@ -1850,7 +1914,7 @@ pub(super) fn island(widget: Widget, settings: &DockSettings) -> super::IslandDe
     super::IslandDetailSpec {
         widget_id: widget.id().to_owned(),
         title: widget_name(widget.id()),
-        headline: data.as_deref().map_or_else(|| "—".to_owned(), summary),
+        headline: data.as_deref().map_or_else(|| "–".to_owned(), summary),
         subtitle: if error.is_some() || data.is_none() {
             status(error, data.is_some())
         } else {
@@ -1882,6 +1946,15 @@ mod tests {
         GitHubItem, HEATMAP_FLYOUT_DAYS, HEATMAP_ISLAND_DAYS, StarredRepo,
     };
 
+    /// Serializes tests that drive the process-wide developer feed table.
+    static FEEDS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_feeds() -> std::sync::MutexGuard<'static, HashMap<Widget, Feed>> {
+        FEEDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn activity(today: u64) -> Data {
         Data::GitHubActivity {
             login: "octocat".to_owned(),
@@ -1900,6 +1973,9 @@ mod tests {
 
     #[test]
     fn credential_rotation_clears_the_rate_limit_cooldown() {
+        let _feeds_lock = FEEDS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Regression (W-05): a rotated credential must not inherit the
         // previous token's rate-limit cooldown. `busy` is seeded so the poll
         // exercises the credential-change branch and returns before any
@@ -1946,6 +2022,99 @@ mod tests {
         }
         assert_eq!(cooldown, None, "rotated credential starts un-cooled-down");
         assert_eq!(generation, 8);
+    }
+
+    #[test]
+    fn credential_probes_run_only_on_reload_membership_or_account_changes() {
+        let feed = Feed {
+            widgets: vec![Widget::Resend],
+            account: "ada".to_owned(),
+            credential_stamp: Some(SystemTime::UNIX_EPOCH),
+            ..Default::default()
+        };
+        // Idle poll: nothing changed, so no disk probe.
+        assert!(!credential_probe_needed(
+            false,
+            Some(&feed),
+            &[Widget::Resend],
+            "ada"
+        ));
+        // A settings reload always re-reads the credential files.
+        assert!(credential_probe_needed(
+            true,
+            Some(&feed),
+            &[Widget::Resend],
+            "ada"
+        ));
+        // Enabling or disabling a member widget invalidates the probe.
+        assert!(credential_probe_needed(false, Some(&feed), &[], "ada"));
+        assert!(credential_probe_needed(
+            false,
+            Some(&feed),
+            &[Widget::Resend, Widget::Linear],
+            "ada"
+        ));
+        // Changing the account does too.
+        assert!(credential_probe_needed(
+            false,
+            Some(&feed),
+            &[Widget::Resend],
+            "grace"
+        ));
+        // A group with no saved feed is skipped until it has enabled widgets.
+        assert!(!credential_probe_needed(false, None, &[], ""));
+        assert!(!credential_probe_needed(true, None, &[], ""));
+        assert!(credential_probe_needed(false, None, &[Widget::Resend], ""));
+    }
+
+    #[test]
+    fn poll_probes_credential_metadata_without_holding_the_feed_lock() {
+        let _feeds_lock = FEEDS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let group = Widget::Resend;
+        let stale = SystemTime::UNIX_EPOCH + Duration::from_hours(24);
+        let fresh = SystemTime::UNIX_EPOCH + Duration::from_hours(72);
+        lock_feeds().insert(
+            group,
+            Feed {
+                widgets: vec![group],
+                credential_stamp: Some(stale),
+                generation: 3,
+                busy: true,
+                cooldown: Some(Instant::now() + Duration::from_hours(1)),
+                ..Default::default()
+            },
+        );
+        let mut settings = DockSettings::default();
+        settings.set_widget_enabled(group.id(), true);
+
+        let mut probed = Vec::new();
+        poll_with(&settings, true, |probed_group| {
+            assert!(
+                FEEDS.try_lock().is_ok(),
+                "the credential probe must run outside the FEEDS lock"
+            );
+            probed.push(probed_group);
+            (probed_group == group).then_some(fresh)
+        });
+
+        let (credential_stamp, generation, cooldown) = {
+            let feeds = lock_feeds();
+            let feed = &feeds[&group];
+            let values = (feed.credential_stamp, feed.generation, feed.cooldown);
+            drop(feeds);
+            values
+        };
+        lock_feeds().remove(&group);
+
+        assert!(probed.contains(&group));
+        assert_eq!(credential_stamp, Some(fresh));
+        assert_eq!(generation, 4);
+        assert_eq!(
+            cooldown, None,
+            "a rotated credential clears the previous cooldown"
+        );
     }
 
     #[test]
@@ -2130,7 +2299,7 @@ mod tests {
         assert!(
             blocks
                 .iter()
-                .any(|b| matches!(b, FlyoutBlock::Chart { accent, .. } if *accent == STAR_GOLD))
+                .any(|b| matches!(b, FlyoutBlock::Chart { accent, .. } if *accent == crate::flyout_detail::gallery_tones(true).amber))
         );
         assert!(
             blocks
@@ -2487,7 +2656,7 @@ mod tests {
                 ref issues,
                 available: false,
                 issues_muted: true,
-            } if prs == "—" && issues == "—"
+            } if prs == "–" && issues == "–"
         ));
     }
 }

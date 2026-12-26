@@ -481,8 +481,8 @@ mod tests {
             None,
             None,
         );
-        let redacted = redaction.redact(r"Şükrü opened C:\Users\Şükrü\notes.txt — tamam");
-        assert_eq!(redacted, "<user> opened <home>\\notes.txt — tamam");
+        let redacted = redaction.redact(r"Şükrü opened C:\Users\Şükrü\notes.txt, tamam");
+        assert_eq!(redacted, "<user> opened <home>\\notes.txt, tamam");
     }
 
     #[test]

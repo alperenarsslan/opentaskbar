@@ -59,6 +59,10 @@ pub(crate) fn live_ambient_mode(
 }
 
 /// Active atmospheric scene behind the Dynamic Island Weather, Clock or Prayer page.
+///
+/// Live routing in `render.rs` keeps ambient backdrops only for Media, Twitch, and Kick;
+/// this enum stays compiled for existing palette and renderer tests.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AtmosphereScene {
     Weather {

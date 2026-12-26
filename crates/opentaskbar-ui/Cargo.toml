@@ -33,6 +33,9 @@ serde_json.workspace = true
 gpui = { workspace = true, optional = true }
 raw-window-handle = { workspace = true, optional = true }
 
+[dev-dependencies]
+opentaskbar-design = { path = "../opentaskbar-design", features = ["testing"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
   "Foundation",

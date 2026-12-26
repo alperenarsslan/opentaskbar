@@ -1,7 +1,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::assigning_clones)]
-use crate::components::{CONTROL_INNER_RADIUS, setting_section};
+use crate::components::{CONTROL_INNER_RADIUS, DisabledReasons, setting_section};
 use crate::*;
 use opentaskbar_design::tokens::TypeRole;
 #[cfg(test)]
@@ -12,10 +12,165 @@ use plainui::style::{Style, StyleColor};
 use crate::pages::themes::ThemeCardSpec;
 
 use opentaskbar_core::settings::{
-    ActiveIndicatorStyle, DockCornerStyle, DockShellStyle, GlassRimStyle, IconContainerStyle,
+    ActiveIndicatorStyle, DockCornerStyle, DockGlassMaterial, DockShellStyle, GlassRimStyle,
+    IconContainerStyle,
 };
 
 const THEME_CARD_GAP: f32 = 12.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DockGlassNotice {
+    NotGlass,
+    BareStyle,
+    FullOpacitySolid,
+}
+
+impl DockGlassNotice {
+    const fn locale_key(self) -> loc::Key {
+        match self {
+            Self::NotGlass => loc::Key::GlassControlsDockNotGlass,
+            Self::BareStyle => loc::Key::GlassControlsDockBare,
+            Self::FullOpacitySolid => loc::Key::GlassControlsDockFullOpacity,
+        }
+    }
+}
+
+/// Resolved availability of every glass and dock-opacity control on the Appearance page.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GlassControlAvailability {
+    pub(crate) any_surface_glass: bool,
+    pub(crate) dock_notice: Option<DockGlassNotice>,
+    pub(crate) dock_bare: bool,
+    pub(crate) any_pointer_light_surface: bool,
+    pub(crate) dock_bg_none: bool,
+    pub(crate) live_backdrop: bool,
+    pub(crate) high_contrast: bool,
+    pub(crate) oled_reduce_glow: bool,
+    pub(crate) rim_none: bool,
+    pub(crate) edge_zero: bool,
+    pub(crate) smart_glass: bool,
+}
+
+impl GlassControlAvailability {
+    pub(crate) fn resolve(
+        settings: &DockSettings,
+        live_backdrop: bool,
+        high_contrast: bool,
+        themed: bool,
+    ) -> Self {
+        let any_surface_glass = [
+            settings.dock_background,
+            settings.dynamic_island_background,
+            settings.menu_background,
+            settings.widget_background,
+            settings.settings_background,
+        ]
+        .contains(&SurfaceBackground::Glass);
+
+        let dock_bare = settings.dock_shell_style == DockShellStyle::Bare;
+        let dock_bg_is_glass = settings.dock_background == SurfaceBackground::Glass;
+        let dock_wants_clear = !high_contrast
+            && opentaskbar_design::spatial_glass::ClearOptics::for_material(
+                settings.dock_glass_material,
+            )
+            .is_some();
+        let dock_zero_opacity = dock_bg_is_glass
+            && (!settings.dock_opacity.is_finite() || settings.dock_opacity <= 0.0);
+        let dock_full_opacity_solid =
+            dock_bg_is_glass && !dock_bare && !dock_wants_clear && settings.dock_opacity >= 1.0;
+
+        let dock_notice = if !any_surface_glass {
+            None
+        } else if !dock_bg_is_glass || dock_zero_opacity {
+            Some(DockGlassNotice::NotGlass)
+        } else if dock_bare {
+            Some(DockGlassNotice::BareStyle)
+        } else if dock_full_opacity_solid {
+            Some(DockGlassNotice::FullOpacitySolid)
+        } else {
+            None
+        };
+
+        let dock_uses_clear =
+            dock_bg_is_glass && !dock_bare && dock_wants_clear && !dock_zero_opacity;
+        let glass_enabled = opentaskbar_design::spatial_glass::glass_host_enabled;
+        let dock_pointer_light = !dock_bare
+            && !dock_uses_clear
+            && glass_enabled(settings.dock_background, settings.dock_opacity);
+        let preview_pointer_light = settings.previews_enabled
+            && glass_enabled(settings.dock_background, settings.dock_opacity);
+        let island_pointer_light = settings.dynamic_island_enable
+            && !high_contrast
+            && glass_enabled(
+                settings.dynamic_island_background,
+                settings.dynamic_island_opacity,
+            );
+        let widget_pointer_light =
+            glass_enabled(settings.widget_background, settings.widget_opacity);
+        let chrome_pointer_light = !settings.uses_clear_glass() || (themed && !high_contrast);
+        let menu_pointer_light =
+            chrome_pointer_light && glass_enabled(settings.menu_background, settings.menu_opacity);
+        let settings_pointer_light = chrome_pointer_light
+            && glass_enabled(settings.settings_background, settings.settings_opacity);
+        let any_pointer_light_surface = dock_pointer_light
+            || preview_pointer_light
+            || island_pointer_light
+            || widget_pointer_light
+            || menu_pointer_light
+            || settings_pointer_light;
+
+        Self {
+            any_surface_glass,
+            dock_notice,
+            dock_bare,
+            any_pointer_light_surface,
+            dock_bg_none: settings.dock_background == SurfaceBackground::None,
+            live_backdrop,
+            high_contrast,
+            oled_reduce_glow: settings.oled_reduce_glow_enabled,
+            rim_none: settings.glass_rim_style == GlassRimStyle::None,
+            edge_zero: !settings.glass_edge_glow.is_finite() || settings.glass_edge_glow <= 0.05,
+            smart_glass: settings.smart_glass,
+        }
+    }
+
+    pub(crate) const fn material_disabled(self) -> bool {
+        self.dock_bare || self.high_contrast
+    }
+
+    pub(crate) const fn rim_disabled(self) -> bool {
+        !self.any_surface_glass || self.oled_reduce_glow
+    }
+
+    pub(crate) const fn backdrop_disabled(self) -> bool {
+        !self.live_backdrop
+    }
+
+    pub(crate) const fn edge_disabled(self) -> bool {
+        self.oled_reduce_glow || self.rim_none
+    }
+
+    pub(crate) const fn smart_glass_disabled(self) -> bool {
+        self.high_contrast || !self.live_backdrop
+    }
+
+    pub(crate) const fn smart_glass_active(self) -> bool {
+        self.smart_glass && self.live_backdrop && !self.high_contrast
+    }
+
+    pub(crate) const fn readability_disabled(self) -> bool {
+        !self.live_backdrop || self.smart_glass_active()
+    }
+
+    pub(crate) const fn pointer_light_disabled(self) -> bool {
+        !self.any_pointer_light_surface || self.oled_reduce_glow || self.rim_none || self.edge_zero
+    }
+
+    pub(crate) const fn dock_opacity_disabled(self) -> bool {
+        self.dock_bg_none || self.dock_bare
+    }
+}
 
 pub(crate) fn theme_grid_columns(available_width: f32) -> usize {
     if !available_width.is_finite() {
@@ -424,51 +579,169 @@ impl SettingsView {
                 )
                 .into_any_element(),
             );
+            out.push(self.render_appearance_share(t, cx));
         }
 
         // ---------------------------------------------------------------------
         // SECTION 2: Material Presets & Glass Optics
         // ---------------------------------------------------------------------
+        let glass_avail = (show_glass || show_surfaces).then(|| {
+            GlassControlAvailability::resolve(
+                &self.settings,
+                opentaskbar_design::windows_palette::live_backdrop_available(),
+                opentaskbar_platform::win32_helpers::forced_colors_enabled(),
+                opentaskbar_design::theme::has_active_theme_customization(),
+            )
+        });
+
         if show_glass {
-            let rim_dd = self.enum_dropdown_win(
-                "themes-glass-rim",
-                t,
-                vec![
-                    (loc::t(loc::Key::GlassRimSheen), GlassRimStyle::Sheen),
-                    (
-                        loc::t(loc::Key::GlassRimGradientRim),
-                        GlassRimStyle::GradientRim,
+            let avail = glass_avail.unwrap_or_else(|| {
+                GlassControlAvailability::resolve(&self.settings, true, false, false)
+            });
+            let mut glass_rows: Vec<AnyElement> = Vec::new();
+
+            if let Some(notice) = avail.dock_notice {
+                glass_rows.push(
+                    div()
+                        .w_full()
+                        .px(px(16.0))
+                        .py(px(10.0))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
+                        .text_color(rgba(t.text_secondary))
+                        .child(loc::t(notice.locale_key()))
+                        .into_any_element(),
+                );
+            }
+
+            if self.settings.dock_background == SurfaceBackground::Glass {
+                glass_rows.push(
+                    disabled_hint_with_state(
+                        SharedString::from("hint-glass-0"),
+                        t,
+                        avail.material_disabled(),
+                        DisabledReasons::from_reasons(
+                            [
+                                avail
+                                    .dock_bare
+                                    .then(|| loc::t(loc::Key::DisabledReasonDockBare)),
+                                avail.high_contrast.then(|| {
+                                    loc::t(loc::Key::DisabledReasonHighContrastGlassMaterial)
+                                }),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
+                        |enabled, cx| {
+                            let material_dd = self.enum_dropdown_win_with_state(
+                                "themes-dock-glass-material",
+                                t,
+                                enabled,
+                                vec![
+                                    (
+                                        loc::t(loc::Key::GlassMaterialOriginal),
+                                        DockGlassMaterial::Original,
+                                    ),
+                                    (
+                                        loc::t(loc::Key::GlassMaterialThinClear),
+                                        DockGlassMaterial::ThinClear,
+                                    ),
+                                    (
+                                        loc::t(loc::Key::GlassMaterialLensEdge),
+                                        DockGlassMaterial::LensEdge,
+                                    ),
+                                    (
+                                        loc::t(loc::Key::GlassMaterialLightFrost),
+                                        DockGlassMaterial::LightFrost,
+                                    ),
+                                ],
+                                self.settings.dock_glass_material,
+                                |this, material, win, cx| {
+                                    if this.settings.dock_glass_material != material {
+                                        this.settings.dock_glass_material = material;
+                                        this.settings.active_shell_preset = None;
+                                        this.apply_theme_change(Some(win), cx);
+                                    }
+                                },
+                                cx,
+                            );
+                            self.setting_row(
+                                Some("GlassMaterialLabel"),
+                                t,
+                                None,
+                                loc::t(loc::Key::GlassMaterialLabel),
+                                None,
+                                material_dd,
+                                SettingRowLayout::Inline,
+                            )
+                        },
+                        self.disabled_hint_state(),
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
+
+            glass_rows.push(
+                disabled_hint_with_state(
+                    SharedString::from("hint-glass-1"),
+                    t,
+                    avail.rim_disabled(),
+                    DisabledReasons::from_reasons(
+                        [
+                            (!avail.any_surface_glass).then(|| {
+                                loc::t(loc::Key::DisabledReasonGlassNeedsSurface).to_owned()
+                            }),
+                            (avail.any_surface_glass && avail.oled_reduce_glow).then(|| {
+                                loc::t(
+                                    loc::Key::DisabledReasonOledReduceGlow
+                                        .arg(loc::t(loc::Key::OledReduceGlow)),
+                                )
+                            }),
+                        ]
+                        .into_iter()
+                        .flatten(),
                     ),
-                    (loc::t(loc::Key::GlassRimSoftHalo), GlassRimStyle::SoftHalo),
-                    (loc::t(loc::Key::GlassRimNone), GlassRimStyle::None),
-                ],
-                self.settings.glass_rim_style,
-                |this, style, win, cx| {
-                    if this.settings.glass_rim_style != style {
-                        this.settings.glass_rim_style = style;
-                        this.settings.active_shell_preset = None;
-                        this.apply_theme_change(Some(win), cx);
-                    }
-                },
-                cx,
+                    |enabled, cx| {
+                        let rim_dd = self.enum_dropdown_win_with_state(
+                            "themes-glass-rim",
+                            t,
+                            enabled,
+                            vec![
+                                (loc::t(loc::Key::GlassRimSheen), GlassRimStyle::Sheen),
+                                (
+                                    loc::t(loc::Key::GlassRimGradientRim),
+                                    GlassRimStyle::GradientRim,
+                                ),
+                                (loc::t(loc::Key::GlassRimSoftHalo), GlassRimStyle::SoftHalo),
+                                (loc::t(loc::Key::GlassRimNone), GlassRimStyle::None),
+                            ],
+                            self.settings.glass_rim_style,
+                            |this, style, win, cx| {
+                                if this.settings.glass_rim_style != style {
+                                    this.settings.glass_rim_style = style;
+                                    this.settings.active_shell_preset = None;
+                                    this.apply_theme_change(Some(win), cx);
+                                }
+                            },
+                            cx,
+                        );
+                        self.setting_row(
+                            None,
+                            t,
+                            None,
+                            loc::t(loc::Key::GlassRimLabel),
+                            None,
+                            rim_dd,
+                            SettingRowLayout::Inline,
+                        )
+                    },
+                    self.disabled_hint_state(),
+                    cx,
+                )
+                .into_any_element(),
             );
 
-            let mut glass_rows: Vec<AnyElement> = vec![self.setting_row(
-                None,
-                t,
-                None,
-                loc::t(loc::Key::GlassRimLabel),
-                None,
-                rim_dd,
-                SettingRowLayout::Inline,
-            )];
-
-            let any_glass = self.settings.dock_background == SurfaceBackground::Glass
-                || self.settings.dynamic_island_background == SurfaceBackground::Glass
-                || self.settings.menu_background == SurfaceBackground::Glass
-                || self.settings.widget_background == SurfaceBackground::Glass
-                || self.settings.settings_background == SurfaceBackground::Glass;
-            if any_glass {
+            if avail.any_surface_glass {
                 let blur_px = self.settings.glass_blur_sigma.clamp(0.0, 36.0).round() as i32;
                 let sat_pct =
                     (self.settings.glass_saturation.clamp(0.8, 2.0) * 100.0).round() as i32;
@@ -478,125 +751,281 @@ impl SettingsView {
                 let readability_pct =
                     (self.settings.glass_readability.clamp(0.0, 1.0) * 100.0).round() as i32;
                 glass_rows.extend([
-                    self.setting_row(
-                        Some("GlassBlurLabel"),
+                    disabled_hint_with_state(
+                        SharedString::from("hint-glass-2"),
                         t,
-                        None,
-                        loc::t(loc::Key::GlassBlurLabel),
-                        None,
-                        self.setting_slider(
-                            "glass-blur",
-                            t,
-                            (self.settings.glass_blur_sigma.clamp(0.0, 36.0) as f32) / 36.0,
-                            37,
-                            loc::t(loc::Key::PixelsValue.arg(&blur_px.to_string())),
-                            |this, i, win, cx| {
-                                let next = (i as f64).clamp(0.0, 36.0);
-                                if (this.settings.glass_blur_sigma - next).abs() > 0.01 {
-                                    this.settings.glass_blur_sigma = next;
-                                    this.sync_settings_glass(win);
-                                    this.auto_save(cx);
-                                }
-                            },
-                            cx,
-                        ),
-                        SettingRowLayout::Inline,
-                    ),
-                    self.setting_row(
-                        Some("GlassSaturationLabel"),
+                        avail.backdrop_disabled(),
+                        loc::t(loc::Key::DisabledReasonNoLiveBackdrop),
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("GlassBlurLabel"),
+                                t,
+                                None,
+                                loc::t(loc::Key::GlassBlurLabel),
+                                None,
+                                self.setting_slider_with_state(
+                                    "glass-blur",
+                                    t,
+                                    enabled,
+                                    (self.settings.glass_blur_sigma.clamp(0.0, 36.0) as f32) / 36.0,
+                                    37,
+                                    loc::t(loc::Key::PixelsValue.arg(&blur_px.to_string())),
+                                    |this, i, win, cx| {
+                                        let next = (i as f64).clamp(0.0, 36.0);
+                                        if (this.settings.glass_blur_sigma - next).abs() > 0.01 {
+                                            this.settings.glass_blur_sigma = next;
+                                            this.sync_settings_glass(win);
+                                            this.auto_save(cx);
+                                        }
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
+                        self.disabled_hint_state(),
+                        cx,
+                    )
+                    .into_any_element(),
+                    disabled_hint_with_state(
+                        SharedString::from("hint-glass-3"),
                         t,
-                        None,
-                        loc::t(loc::Key::GlassSaturationLabel),
-                        None,
-                        self.setting_slider(
-                            "glass-sat",
-                            t,
-                            ((self.settings.glass_saturation.clamp(0.8, 2.0) as f32) - 0.8) / 1.2,
-                            31,
-                            loc::t(loc::Key::Percent.arg(&sat_pct.to_string())),
-                            |this, i, win, cx| {
-                                let next = (0.80 + (i as f64) * 0.04).clamp(0.80, 2.0);
-                                if (this.settings.glass_saturation - next).abs() > 0.001 {
-                                    this.settings.glass_saturation = next;
-                                    this.settings.active_shell_preset = None;
-                                    this.sync_settings_glass(win);
-                                    this.auto_save(cx);
-                                }
-                            },
-                            cx,
-                        ),
-                        SettingRowLayout::Inline,
-                    ),
-                    self.setting_row(
-                        Some("GlassEdgeGlowLabel"),
+                        avail.backdrop_disabled(),
+                        loc::t(loc::Key::DisabledReasonNoLiveBackdrop),
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("GlassSaturationLabel"),
+                                t,
+                                None,
+                                loc::t(loc::Key::GlassSaturationLabel),
+                                None,
+                                self.setting_slider_with_state(
+                                    "glass-sat",
+                                    t,
+                                    enabled,
+                                    ((self.settings.glass_saturation.clamp(0.8, 2.0) as f32) - 0.8)
+                                        / 1.2,
+                                    31,
+                                    loc::t(loc::Key::Percent.arg(&sat_pct.to_string())),
+                                    |this, i, win, cx| {
+                                        let next = (0.80 + (i as f64) * 0.04).clamp(0.80, 2.0);
+                                        if (this.settings.glass_saturation - next).abs() > 0.001 {
+                                            this.settings.glass_saturation = next;
+                                            this.settings.active_shell_preset = None;
+                                            this.sync_settings_glass(win);
+                                            this.auto_save(cx);
+                                        }
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
+                        self.disabled_hint_state(),
+                        cx,
+                    )
+                    .into_any_element(),
+                    disabled_hint_with_state(
+                        SharedString::from("hint-glass-4"),
                         t,
-                        None,
-                        loc::t(loc::Key::GlassEdgeGlowLabel),
-                        None,
-                        self.setting_slider(
-                            "glass-edge",
-                            t,
-                            self.settings.glass_edge_glow.clamp(0.0, 1.0) as f32,
-                            26,
-                            loc::t(loc::Key::Percent.arg(&edge_pct.to_string())),
-                            |this, i, win, cx| {
-                                let next = ((i as f64) * 0.04).clamp(0.0, 1.0);
-                                if (this.settings.glass_edge_glow - next).abs() > 0.001 {
-                                    this.settings.glass_edge_glow = next;
-                                    this.sync_settings_glass(win);
-                                    this.auto_save(cx);
-                                }
-                            },
-                            cx,
-                        ),
-                        SettingRowLayout::Inline,
-                    ),
-                    self.setting_row(
-                        Some("GlassReadabilityLabel"),
-                        t,
-                        None,
-                        loc::t(loc::Key::GlassReadabilityLabel),
-                        None,
-                        self.setting_slider(
-                            "glass-readability",
-                            t,
-                            self.settings.glass_readability.clamp(0.0, 1.0) as f32,
-                            21,
-                            loc::t(loc::Key::Percent.arg(&readability_pct.to_string())),
-                            |this, i, win, cx| {
-                                let next = ((i as f64) * 0.05).clamp(0.0, 1.0);
-                                if (this.settings.glass_readability - next).abs() > 0.001 {
-                                    this.settings.glass_readability = next;
-                                    this.sync_settings_glass(win);
-                                    this.auto_save(cx);
-                                }
-                            },
-                            cx,
-                        ),
-                        SettingRowLayout::Inline,
-                    ),
-                    self.setting_row(
-                        Some("GlassPointerLightLabel"),
-                        t,
-                        None,
-                        loc::t(loc::Key::GlassPointerLightLabel),
-                        None,
-                        self.bool_switch(
-                            "sw-glass-ptr",
-                            t,
-                            BoolSwitchBinding::Custom {
-                                checked: self.settings.glass_pointer_light,
-                                on_toggle: std::rc::Rc::new(|this, win, cx| {
-                                    this.settings.glass_pointer_light =
-                                        !this.settings.glass_pointer_light;
-                                    this.sync_settings_glass(win);
-                                    this.auto_save(cx);
+                        avail.edge_disabled(),
+                        DisabledReasons::from_reasons(
+                            [
+                                avail.oled_reduce_glow.then(|| {
+                                    loc::t(
+                                        loc::Key::DisabledReasonOledReduceGlow
+                                            .arg(loc::t(loc::Key::OledReduceGlow)),
+                                    )
                                 }),
-                            },
-                            cx,
+                                avail.rim_none.then(|| {
+                                    loc::t(loc::Key::DisabledReasonGlassRimNone).to_owned()
+                                }),
+                            ]
+                            .into_iter()
+                            .flatten(),
                         ),
-                        SettingRowLayout::Inline,
-                    ),
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("GlassEdgeGlowLabel"),
+                                t,
+                                None,
+                                loc::t(loc::Key::GlassEdgeGlowLabel),
+                                None,
+                                self.setting_slider_with_state(
+                                    "glass-edge",
+                                    t,
+                                    enabled,
+                                    self.settings.glass_edge_glow.clamp(0.0, 1.0) as f32,
+                                    26,
+                                    loc::t(loc::Key::Percent.arg(&edge_pct.to_string())),
+                                    |this, i, win, cx| {
+                                        let next = ((i as f64) * 0.04).clamp(0.0, 1.0);
+                                        if (this.settings.glass_edge_glow - next).abs() > 0.001 {
+                                            this.settings.glass_edge_glow = next;
+                                            this.sync_settings_glass(win);
+                                            this.auto_save(cx);
+                                        }
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
+                        self.disabled_hint_state(),
+                        cx,
+                    )
+                    .into_any_element(),
+                    disabled_hint_with_state(
+                        SharedString::from("hint-glass-5"),
+                        t,
+                        avail.smart_glass_disabled(),
+                        DisabledReasons::from_reasons(
+                            [
+                                avail.high_contrast.then(|| {
+                                    loc::t(loc::Key::DisabledReasonHighContrastUnavailable)
+                                }),
+                                (!avail.live_backdrop)
+                                    .then(|| loc::t(loc::Key::DisabledReasonNoLiveBackdrop)),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("SmartGlass"),
+                                t,
+                                None,
+                                loc::t(loc::Key::SmartGlass),
+                                None,
+                                self.bool_switch_with_state(
+                                    "sw-smart-glass",
+                                    t,
+                                    enabled,
+                                    BoolSwitchBinding::Custom {
+                                        checked: self.settings.smart_glass,
+                                        on_toggle: std::rc::Rc::new(|this, win, cx| {
+                                            this.settings.smart_glass = !this.settings.smart_glass;
+                                            this.sync_settings_glass(win);
+                                            this.auto_save(cx);
+                                        }),
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
+                        self.disabled_hint_state(),
+                        cx,
+                    )
+                    .into_any_element(),
+                    disabled_hint_with_state(
+                        SharedString::from("hint-glass-6"),
+                        t,
+                        avail.readability_disabled(),
+                        DisabledReasons::from_reasons(
+                            [
+                                (!avail.live_backdrop).then(|| {
+                                    loc::t(loc::Key::DisabledReasonNoLiveBackdrop).to_owned()
+                                }),
+                                avail.smart_glass_active().then(|| {
+                                    loc::t(
+                                        loc::Key::DisabledReasonTurnOffAbove
+                                            .arg(loc::t(loc::Key::SmartGlass)),
+                                    )
+                                }),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("GlassReadabilityLabel"),
+                                t,
+                                None,
+                                loc::t(loc::Key::GlassReadabilityLabel),
+                                None,
+                                self.setting_slider_with_state(
+                                    "glass-readability",
+                                    t,
+                                    enabled,
+                                    self.settings.glass_readability.clamp(0.0, 1.0) as f32,
+                                    21,
+                                    loc::t(loc::Key::Percent.arg(&readability_pct.to_string())),
+                                    |this, i, win, cx| {
+                                        let next = ((i as f64) * 0.05).clamp(0.0, 1.0);
+                                        if (this.settings.glass_readability - next).abs() > 0.001 {
+                                            this.settings.glass_readability = next;
+                                            this.sync_settings_glass(win);
+                                            this.auto_save(cx);
+                                        }
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
+                        self.disabled_hint_state(),
+                        cx,
+                    )
+                    .into_any_element(),
+                    disabled_hint_with_state(
+                        SharedString::from("hint-glass-7"),
+                        t,
+                        avail.pointer_light_disabled(),
+                        DisabledReasons::from_reasons(
+                            [
+                                (!avail.any_pointer_light_surface).then(|| {
+                                    loc::t(loc::Key::DisabledReasonPointerLightNoSurface).to_owned()
+                                }),
+                                avail.oled_reduce_glow.then(|| {
+                                    loc::t(
+                                        loc::Key::DisabledReasonOledReduceGlow
+                                            .arg(loc::t(loc::Key::OledReduceGlow)),
+                                    )
+                                }),
+                                avail.rim_none.then(|| {
+                                    loc::t(loc::Key::DisabledReasonGlassRimNone).to_owned()
+                                }),
+                                (!avail.oled_reduce_glow && !avail.rim_none && avail.edge_zero)
+                                    .then(|| {
+                                        loc::t(
+                                            loc::Key::DisabledReasonEdgeLightZero
+                                                .arg(loc::t(loc::Key::GlassEdgeGlowLabel)),
+                                        )
+                                    }),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("GlassPointerLightLabel"),
+                                t,
+                                None,
+                                loc::t(loc::Key::GlassPointerLightLabel),
+                                None,
+                                self.bool_switch_with_state(
+                                    "sw-glass-ptr",
+                                    t,
+                                    enabled,
+                                    BoolSwitchBinding::Custom {
+                                        checked: self.settings.glass_pointer_light,
+                                        on_toggle: std::rc::Rc::new(|this, win, cx| {
+                                            this.settings.glass_pointer_light =
+                                                !this.settings.glass_pointer_light;
+                                            this.sync_settings_glass(win);
+                                            this.auto_save(cx);
+                                        }),
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
+                        self.disabled_hint_state(),
+                        cx,
+                    )
+                    .into_any_element(),
                     self.setting_row(
                         None,
                         t,
@@ -680,8 +1109,20 @@ impl SettingsView {
                             .child(disabled_hint_with_state(
                                 SharedString::from("hint-opacity-0"),
                                 t,
-                                self.settings.dock_background == SurfaceBackground::None,
-                                loc::t(loc::Key::DisabledReasonOpacityNeedsSurface),
+                                glass_avail
+                                    .is_some_and(GlassControlAvailability::dock_opacity_disabled),
+                                DisabledReasons::from_reasons(
+                                    [
+                                        (self.settings.dock_background == SurfaceBackground::None)
+                                            .then(|| {
+                                                loc::t(loc::Key::DisabledReasonOpacityNeedsSurface)
+                                            }),
+                                        (self.settings.dock_shell_style == DockShellStyle::Bare)
+                                            .then(|| loc::t(loc::Key::DisabledReasonDockBare)),
+                                    ]
+                                    .into_iter()
+                                    .flatten(),
+                                ),
                                 |enabled, cx| {
                                     self.surface_opacity_row(
                                         t,
@@ -1206,6 +1647,8 @@ impl SettingsView {
                     .into_any_element(),
             );
 
+            out.push(self.render_icon_appearance(t, is_dark, cx));
+
             // Shell button icon colors
             out.push(setting_section(
                 loc::t(loc::Key::SectionShellButtonColors),
@@ -1275,6 +1718,7 @@ impl SettingsView {
                     let _ = native_entity.update(app, |this, cx| {
                         this.open_dropdown = None;
                         this.clear_picker_state("ui-font-family");
+                        this.font_downloads.cancel();
                         this.settings.ui_font_family.clear();
                         fonts::set_selected_family("");
                         this.auto_save(cx);
@@ -1298,6 +1742,7 @@ impl SettingsView {
                         let _ = entity.update(app, |this, cx| {
                             this.open_dropdown = None;
                             this.clear_picker_state("ui-font-family");
+                            this.font_downloads.cancel();
                             this.settings.ui_font_family = family.clone();
                             fonts::set_selected_family(&family);
                             this.auto_save(cx);
@@ -1305,6 +1750,63 @@ impl SettingsView {
                     }),
                 });
             }
+
+            const DOWNLOAD_GLYPH: &str = "\u{E896}";
+            for (family, missing) in self.font_downloads.offered() {
+                let entity = cx.entity().downgrade();
+                font_options.push(DropdownOption {
+                    label: if missing {
+                        SharedString::from(format!(
+                            "{family} · {}",
+                            opentaskbar_core::google_fonts::SOURCE_NAME
+                        ))
+                    } else {
+                        SharedString::new_static(family)
+                    },
+                    flag_path: None,
+                    glyph: missing.then_some(DOWNLOAD_GLYPH),
+                    selected: self.settings.ui_font_family.eq_ignore_ascii_case(family),
+                    on_select: std::rc::Rc::new(move |_win, app| {
+                        let _ = entity.update(app, |this, cx| {
+                            this.open_dropdown = None;
+                            this.clear_picker_state("ui-font-family");
+                            this.select_google_font(family, cx);
+                        });
+                    }),
+                });
+            }
+            let (font_status, failed_font) = match self.font_downloads.phase() {
+                FontDownloadPhase::Idle => (None, None),
+                FontDownloadPhase::Downloading(family) => {
+                    (Some(loc::t(loc::Key::FontDownloading.arg(family))), None)
+                }
+                FontDownloadPhase::Failed(family) => (
+                    Some(loc::t(loc::Key::FontDownloadFailed.arg(family))),
+                    Some(family),
+                ),
+            };
+            let font_picker = self.make_searchable_dropdown(
+                "ui-font-family",
+                t,
+                &self.font_picker_focus,
+                &font_options,
+                cx,
+            );
+            let font_control = match failed_font {
+                None => font_picker,
+                Some(family) => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(compact_card_button(
+                        "btn-ui-font-retry",
+                        t,
+                        loc::t(loc::Key::FlyoutRetry),
+                        ButtonVariant::Secondary,
+                        cx.listener(move |this, _, _, cx| this.select_google_font(family, cx)),
+                    ))
+                    .child(font_picker),
+            };
 
             let threshold_options: Vec<(String, i32)> = [0, 10, 20, 30, 50]
                 .into_iter()
@@ -1331,14 +1833,8 @@ impl SettingsView {
                         t,
                         None,
                         loc::t(loc::Key::UiFontFamily),
-                        None,
-                        self.make_searchable_dropdown(
-                            "ui-font-family",
-                            t,
-                            &self.font_picker_focus,
-                            &font_options,
-                            cx,
-                        ),
+                        font_status.map(SharedString::from),
+                        font_control,
                         SettingRowLayout::Inline,
                     ),
                     self.setting_row(
@@ -1560,7 +2056,10 @@ impl SettingsView {
 
 #[cfg(test)]
 mod tests {
-    use super::theme_grid_columns;
+    use super::{DockGlassNotice, GlassControlAvailability, theme_grid_columns};
+    use opentaskbar_core::settings::{
+        DockGlassMaterial, DockSettings, DockShellStyle, GlassRimStyle, SurfaceBackground,
+    };
 
     #[test]
     fn theme_grid_columns_scales_with_width() {
@@ -1569,5 +2068,253 @@ mod tests {
         assert_eq!(theme_grid_columns(720.0), 3);
         assert_eq!(theme_grid_columns(1080.0), 4);
         assert_eq!(theme_grid_columns(f32::NAN), 2);
+    }
+
+    #[test]
+    fn glass_control_availability_enables_live_controls_and_disables_dead_ones() {
+        let base = DockSettings::default();
+        let original = GlassControlAvailability::resolve(&base, true, false, false);
+        assert!(original.any_surface_glass);
+        assert_eq!(original.dock_notice, None);
+        assert!(!original.material_disabled());
+        assert!(!original.rim_disabled());
+        assert!(!original.backdrop_disabled());
+        assert!(!original.edge_disabled());
+        assert!(!original.smart_glass_disabled());
+        assert!(!original.readability_disabled());
+        assert!(!original.pointer_light_disabled());
+        assert!(!original.dock_opacity_disabled());
+
+        // Clear dock looks keep blur, vibrancy, edge, smart glass, readability and opacity live.
+        // Pointer light stays enabled while another surface (Dynamic Island, widget flyouts,
+        // window previews, or themed menus/Settings) still uses standard glass, and disables
+        // only when no active glass surface uses it.
+        for material in [
+            DockGlassMaterial::ThinClear,
+            DockGlassMaterial::LensEdge,
+            DockGlassMaterial::LightFrost,
+        ] {
+            let default_clear = DockSettings {
+                dock_glass_material: material,
+                ..base.clone()
+            };
+            let avail = GlassControlAvailability::resolve(&default_clear, true, false, false);
+            assert_eq!(avail.dock_notice, None);
+            assert!(!avail.backdrop_disabled());
+            assert!(!avail.edge_disabled());
+            assert!(!avail.smart_glass_disabled());
+            assert!(!avail.readability_disabled());
+            assert!(
+                !avail.pointer_light_disabled(),
+                "default clear setup still has glass Dynamic Island, widgets and previews"
+            );
+            assert!(!avail.dock_opacity_disabled());
+
+            // Clear dock + frosted menus/Settings only (island off, widgets solid, previews off):
+            // no active surface uses pointer light, so the switch is disabled.
+            let clear_only = DockSettings {
+                dock_glass_material: material,
+                dynamic_island_enable: false,
+                widget_background: SurfaceBackground::Solid,
+                previews_enabled: false,
+                ..base.clone()
+            };
+            assert!(
+                GlassControlAvailability::resolve(&clear_only, true, false, false)
+                    .pointer_light_disabled()
+            );
+
+            // Turning Dynamic Island back on with Glass re-enables pointer light.
+            let with_island = DockSettings {
+                dynamic_island_enable: true,
+                dynamic_island_background: SurfaceBackground::Glass,
+                ..clear_only.clone()
+            };
+            assert!(
+                !GlassControlAvailability::resolve(&with_island, true, false, false)
+                    .pointer_light_disabled()
+            );
+            // Making Dynamic Island solid disables pointer light again.
+            let solid_island = DockSettings {
+                dynamic_island_background: SurfaceBackground::Solid,
+                ..with_island
+            };
+            assert!(
+                GlassControlAvailability::resolve(&solid_island, true, false, false)
+                    .pointer_light_disabled()
+            );
+
+            // Glass widget flyouts or window previews or themed menus/Settings also keep it enabled.
+            let with_widgets = DockSettings {
+                widget_background: SurfaceBackground::Glass,
+                ..clear_only.clone()
+            };
+            assert!(
+                !GlassControlAvailability::resolve(&with_widgets, true, false, false)
+                    .pointer_light_disabled()
+            );
+            let with_previews = DockSettings {
+                previews_enabled: true,
+                ..clear_only.clone()
+            };
+            assert!(
+                !GlassControlAvailability::resolve(&with_previews, true, false, false)
+                    .pointer_light_disabled()
+            );
+            assert!(
+                !GlassControlAvailability::resolve(&clear_only, true, false, true)
+                    .pointer_light_disabled()
+            );
+        }
+
+        // Smart glass active disables manual readability.
+        let smart = GlassControlAvailability::resolve(
+            &DockSettings {
+                smart_glass: true,
+                dock_glass_material: DockGlassMaterial::ThinClear,
+                ..base.clone()
+            },
+            true,
+            false,
+            false,
+        );
+        assert!(smart.smart_glass_active());
+        assert!(smart.readability_disabled());
+
+        // Transparency off / energy saver disables blur, vibrancy, smart glass and readability.
+        let no_live = GlassControlAvailability::resolve(&base, false, false, false);
+        assert!(no_live.backdrop_disabled());
+        assert!(no_live.smart_glass_disabled());
+        assert!(no_live.readability_disabled());
+        assert!(!no_live.edge_disabled());
+        assert!(!no_live.pointer_light_disabled());
+
+        // High contrast disables Dock glass material and Smart glass, and falls back to Original.
+        let contrast = GlassControlAvailability::resolve(
+            &DockSettings {
+                dock_glass_material: DockGlassMaterial::LensEdge,
+                ..base.clone()
+            },
+            true,
+            true,
+            false,
+        );
+        assert!(contrast.material_disabled());
+        assert!(contrast.smart_glass_disabled());
+        assert!(!contrast.pointer_light_disabled());
+
+        // Non-glass dock background with another glass surface shows the explanatory notice.
+        for bg in [
+            SurfaceBackground::None,
+            SurfaceBackground::Solid,
+            SurfaceBackground::TrueBlack,
+        ] {
+            let s = DockSettings {
+                dock_background: bg,
+                ..base.clone()
+            };
+            let avail = GlassControlAvailability::resolve(&s, true, false, false);
+            assert!(avail.any_surface_glass);
+            assert_eq!(avail.dock_notice, Some(DockGlassNotice::NotGlass));
+            assert_eq!(avail.dock_opacity_disabled(), bg == SurfaceBackground::None);
+        }
+
+        // Bare dock style shows notice and disables dock material + dock opacity.
+        let bare = GlassControlAvailability::resolve(
+            &DockSettings {
+                dock_shell_style: DockShellStyle::Bare,
+                ..base.clone()
+            },
+            true,
+            false,
+            false,
+        );
+        assert_eq!(bare.dock_notice, Some(DockGlassNotice::BareStyle));
+        assert!(bare.material_disabled());
+        assert!(bare.dock_opacity_disabled());
+
+        // Original glass at 100% opacity makes the dock solid; clear looks stay glass.
+        let full_orig = GlassControlAvailability::resolve(
+            &DockSettings {
+                dock_opacity: 1.0,
+                ..base.clone()
+            },
+            true,
+            false,
+            false,
+        );
+        assert_eq!(
+            full_orig.dock_notice,
+            Some(DockGlassNotice::FullOpacitySolid)
+        );
+        let full_clear = GlassControlAvailability::resolve(
+            &DockSettings {
+                dock_glass_material: DockGlassMaterial::ThinClear,
+                dock_opacity: 1.0,
+                ..base.clone()
+            },
+            true,
+            false,
+            false,
+        );
+        assert_eq!(full_clear.dock_notice, None);
+
+        // No surface using glass disables Glass rim too.
+        let no_glass = GlassControlAvailability::resolve(
+            &DockSettings {
+                dock_background: SurfaceBackground::Solid,
+                dynamic_island_background: SurfaceBackground::Solid,
+                menu_background: SurfaceBackground::Solid,
+                widget_background: SurfaceBackground::Solid,
+                settings_background: SurfaceBackground::Solid,
+                ..base.clone()
+            },
+            true,
+            false,
+            false,
+        );
+        assert!(!no_glass.any_surface_glass);
+        assert_eq!(no_glass.dock_notice, None);
+        assert!(no_glass.rim_disabled());
+        assert!(no_glass.pointer_light_disabled());
+
+        // OLED reduce glow disables rim, edge light and pointer light; rim None disables edge + pointer.
+        let oled = GlassControlAvailability::resolve(
+            &DockSettings {
+                oled_reduce_glow_enabled: true,
+                ..base.clone()
+            },
+            true,
+            false,
+            false,
+        );
+        assert!(oled.rim_disabled());
+        assert!(oled.edge_disabled());
+        assert!(oled.pointer_light_disabled());
+
+        let rim_none = GlassControlAvailability::resolve(
+            &DockSettings {
+                glass_rim_style: GlassRimStyle::None,
+                ..base.clone()
+            },
+            true,
+            false,
+            false,
+        );
+        assert!(!rim_none.rim_disabled());
+        assert!(rim_none.edge_disabled());
+        assert!(rim_none.pointer_light_disabled());
+
+        let edge_zero = GlassControlAvailability::resolve(
+            &DockSettings {
+                glass_edge_glow: 0.0,
+                ..base
+            },
+            true,
+            false,
+            false,
+        );
+        assert!(!edge_zero.edge_disabled());
+        assert!(edge_zero.pointer_light_disabled());
     }
 }

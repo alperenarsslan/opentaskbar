@@ -249,7 +249,7 @@ fn wait_for_search_close(hwnd: usize, timeout: Duration) -> bool {
 /// `mark_closed()` is fenced by a token/HWND session: a new open clears the
 /// session and advances the generation, so a delayed close can no longer
 /// invalidate the newer open's worker. If the flyout cannot be focused, no
-/// global `SendInput` is injected — the ESC is posted directly to its HWND so
+/// global `SendInput` is injected, the ESC is posted directly to its HWND so
 /// it cannot land in an unrelated foreground window.
 pub fn close_start(hwnd: usize, on_verified: impl FnOnce() + Send + 'static) -> StartCloseResult {
     // Win11 can report an auxiliary/transient Start HWND from cloak hooks while
@@ -382,7 +382,7 @@ fn verify_open_worker(owner_hwnd: usize, posted: bool, token: u64, writer_token:
 ///
 /// **Non-blocking**: it returns the post result immediately. The old UI-thread
 /// `find_start_window()` scan and both verification waits now run in
-/// [`verify_open_worker`]. `mark_opened()` is never called here — it belongs
+/// [`verify_open_worker`]. `mark_opened()` is never called here, it belongs
 /// exclusively to the UNCLOAKED hook, which fires *before* the new anchor
 /// worker captures its token. That removes the double generation bump which
 /// used to cancel the fresh worker.

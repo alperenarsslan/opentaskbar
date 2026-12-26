@@ -38,6 +38,9 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
+mod app_volume;
+pub use app_volume::{AppVolume, AppVolumeChange, OtherWindow, change_app_volume};
+
 /// Endpoint as `(endpoint id, friendly name)`.
 pub type AudioDevice = (String, String);
 
@@ -510,6 +513,33 @@ pub fn list_app_sessions() -> Vec<AppAudioSession> {
         }
     }
     sessions
+}
+
+/// Visits every session of the active render endpoints. The caller has COM initialized.
+fn for_each_render_session(mut visit: impl FnMut(&IAudioSessionControl)) {
+    // SAFETY: every COM interface below owns its reference and releases it on drop.
+    unsafe {
+        let Ok(devices) =
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .and_then(|enumerator| enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE))
+        else {
+            return;
+        };
+        for device_index in 0..devices.GetCount().unwrap_or(0).min(64) {
+            let Ok(sessions) = devices
+                .Item(device_index)
+                .and_then(|device| device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None))
+                .and_then(|manager| manager.GetSessionEnumerator())
+            else {
+                continue;
+            };
+            for session_index in 0..sessions.GetCount().unwrap_or(0).clamp(0, 64) {
+                if let Ok(control) = sessions.GetSession(session_index) {
+                    visit(&control);
+                }
+            }
+        }
+    }
 }
 
 /// Finds the live `ISimpleAudioVolume` for a stable `"<pid>:<stem>"` id.

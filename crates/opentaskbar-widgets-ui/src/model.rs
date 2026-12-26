@@ -222,6 +222,8 @@ pub struct KeyboardLayoutsCache {
 pub struct TooltipTextCache {
     pub id: String,
     pub sub: Option<u8>,
+    /// The text also lists the details of a chip that cannot expand in place.
+    pub details: bool,
     /// Settings that change tooltip text (city/unit/device names) must invalidate the cache
     /// immediately, not after the 500 ms TTL.
     pub settings_key: String,
@@ -280,6 +282,16 @@ pub enum StatsProcessSort {
 
 /// Cached `(telemetry_revision, rendered_rows)` snapshot for Dynamic Island Bluetooth HUDs.
 pub type BtSummaryPairsCache = (u64, Vec<(String, u8)>);
+
+/// Revision-gated cache of the grouped Bluetooth chip rows, keyed by the
+/// source cache revision and the settings that shape the rows.
+pub struct BluetoothChipDevicesCache {
+    pub(crate) revision: u64,
+    pub(crate) low_threshold: u32,
+    pub(crate) ignored: Vec<String>,
+    pub(crate) kind_overrides: std::collections::HashMap<String, telemetry::BluetoothDeviceKind>,
+    pub(crate) devices: Vec<opentaskbar_ui::chip_spec::BluetoothChipDevice>,
+}
 
 /// Host callback: open the settings window focused on a widget's card.
 pub type OpenSettingsCallback = Arc<dyn Fn(&str) + Send + Sync>;
@@ -484,6 +496,7 @@ pub struct WidgetRuntime {
     /// 400 ms visibility tick clones the existing Vec instead of re-locking, re-labelling
     /// and re-allocating every row on every tick while readings are unchanged.
     pub bt_summary_pairs: Mutex<Option<BtSummaryPairsCache>>,
+    pub(crate) bt_chip_devices: Mutex<Option<BluetoothChipDevicesCache>>,
     /// Monotonic refresh generation; every worker result is tagged with the generation it
     /// started with so a late result never replaces a newer snapshot.
     pub wb_generation: Arc<AtomicU64>,
@@ -498,6 +511,8 @@ pub struct WidgetRuntime {
     /// another dock; `None` in previews and tests, which sample privately.
     pub(crate) net_shared: Option<Arc<Mutex<telemetry::NetSpeedSampler>>>,
     pub(crate) ai_usage: Arc<Mutex<telemetry::AiUsageCache>>,
+    /// State of the opt-in widget extras.
+    pub(crate) insights: Arc<crate::insights::InsightState>,
     pub(crate) social: Arc<Mutex<telemetry::SocialCache>>,
     /// Full `ai_fetch_full` payloads keyed by provider id. Never rendered as `default()`: the
     /// flyout reads the last successfully fetched spend / breakdown / reset / plan / limit data.
@@ -620,6 +635,8 @@ pub struct WidgetRuntime {
     pub release_fingerprint: Option<u64>,
     /// Cross-dock stopwatch/countdown clock; the fields above stay the local mirrors.
     pub(crate) timer_sync: TimerSync,
+    /// Chip ID the dock currently shows expanded.
+    pub expanded_chip: Option<String>,
 }
 
 /// Stopwatch / countdown fields mirrored on every dock runtime.
@@ -636,6 +653,19 @@ pub(crate) struct TimersSnapshot {
     pub(crate) countdown_duration_draft: Option<String>,
     pub(crate) countdown_duration_invalid: bool,
     pub(crate) tick_debt_secs: f64,
+}
+
+/// Oldest-first cap for recorded stopwatch laps. The lap list is cloned into
+/// the shared timer snapshot on every advance/merge, so it must stay bounded
+/// on a long-running stopwatch with repeated lap taps.
+pub(crate) const MAX_STOPWATCH_LAPS: usize = 100;
+
+/// Records a stopwatch lap, dropping the oldest once the cap is reached.
+pub(crate) fn push_stopwatch_lap(laps: &mut Vec<(u64, u32)>, secs: u64, cs: u32) {
+    if laps.len() >= MAX_STOPWATCH_LAPS {
+        laps.remove(0);
+    }
+    laps.push((secs, cs));
 }
 
 impl TimersSnapshot {
@@ -828,7 +858,7 @@ fn merge_timers(
 /// the generation counter live under one mutex so claiming a slot and
 /// capturing its generation are atomic. Disabling the AI widget bumps the
 /// generation (`invalidate`), and a worker started before that can neither
-/// write its (now other-account) result back nor release a newer claim —
+/// write its (now other-account) result back nor release a newer claim,
 /// the resurrection the bare `HashSet` allowed.
 #[derive(Default)]
 pub struct AiFullFlightState {
@@ -957,6 +987,7 @@ struct SharedTelemetry {
     analytics_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
     /// Synced-lyrics cache shared by every dock, so one track is fetched once per process.
     lyrics: Arc<Mutex<lyrics::LyricsCache>>,
+    insights: Arc<crate::insights::InsightState>,
     prayer: std::sync::LazyLock<Arc<Mutex<telemetry::PrayerRuntime>>>,
     prayer_extra: std::sync::LazyLock<Arc<Mutex<PrayerExtraRuntimes>>>,
     markets: std::sync::LazyLock<Arc<Mutex<telemetry::MarketsCache>>>,
@@ -1008,6 +1039,7 @@ fn shared_telemetry() -> &'static SharedTelemetry {
         analytics: Arc::default(),
         analytics_live_update: Arc::default(),
         lyrics: Arc::default(),
+        insights: Arc::new(crate::insights::InsightState::live()),
         prayer: std::sync::LazyLock::new(|| {
             Arc::new(Mutex::new(telemetry::PrayerRuntime::default()))
         }),
@@ -1273,6 +1305,7 @@ impl WidgetRuntime {
             markets_live_update: std::sync::LazyLock::new(Default::default),
             bt_battery: shared.map_or_else(Arc::default, |s| Arc::clone(&s.bt_battery)),
             bt_summary_pairs: Mutex::new(None),
+            bt_chip_devices: Mutex::new(None),
             wb_generation: shared.map_or_else(Arc::default, |s| Arc::clone(&s.wb_generation)),
             wb_queue: shared.map_or_else(Arc::default, |s| Arc::clone(&s.wb_queue)),
             last_wb_poll: shared.map_or_else(Arc::default, |s| Arc::clone(&s.last_wb_poll)),
@@ -1280,6 +1313,7 @@ impl WidgetRuntime {
             notified_low_bt: HashSet::new(),
             net_shared: shared.map(|s| Arc::clone(&s.net)),
             ai_usage: shared.map_or_else(Arc::default, |s| Arc::clone(&s.ai_usage)),
+            insights: shared.map_or_else(Arc::default, |s| Arc::clone(&s.insights)),
             social: shared.map_or_else(Arc::default, |s| Arc::clone(&s.social)),
             ai_full: shared.map_or_else(Arc::default, |s| Arc::clone(&s.ai_full)),
             ai_full_in_flight: shared
@@ -1345,6 +1379,7 @@ impl WidgetRuntime {
             release_mask: None,
             release_fingerprint: None,
             timer_sync,
+            expanded_chip: None,
             screen_time: crate::screen_time::shared_screen_time(),
             screen_time_live_update: Arc::new(Mutex::new(None)),
             screen_time_icons: Arc::default(),

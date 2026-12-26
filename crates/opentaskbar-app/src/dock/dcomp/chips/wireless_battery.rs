@@ -74,36 +74,9 @@ pub(crate) struct StateTones {
 }
 
 #[inline]
-pub(crate) fn emerald_rgb(is_dark: bool) -> Rgb {
-    if is_dark {
-        (0x34, 0xd3, 0x99)
-    } else {
-        (0x05, 0x96, 0x69)
-    }
-}
-
-#[inline]
 pub(crate) fn danger_solid_rgb(is_dark: bool) -> Rgb {
     if is_dark {
         (0xdc, 0x26, 0x26)
-    } else {
-        (0xb9, 0x1c, 0x1c)
-    }
-}
-
-#[inline]
-pub(crate) fn warning_text_rgb(pal: &design::Palette, is_dark: bool) -> Rgb {
-    if is_dark {
-        pal.warning
-    } else {
-        (0xb4, 0x53, 0x09)
-    }
-}
-
-#[inline]
-pub(crate) fn danger_text_rgb(_pal: &design::Palette, is_dark: bool) -> Rgb {
-    if is_dark {
-        (0xf8, 0x71, 0x71)
     } else {
         (0xb9, 0x1c, 0x1c)
     }
@@ -126,7 +99,7 @@ pub(crate) fn state_tones(
             item_alpha: 1.0,
         },
         WirelessChipState::Charging => {
-            let em = emerald_rgb(is_dark);
+            let em = pal.success;
             StateTones {
                 tone: em,
                 text: em,
@@ -136,7 +109,7 @@ pub(crate) fn state_tones(
             }
         }
         WirelessChipState::Low => {
-            let wt = warning_text_rgb(pal, is_dark);
+            let wt = pal.warning;
             StateTones {
                 tone: pal.warning,
                 text: wt,
@@ -146,7 +119,7 @@ pub(crate) fn state_tones(
             }
         }
         WirelessChipState::Critical => {
-            let dt = danger_text_rgb(pal, is_dark);
+            let dt = pal.danger_fg;
             StateTones {
                 tone: pal.danger,
                 text: dt,
@@ -174,7 +147,7 @@ pub(crate) fn state_tones(
 
 fn format_chip_pct(dev: &BluetoothChipDevice) -> String {
     if dev.state == WirelessChipState::Disconnected {
-        return "—".to_owned();
+        return "–".to_owned();
     }
     let pct = crate::widgets::format_percent(dev.percent);
     if dev.state == WirelessChipState::Sleeping || dev.coarse {
@@ -236,7 +209,7 @@ unsafe fn draw_state_badge(
                     BOLT_12_PATH,
                     12.0,
                     dst,
-                    emerald_rgb(is_dark),
+                    pal.success,
                     alpha,
                 )
             }
@@ -244,7 +217,7 @@ unsafe fn draw_state_badge(
         WirelessChipState::Low => {
             // Hollow outlined triangle (light weight, clearly distinct from solid critical circle).
             let half = sz * 0.48;
-            let wt = warning_text_rgb(pal, is_dark);
+            let wt = pal.warning;
             unsafe {
                 let path = engine.d2d_factory.CreatePathGeometry()?;
                 let sink = path.Open()?;
@@ -529,7 +502,7 @@ unsafe fn draw_battery_ring(
 
 /// Draws a bounded horizontal sheen highlight clipped strictly inside `[x, x + fill_w]`.
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_horizontal_charge_sheen(
+pub(super) unsafe fn draw_horizontal_charge_sheen(
     dc: &ID2D1RenderTarget,
     x: f32,
     y: f32,
@@ -627,7 +600,7 @@ unsafe fn draw_overflow_pill(
             )
         }
         Some(WirelessChipState::Low) => {
-            let wt = warning_text_rgb(pal, is_dark);
+            let wt = pal.warning;
             (
                 color_rgba(pal.warning.0, pal.warning.1, pal.warning.2, 0.16 * alpha),
                 color_rgba(wt.0, wt.1, wt.2, 0.50 * alpha),
@@ -701,7 +674,7 @@ pub(crate) unsafe fn paint_wireless_battery_chip(
     let charge_sheen = motion.and_then(|m| m.charge_sheen);
 
     // ------------------------------------------------------------------
-    // 1. CLASSIC (Klasik Çubuk) — Exact pre-redesign paint.rs rendering!
+    // 1. CLASSIC (Klasik Çubuk): Exact pre-redesign paint.rs rendering!
     // ------------------------------------------------------------------
     if resolved == WirelessBatteryAppearance::Classic {
         let shown: Vec<&BluetoothChipDevice> = devices
@@ -719,7 +692,7 @@ pub(crate) unsafe fn paint_wireless_battery_chip(
                 0.72 * switch_alpha,
             )?;
             draw_text(
-                "—",
+                "–",
                 fmt_11_b_l,
                 rect(sx + 16.0, 0.0, width_dips - 6.0, height_dips),
                 s_brush,
@@ -727,7 +700,7 @@ pub(crate) unsafe fn paint_wireless_battery_chip(
             return Ok(());
         }
         let count = shown.len();
-        let em = emerald_rgb(is_dark);
+        let em = pal.success;
         let bar_y = (height_dips - 6.0).max(height_dips * 0.78);
         for (i, dev) in shown.iter().enumerate() {
             let (tx, tile_w) = crate::widgets::bluetooth_tile_span(width_dips, count, i);
@@ -828,7 +801,7 @@ pub(crate) unsafe fn paint_wireless_battery_chip(
         let label = if show_no_dev {
             opentaskbar_core::i18n::t("WirelessBatteryEmptyState")
         } else {
-            "—"
+            "–"
         };
         let label_fmt = if show_no_dev { fmt_10_l } else { fmt_11_b_l };
         let text_w = measure_text_w(label, label_fmt).min((width_dips - 28.0).max(10.0));
@@ -957,7 +930,7 @@ pub(crate) unsafe fn paint_wireless_battery_chip(
         }
 
         // --------------------------------------------------------------
-        // 3. RING WITH PERCENT (Halka ve Yüzde) — 58/48 stacked, 40 inline
+        // 3. RING WITH PERCENT (Halka ve Yüzde): 58/48 stacked, 40 inline
         // --------------------------------------------------------------
         (WirelessBatteryAppearance::RingPercent, _) => {
             let inline = tier == WirelessBatterySizeTier::Small;
@@ -1483,7 +1456,7 @@ pub(crate) unsafe fn paint_wireless_battery_chip(
         }
 
         // --------------------------------------------------------------
-        // 6. FILLED CAPSULE (Dolgulu Kapsül) — Correction #2: shine BEHIND text!
+        // 6. FILLED CAPSULE (Dolgulu Kapsül): Correction #2: shine BEHIND text!
         // --------------------------------------------------------------
         (WirelessBatteryAppearance::FilledCapsule, _) => {
             let pill_h = if tier == WirelessBatterySizeTier::Medium {
@@ -1725,15 +1698,15 @@ mod tests {
             let normal = state_tones(WirelessChipState::Normal, &pal, is_dark);
             let charging = state_tones(WirelessChipState::Charging, &pal, is_dark);
             assert_eq!(normal.tone, pal.accent);
-            assert_ne!(normal.tone, emerald_rgb(is_dark));
-            assert_eq!(charging.tone, emerald_rgb(is_dark));
+            assert_ne!(normal.tone, pal.success);
+            assert_eq!(charging.tone, pal.success);
         }
     }
 
     #[test]
     fn charging_sheen_is_bounded_and_settles_to_zero_idle_frames() {
         let prev = WirelessChipSnapshot {
-            appearance: WirelessBatteryAppearance::RingPercent,
+            appearance: Some(WirelessBatteryAppearance::RingPercent),
             count: 1,
             ratios: [0.68, 0.0, 0.0, 0.0, 0.0, 0.0],
             charging: [false; 6],
@@ -1762,5 +1735,71 @@ mod tests {
 
         // Steady charging poll does NOT restart sheen.
         assert!(WirelessChipTransition::begin(&next, &next, false, true).is_none());
+    }
+
+    #[test]
+    fn an_arranged_chip_moves_its_bars_but_not_its_appearance() {
+        use opentaskbar_core::settings::{ChipPart, ChipPartLayout, DockSettings};
+
+        let device = |percent, state| BluetoothChipDevice {
+            id: String::new(),
+            name: "Headset".into(),
+            kind: opentaskbar_widgets::telemetry::BluetoothDeviceKind::Headphones,
+            is_earbuds: false,
+            percent,
+            state,
+            classic_low: false,
+            coarse: false,
+        };
+        let snapshot = |appearance, parts: Option<&[ChipPart]>, percent, state| {
+            let mut settings = DockSettings::default();
+            if let Some(parts) = parts {
+                let layout = ChipPartLayout::from_parts(parts, &[]).expect("layout");
+                settings.set_chip_part_layout("bluetoothbattery", Some(layout));
+            }
+            let chip = WidgetChipSpec::Bluetooth {
+                appearance,
+                tier: WirelessBatterySizeTier::Medium,
+                devices: vec![
+                    device(80, WirelessChipState::Normal),
+                    device(percent, state),
+                    device(0, WirelessChipState::Disconnected),
+                ],
+            };
+            WirelessChipSnapshot::from_spec(&crate::widgets::personalize::personalize(
+                "bluetoothbattery",
+                chip,
+                &settings,
+                false,
+            ))
+        };
+        let bars = [ChipPart::Value, ChipPart::Graph];
+        let (ring, classic) = (
+            WirelessBatteryAppearance::RingPercent,
+            WirelessBatteryAppearance::Classic,
+        );
+        let normal = WirelessChipState::Normal;
+        let arranged = snapshot(ring, Some(&bars), 40, normal).expect("bars");
+        // The bars follow the order of the arranged chip, the lowest battery first.
+        assert_eq!((arranged.appearance, arranged.count), (None, 3));
+        assert_eq!(arranged.ratios[..3], [0.4, 0.8, 0.0]);
+
+        let begin = |prev, next| WirelessChipTransition::begin(prev, next, false, true);
+        // Another appearance changes nothing on this chip.
+        let other = snapshot(classic, Some(&bars), 40, normal).expect("bars");
+        assert!(begin(&arranged, &other).is_none());
+        // Neither does arranging the chip, which must not look like a battery change.
+        let original = snapshot(ring, None, 40, normal).expect("original");
+        assert!(begin(&original, &arranged).is_none());
+
+        let lower = snapshot(ring, Some(&bars), 30, normal).expect("bars");
+        let level = begin(&arranged, &lower).expect("level change");
+        assert_eq!(level.paint_state().ratios[0], 0.4);
+        assert_eq!(level.paint_state().switch_alpha, 1.0);
+        assert_eq!(level.paint_state().charge_sheen, None);
+        assert!(WirelessChipTransition::begin(&arranged, &lower, false, false).is_none());
+
+        // Without its bars the chip has nothing to move, so it asks for no frames.
+        assert_eq!(snapshot(ring, Some(&[ChipPart::Value]), 30, normal), None);
     }
 }

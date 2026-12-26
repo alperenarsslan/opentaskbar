@@ -3,7 +3,8 @@
 //! By default the app asks Windows which font it uses for menus
 //! (`NONCLIENTMETRICSW.lfMenuFont`) and builds a DirectWrite family list with
 //! conservative fallbacks. The user can override that from Settings -> Themes with
-//! any font installed on the system; the choice is persisted in `settings.json`.
+//! any font installed on the system or with a family downloaded into the app's own
+//! store; the choice is persisted in `settings.json` as a plain family name.
 #![allow(clippy::ref_as_ptr)]
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
@@ -14,12 +15,16 @@
 
 use std::borrow::Cow;
 use std::mem::size_of;
+use std::path::Path;
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod cache;
+mod downloaded;
 pub use cache::TextCache;
+use downloaded::DownloadedFamily;
 
 use super::tokens::TypeRole;
 use opentaskbar_core::settings::DockSettings;
@@ -36,10 +41,32 @@ const DEFAULT_FONT_SIZE: f32 = 13.0;
 static NATIVE_FACE: OnceLock<String> = OnceLock::new();
 static INSTALLED_FONTS: OnceLock<Vec<String>> = OnceLock::new();
 static FONT_SIZE_CENTI: AtomicU32 = AtomicU32::new((DEFAULT_FONT_SIZE * 100.0) as u32);
-static SELECTED_FAMILY: RwLock<Option<String>> = RwLock::new(None);
+static SELECTED_FAMILY: RwLock<Option<SelectedFamily>> = RwLock::new(None);
+
+/// The user's choice, resolved to something that can be rendered.
+#[derive(Clone)]
+enum SelectedFamily {
+    /// Present in the system collection.
+    Installed(String),
+    /// Loaded from the app's own store.
+    Downloaded(Arc<DownloadedFamily>),
+}
+
+impl SelectedFamily {
+    fn name(&self) -> &str {
+        match self {
+            Self::Installed(name) => name,
+            Self::Downloaded(font) => font.family,
+        }
+    }
+}
+
+fn selection() -> Option<SelectedFamily> {
+    SELECTED_FAMILY.read().expect("font lock poisoned").clone()
+}
 
 fn selected_family() -> Option<String> {
-    SELECTED_FAMILY.read().expect("font lock poisoned").clone()
+    selection().map(|selected| selected.name().to_owned())
 }
 
 /// Canonical installed name for `name`, resolved through the DirectWrite
@@ -100,13 +127,87 @@ fn with_system_collection<R>(f: impl FnOnce(&IDWriteFontCollection) -> R) -> Opt
     }
 }
 
+/// Selects the UI family by name. An installed family wins over a downloaded one
+/// of the same name; a family that is neither leaves the default in place.
 pub fn set_selected_family(family: &str) {
-    let selected = if family.trim().is_empty() {
-        None
-    } else {
-        installed_family(family.trim())
-    };
+    let current = selection();
+    let selected = resolve_selection(
+        family,
+        current.as_ref(),
+        &opentaskbar_core::google_fonts::store_dir(),
+    );
     *SELECTED_FAMILY.write().expect("font lock poisoned") = selected;
+}
+
+/// Reads and validates the stored files only when they are not the ones `current`
+/// was loaded from, so repeated settings reloads stay cheap.
+fn resolve_selection(
+    family: &str,
+    current: Option<&SelectedFamily>,
+    store: &Path,
+) -> Option<SelectedFamily> {
+    let family = family.trim();
+    if family.is_empty() {
+        return None;
+    }
+    if let Some(installed) = installed_family(family) {
+        return Some(SelectedFamily::Installed(installed));
+    }
+    open_downloaded(
+        opentaskbar_core::google_fonts::catalog_family(family)?,
+        current,
+        store,
+    )
+}
+
+fn open_downloaded(
+    family: &'static str,
+    current: Option<&SelectedFamily>,
+    store: &Path,
+) -> Option<SelectedFamily> {
+    if let Some(SelectedFamily::Downloaded(font)) = current
+        && font.family == family
+        && font.is_current(store)
+    {
+        return current.cloned();
+    }
+    DownloadedFamily::open(store, family).map(|font| SelectedFamily::Downloaded(Arc::new(font)))
+}
+
+/// `true` when `family` is selected and can be rendered.
+pub fn uses_family(family: &str) -> bool {
+    selection().is_some_and(|selected| selected.name().eq_ignore_ascii_case(family))
+}
+
+/// The catalog family named by `family` when it has to come from the app's own
+/// store: it belongs to the catalog and is not installed on the system.
+pub fn downloadable_family(family: &str) -> Option<&'static str> {
+    opentaskbar_core::google_fonts::catalog_family(family)
+        .filter(|family| !font_family_installed(family))
+}
+
+/// The collection `family` has to be requested from. `None` means the system
+/// collection. Pass the result to every `CreateTextFormat` call that uses a name
+/// from [`dwrite_ui_family`] or [`dwrite_ui_family_for_weight`].
+pub fn collection_for(family: &str) -> Option<IDWriteFontCollection> {
+    match selection()? {
+        SelectedFamily::Installed(_) => None,
+        SelectedFamily::Downloaded(font) => font.collection_for(family),
+    }
+}
+
+/// Part of the key of every text format cached by family name. A repaired file
+/// changes the faces behind an unchanged name, and only this number tells the two
+/// apart. Zero while the family comes from the system collection.
+pub fn font_revision() -> u64 {
+    revision_of(selection().as_ref())
+}
+
+fn revision_of(selected: Option<&SelectedFamily>) -> u64 {
+    match selected {
+        Some(SelectedFamily::Downloaded(font)) => font.revision,
+        Some(SelectedFamily::Installed(_)) | None => 0,
+    }
 }
 
 /// The app's default UI family. Inter is bundled (four weights) so every machine
@@ -289,6 +390,7 @@ pub fn gpui_font_fallbacks() -> gpui::FontFallbacks {
 /// containing commas and silently fall back. Instead, return the user's selected
 /// installed family (if set), else `"Inter"` when present in
 /// `IDWriteFactory::GetSystemFontCollection`, else [`system_menu_face()`].
+/// A downloaded family lives in its own collection, see [`collection_for`].
 pub fn dwrite_ui_family() -> String {
     resolved_family(400).into_owned()
 }
@@ -313,8 +415,11 @@ pub(crate) fn resolved_family(weight: u16) -> Cow<'static, str> {
     static DEFAULT: OnceLock<String> = OnceLock::new();
     static MEDIUM: OnceLock<Option<String>> = OnceLock::new();
     static SEMIBOLD: OnceLock<Option<String>> = OnceLock::new();
-    let base = match selected_family() {
-        Some(family) => Cow::Owned(family),
+    let base = match selection() {
+        Some(SelectedFamily::Downloaded(font)) => {
+            return Cow::Owned(font.name_for(weight).to_owned());
+        }
+        Some(SelectedFamily::Installed(family)) => Cow::Owned(family),
         None => Cow::Borrowed(
             DEFAULT
                 .get_or_init(|| {
@@ -541,6 +646,8 @@ pub fn control_min_height(base_height: f32, text_base_size: f32, vertical_inset:
 }
 
 #[cfg(test)]
+mod downloaded_tests;
+#[cfg(test)]
 mod tests;
 
 // ---- Bundled assets ----
@@ -587,6 +694,57 @@ pub fn inter_family_for_weight(weight: u16) -> &'static str {
 pub fn load_bundled_fonts(cx: &mut App) -> gpui::Result<()> {
     let fonts = bundled_fonts().into_iter().map(Cow::Borrowed).collect();
     cx.text_system().add_fonts(fonts)
+}
+
+/// Makes the selected downloaded family available to GPUI. Does nothing for other
+/// selections and for files this app already added; GPUI cannot remove a font, so
+/// adding the same files twice would only cost memory.
+#[cfg(feature = "gpui")]
+pub fn load_downloaded_font(cx: &mut App) -> gpui::Result<()> {
+    #[derive(Default)]
+    struct AddedFonts(Vec<Arc<DownloadedFamily>>);
+    impl gpui::Global for AddedFonts {}
+
+    let Some(SelectedFamily::Downloaded(font)) = selection() else {
+        return Ok(());
+    };
+    if cx
+        .default_global::<AddedFonts>()
+        .0
+        .iter()
+        .any(|added| added.same_files(&font))
+    {
+        return Ok(());
+    }
+    let store = opentaskbar_core::google_fonts::store_dir();
+    let faces: Vec<Cow<'static, [u8]>> =
+        opentaskbar_core::google_fonts::read_family(&store, font.family)
+            .map(|stored| stored.faces)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|face| Cow::Owned(face.bytes))
+            .collect();
+    cx.text_system().add_fonts(faces)?;
+    cx.default_global::<AddedFonts>().0.push(font);
+    Ok(())
+}
+
+/// Family name for GPUI styles. A catalog family without usable files renders
+/// with the bundled default until it has been downloaded.
+#[cfg(feature = "gpui")]
+pub fn gpui_ui_family(requested: &str) -> SharedString {
+    let requested = requested.trim();
+    if requested.is_empty() {
+        return INTER_FAMILY.into();
+    }
+    let catalog = opentaskbar_core::google_fonts::catalog_family(requested);
+    match (selection(), catalog) {
+        (Some(selected), _) if selected.name().eq_ignore_ascii_case(requested) => {
+            selected.name().to_owned().into()
+        }
+        (_, Some(_)) => INTER_FAMILY.into(),
+        _ => requested.to_owned().into(),
+    }
 }
 
 pub const FLAG_LOCALES: [&str; 25] = [

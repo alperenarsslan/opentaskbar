@@ -67,7 +67,15 @@ Used by the Quick Settings widget to read/toggle Wi-Fi and Bluetooth radio
 state through the supported `Windows.Devices.Radios` APIs, only on user
 action from the widget.
 
-## 3. Policy 10.2.8 — consent and supported methods
+### wiFiControl (device capability)
+
+Used by the network picker to list nearby Wi-Fi networks and to join or
+leave one through the supported `Windows.Devices.WiFi` APIs. The list is
+read when the user opens the picker, and a connection changes only when the
+user presses Connect or Disconnect. A typed password goes to the system only;
+the app never stores or logs it, and network names are not logged.
+
+## 3. Policy 10.2.8: consent and supported methods
 
 Replacing the Windows taskbar modifies the user's Windows experience, so
 the Store build is built around explicit, revocable consent:
@@ -86,24 +94,24 @@ the Store build is built around explicit, revocable consent:
   work area), standard `SetWindowPos`/`ShowWindow` on shell windows,
   `SendInput` chords only in direct response to the user's own dock clicks
   (opening Start/Search), and UI Automation read-only rectangle
-  measurement of the Start flyout panel (geometry only — no input is
+  measurement of the Start flyout panel (geometry only; no input is
   injected into flyout content and no settings are changed through it).
 - **Undocumented-API inventory:** `tools/xtask/src/policy.rs` pins the
   exact files that mention undocumented shell APIs
   (`UNDOCUMENTED_API_INVENTORY_FILES` / `UNDOCUMENTED_MARKERS`) so the list
   cannot grow silently. Per marker, in the shipped code:
-  - `Shell_TrayWnd` — locating/validating Explorer's taskbar window for
+  - `Shell_TrayWnd`: locating/validating Explorer's taskbar window for
     the consented replacement described above.
-  - `TaskbandHWND` property tap (overlay icons) — **compiled out in Store
+  - `TaskbandHWND` property tap (overlay icons): **compiled out in Store
     builds** (`#[cfg(feature = "store")]` no-op in `taskbar_overlay.rs`).
-  - `PolicyConfigClient` — undocumented COM interface used only to set
+  - `PolicyConfigClient`: undocumented COM interface used only to set
     the default audio output device from the Quick Settings widget
     (`core_audio.rs`). This is the one runtime undocumented dependency;
     if certification objects, the audio-device switcher is the feature to
     drop from the Store build rather than the whole product.
-  - `SetWindowCompositionAttribute` — comment-level mention only; the
+  - `SetWindowCompositionAttribute`: comment-level mention only; the
     runtime path uses documented GPUI/DWM backdrop APIs.
-  - `RtlGetVersion` — OS version detection via the supported version
+  - `RtlGetVersion`: OS version detection via the supported version
     helper pattern, also used by the read-only diagnostics collector
     (`crates/opentaskbar-platform/src/diagnostics/collect.rs`) to report the
     Windows version and build in a support package. Nothing is changed by
@@ -135,7 +143,7 @@ Focus Mode). Mechanically it uses only documented APIs:
 
 If any step cannot be performed safely (capture unavailable or excluded,
 DWM policy cannot be set, window refuses to close), the transition logs a
-`GenieAbort` reason and falls back to the native Windows animation — the
+`GenieAbort` reason and falls back to the native Windows animation; the
 user's action always still takes effect exactly once.
 
 ## 4. Privacy questionnaire mapping (Policy 10.5)
@@ -151,7 +159,7 @@ user's action always still takes effect exactly once.
   their providers only after the user enables and configures them;
   credentials are DPAPI-encrypted at rest.
 - Diagnostic log (`%LOCALAPPDATA%\OpenTaskbar\log.txt`, capped at 512 KB
-  with one rotated backup) records local operational events — process
+  with one rotated backup) records local operational events: process
   start records (pid, parent pid, exe name, truncated command-line
   arguments), shell/AppBar transitions and widget errors. It is never
   uploaded; deleting the app data folder removes it. API keys are never
@@ -165,7 +173,7 @@ feature set minus the items below:
 
 - No self-updater (Store updates instead); no GitHub release checks.
 - App-overlay badge tap (`TaskbandHWND`) and the live-tray spy/tap are
-  compiled out (no-op handles) — unread-badge overlays from other apps are
+  compiled out (no-op handles); unread-badge overlays from other apps are
   not shown by the dock in Store builds.
 - The watchdog is the packaged side-by-side `OpenTaskbarWatchdog.exe`,
   never an embedded unsigned PE.
@@ -191,12 +199,12 @@ configures it. Suggested flow for the tester:
    icon to minimize it (genie animation), click again to restore.
    Middle-click or right-click → Close on a running app closes it with
    the same animation.
-3. Open Start, Search and Quick Settings from the dock — each flyout
+3. Open Start, Search and Quick Settings from the dock; each flyout
    anchors to its dock button. Press the Start button again to dismiss.
-4. Toggle "Replace Windows taskbar" off in Settings — the native
+4. Toggle "Replace Windows taskbar" off in Settings; the native
    taskbar returns immediately.
-5. Exit the app from the tray/Settings — the native taskbar and work
-   area are restored. Uninstall from Windows Settings — the package,
+5. Exit the app from the tray/Settings; the native taskbar and work
+   area are restored. Uninstall from Windows Settings; the package,
    startup task and protocol registration are removed.
 
 ## 7. Pre-submission checklist

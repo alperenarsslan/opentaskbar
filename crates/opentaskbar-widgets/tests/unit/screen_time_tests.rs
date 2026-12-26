@@ -268,14 +268,12 @@ fn writes_are_batched_until_flush_interval_and_external_clear_syncs() {
     assert!(tracker.is_dirty());
     assert!(!path.is_file());
 
-    // Past FLUSH_INTERVAL from dirty_since (t0 + 10s): batched write commits to disk.
-    tracker.observe_activity(
-        t0 + Duration::from_secs(10) + FLUSH_INTERVAL,
-        day,
-        36_130,
-        0,
-    );
+    // Past FLUSH_INTERVAL from dirty_since (t0 + 10s): batched flush is taken off-lock and written.
+    let flush_at = t0 + Duration::from_secs(10) + FLUSH_INTERVAL;
+    tracker.observe_activity(flush_at, day, 36_130, 0);
+    let pending = tracker.take_due_flush(flush_at).expect("due flush");
     assert!(!tracker.is_dirty());
+    assert!(write_pending_flush(&pending).unwrap());
     assert_eq!(load_from(&path).unwrap().day_total_secs(day), 130);
 
     // Simulate Settings process clearing history on disk.
@@ -365,4 +363,33 @@ fn clearing_before_a_batched_save_keeps_only_new_usage_with_the_original_name() 
         saved.top_apps_for_day(date, 1)[0].display_name,
         "Text Editor"
     );
+}
+
+#[test]
+fn batched_flush_runs_only_via_take_due_flush_outside_tracker_lock() {
+    let fixture = TempStore::new("screen-time-off-lock");
+    let path = fixture.path();
+    let date = CivilDate::new(2026, 12, 2);
+    let start = Instant::now();
+    let mut tracker = ScreenTimeTracker::open_at(path.clone(), date);
+    tracker.on_foreground_change(Some(app("editor.exe", "Editor")), start, date, 100, 0);
+    tracker.observe_activity(start + Duration::from_secs(120), date, 220, 0);
+    assert!(
+        !path.exists(),
+        "observe_activity must not perform synchronous disk I/O"
+    );
+    // Not due yet at dirty_since; due once FLUSH_INTERVAL elapses.
+    assert!(
+        tracker
+            .take_due_flush(start + Duration::from_secs(120))
+            .is_none()
+    );
+    let due_at = start + Duration::from_secs(120) + FLUSH_INTERVAL;
+    let pending = tracker.take_due_flush(due_at).expect("due flush snapshot");
+    assert!(tracker.take_due_flush(due_at).is_none());
+    assert!(write_pending_flush(&pending).unwrap());
+    assert_eq!(load_from(&path).unwrap().day_total_secs(date), 120);
+    let fail_at = due_at + Duration::from_secs(5);
+    tracker.note_flush_failed(fail_at);
+    assert!(tracker.take_due_flush(fail_at + FLUSH_INTERVAL).is_some());
 }

@@ -15,6 +15,13 @@ use opentaskbar_core::settings::{StorageAppearance, SystemStatsAppearance};
 use opentaskbar_ui::chip_spec::{StorageChipEntry, SystemStatColumn};
 use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, ID2D1SolidColorBrush};
 
+/// Text sizes in these opt-in Stats/Storage painters are design points
+/// authored for the default 13 px UI font, so they must scale with the user's
+/// font size choice like every other chip painter.
+fn opt_in_text_size(base: f32) -> f32 {
+    design::fonts::scaled_size(base)
+}
+
 /// Draws a circular progress ring centered at `(cx, cy)` with radius `r`.
 unsafe fn draw_ring_gauge(
     factory: &ID2D1Factory1,
@@ -324,7 +331,6 @@ pub(super) unsafe fn paint_system_stats_style(
     tr_brush: &ID2D1SolidColorBrush,
     fmt_11_b_l: &IDWriteTextFormat,
     fmt_11_b_c: &IDWriteTextFormat,
-    fmt_10_b_l: &IDWriteTextFormat,
     fmt_10_l: &IDWriteTextFormat,
     draw_glyph: &impl Fn(&str, D2D_RECT_F, f32, Rgb, f32) -> Result<()>,
     measure_text_w: &impl Fn(&str, &IDWriteTextFormat) -> f32,
@@ -351,7 +357,7 @@ pub(super) unsafe fn paint_system_stats_style(
             );
         } else {
             draw_text(
-                "—",
+                "–",
                 fmt_11_b_c,
                 rect(8.0, 0.0, width_dips - 8.0, height_dips),
                 s_brush,
@@ -360,10 +366,9 @@ pub(super) unsafe fn paint_system_stats_style(
         return Ok(());
     }
 
-    let tag_fmt = engine.cached_text_format(8.5, true, 1)?;
-    let val_r_fmt = engine.cached_text_format(10.5, true, 2)?;
-    let val_l_fmt = engine.cached_text_format(10.5, true, 1)?;
-    let temp_fmt = engine.cached_text_format(9.5, true, 0)?;
+    let tag_fmt = engine.cached_text_format(opt_in_text_size(8.5), true, 1)?;
+    let val_l_fmt = engine.cached_text_format(opt_in_text_size(10.5), true, 1)?;
+    let temp_fmt = engine.cached_text_format(opt_in_text_size(9.5), true, 0)?;
     let shown = columns.len().min(3);
     let pad_x = 8.0_f32;
     let temp_chip_w = temp_text
@@ -375,54 +380,57 @@ pub(super) unsafe fn paint_system_stats_style(
     };
 
     match appearance.resolved() {
+        // A tall meter in front of its reading, which comes before the name of the meter.
         SystemStatsAppearance::Columns => {
             let gap = 8.0_f32;
             let avail_w = (content_right - pad_x).max(24.0);
             let col_w =
                 ((avail_w - gap * (shown.saturating_sub(1) as f32)) / shown as f32).max(28.0);
-            let top_y = (cy - 9.0).max(3.0);
-            let bar_y = (cy + 5.5).min(height_dips - 5.5);
+            let meter_w = 6.0_f32;
+            let meter_h = (height_dips - 14.0).clamp(14.0, 26.0);
+            let (top, bottom) = (cy - meter_h * 0.5, cy + meter_h * 0.5);
             for (i, col) in columns.iter().take(shown).enumerate() {
                 let x = pad_x + i as f32 * (col_w + gap);
+                // SAFETY: `dc` and the brushes are live Direct2D COM objects in an active draw session.
+                let color = unsafe {
+                    dc.FillRoundedRectangle(&rrect(x, top, x + meter_w, bottom, 2.0), tr_brush);
+                    let color = dc.CreateSolidColorBrush(
+                        &ink.rgba(col.bar_color.0, col.bar_color.1, col.bar_color.2, 0.98),
+                        None,
+                    )?;
+                    let level = meter_h * col.ratio.clamp(0.0, 1.0);
+                    if level >= 1.0 {
+                        dc.FillRoundedRectangle(
+                            &rrect(
+                                x,
+                                bottom - level,
+                                x + meter_w,
+                                bottom,
+                                2.0_f32.min(level * 0.5),
+                            ),
+                            &color,
+                        );
+                    }
+                    color
+                };
+                let tx = x + meter_w + 5.0;
+                let tr = (x + col_w + 3.0).max(tx + 16.0);
+                draw_text(
+                    &col.value_text,
+                    fmt_11_b_l,
+                    rect(tx, cy - 13.5, tr, cy + 2.5),
+                    if alert_colors && col.warm_text {
+                        &color
+                    } else {
+                        p_brush
+                    },
+                );
                 draw_text(
                     col.label,
                     &tag_fmt,
-                    rect(x, top_y, x + col_w * 0.55, top_y + 12.0),
+                    rect(tx, cy + 1.0, tr, cy + 12.5),
                     s_brush,
                 );
-                let val_b = if alert_colors && col.warm_text {
-                    // SAFETY: `dc` is a valid Direct2D render target inside an active draw session.
-                    Some(unsafe {
-                        dc.CreateSolidColorBrush(
-                            &ink.rgba(col.bar_color.0, col.bar_color.1, col.bar_color.2, 0.98),
-                            None,
-                        )?
-                    })
-                } else {
-                    None
-                };
-                draw_text(
-                    &col.value_text,
-                    &val_r_fmt,
-                    rect(x + col_w * 0.35, top_y - 1.0, x + col_w, top_y + 13.0),
-                    val_b.as_ref().unwrap_or(p_brush),
-                );
-                // SAFETY: `dc` and `tr_brush` are live Direct2D COM objects on the active render target.
-                unsafe {
-                    draw_bar(
-                        dc,
-                        x,
-                        bar_y,
-                        col_w,
-                        2.5,
-                        1.25,
-                        col.ratio,
-                        1.5,
-                        tr_brush,
-                        ink.rgb(col.bar_color),
-                        0.96,
-                    )?;
-                }
             }
             if let (Some(temp), Some(tw)) = (temp_text, temp_chip_w) {
                 // SAFETY: `dc` is a valid Direct2D render target inside an active draw session.
@@ -645,8 +653,8 @@ pub(super) unsafe fn paint_system_stats_style(
             let num_w = 28.0_f32;
             let bar_l = pad_x + lbl_w + 4.0;
             let bar_r = (width_dips - pad_x - num_w - 4.0).max(bar_l + 16.0);
-            let row_lbl_fmt = engine.cached_text_format(8.0, true, 1)?;
-            let row_num_fmt = engine.cached_text_format(8.5, true, 2)?;
+            let row_lbl_fmt = engine.cached_text_format(opt_in_text_size(8.0), true, 1)?;
+            let row_num_fmt = engine.cached_text_format(opt_in_text_size(8.5), true, 2)?;
             for (i, col) in columns.iter().take(rows).enumerate() {
                 let ry = pad_y + i as f32 * row_h;
                 let rcy = ry + row_h * 0.5;
@@ -733,7 +741,7 @@ pub(super) unsafe fn paint_system_stats_style(
             }
             if !right_parts.is_empty() {
                 let right_text = right_parts.join("  ");
-                let right_fmt = engine.cached_text_format(9.5, false, 2)?;
+                let right_fmt = engine.cached_text_format(opt_in_text_size(9.5), false, 2)?;
                 let left_end = dom_val_x + dom_val_w + 6.0;
                 if left_end + 16.0 < width_dips - pad_x {
                     draw_text(
@@ -748,7 +756,6 @@ pub(super) unsafe fn paint_system_stats_style(
         SystemStatsAppearance::Original | SystemStatsAppearance::Unknown => {}
     }
 
-    let _ = fmt_10_b_l;
     Ok(())
 }
 
@@ -785,7 +792,7 @@ pub(super) unsafe fn paint_storage_style(
     };
     if source.is_empty() {
         draw_text(
-            "—",
+            "–",
             fmt_11_b_c,
             rect(8.0, 0.0, width_dips - 8.0, height_dips),
             s_brush,
@@ -794,10 +801,10 @@ pub(super) unsafe fn paint_storage_style(
     }
 
     let pad_x = 8.0_f32;
-    let badge_fmt = engine.cached_text_format(9.0, true, 0)?;
-    let tag_fmt = engine.cached_text_format(8.5, true, 1)?;
-    let val_r_fmt = engine.cached_text_format(10.5, true, 2)?;
-    let val_l_fmt = engine.cached_text_format(10.5, true, 1)?;
+    let badge_fmt = engine.cached_text_format(opt_in_text_size(9.0), true, 0)?;
+    let tag_fmt = engine.cached_text_format(opt_in_text_size(8.5), true, 1)?;
+    let val_r_fmt = engine.cached_text_format(opt_in_text_size(10.5), true, 2)?;
+    let val_l_fmt = engine.cached_text_format(opt_in_text_size(10.5), true, 1)?;
     let tone_for = |ratio: f32| crate::widgets::storage_opt_in_tone(pal, ratio, alert_colors);
     let mini = width_dips < 126.0;
 
@@ -963,7 +970,7 @@ pub(super) unsafe fn paint_storage_style(
             let slot_w =
                 ((avail_w - gap * (shown.saturating_sub(1) as f32)) / shown as f32).max(58.0);
             let bar_h = (height_dips - 14.0).clamp(14.0, 20.0);
-            let sub_fmt = engine.cached_text_format(9.5, false, 1)?;
+            let sub_fmt = engine.cached_text_format(opt_in_text_size(9.5), false, 1)?;
             for (i, entry) in source.iter().take(shown).enumerate() {
                 let x = pad_x + i as f32 * (slot_w + gap);
                 let tone = tone_for(entry.used_ratio);
@@ -1104,7 +1111,7 @@ pub(super) unsafe fn paint_storage_style(
             } else {
                 crate::widgets::format_percent((primary.used_ratio * 100.0).round() as u32)
             };
-            let right_fmt = engine.cached_text_format(9.5, true, 2)?;
+            let right_fmt = engine.cached_text_format(opt_in_text_size(9.5), true, 2)?;
             let right_w = measure_text_w(&right_note, &right_fmt) + 4.0;
             let right_l = (width_dips - pad_x - right_w).max(x + 20.0);
             let main_text = if mini {
@@ -1136,4 +1143,20 @@ pub(super) unsafe fn paint_storage_style(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opt_in_text_size;
+
+    #[test]
+    fn opt_in_chip_text_sizes_follow_the_ui_font_size() {
+        let _guard = opentaskbar_design::fonts::lock_font_size();
+        let original = opentaskbar_design::fonts::font_size();
+        opentaskbar_design::fonts::set_font_size(19.5);
+        let scaled = opt_in_text_size(8.5);
+        opentaskbar_design::fonts::set_font_size(original);
+        assert_eq!(scaled, 8.5 * 19.5 / 13.0);
+        assert_ne!(scaled, 8.5, "base size must scale with the UI font size");
+    }
 }

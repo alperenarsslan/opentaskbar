@@ -288,7 +288,7 @@ A modal keeps three roles separate; they are never the same token:
 | Background material | The dialog's own fill may stay translucent in Glass mode, but the composite of material over scrim must reach at least 0.75 alpha. If it does not, raise the material's alpha - never the scrim's - so the card keeps its hue and the glass look. A modal is never fully transparent, even when the menu/surface token is `None`. |
 | Control ink | Text, icons, carets and focus rings stay opaque. They are never alpha-scaled with the background material or the scrim. |
 
-Per-layer scrim alphas come from `tokens::ModalScrim`: Theme Studio `0xc0`,
+Per-layer scrim alphas come from `tokens::ModalScrim`: Theme Studio `0xd9`,
 widget and email editors `0x99`, Brush Picker `0x78` (it can open on top of the
 Theme Studio). Each layer's value is fixed, but stacked layers still composite -
 a picker over the studio dims more than either alone. The scrim takes the active
@@ -645,3 +645,14 @@ images use a solid capsule fill and exclude desktop glass composition.
   existing PlainUI controls. Application-specific controls can use names that
   describe their purpose. Review their behavior against PlainUI before adding a
   new component family, since the name check cannot identify every duplicate.
+
+## Windows widget visual checks
+
+Run `cargo test --locked --workspace --lib desktop_audit -- --ignored --nocapture --test-threads=1`
+in an interactive Windows session. The test uses Turkish empty states and
+populated fixtures, presents light and dark opaque and glass sheets in temporary
+windows, and saves the 100% PNGs under `.reports/visual-controls/` in the main
+checkout. The output lists widget IDs in reading order. At 125%, 150% and
+200% it redraws each surface and checks dimensions and nontransparent pixels.
+These checks leave Windows settings unchanged. Verify live DWM backdrops,
+input and physical monitor transitions separately.

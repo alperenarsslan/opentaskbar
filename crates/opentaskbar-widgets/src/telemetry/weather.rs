@@ -159,6 +159,8 @@ pub struct WeatherCache {
     pub forecast_kinds: Vec<WeatherKind>,
     /// Upcoming hourly points for the flyout strip.
     pub hourly: Vec<WeatherHourlyPoint>,
+    /// UTC offset of the place, whose local time the hour labels use.
+    pub utc_offset_secs: Option<i32>,
     /// Whether the last fetch failed; cached readings may still be shown as stale.
     pub fetch_failed: bool,
     /// Raw WMO code of the current conditions, for detailed condition art.
@@ -273,19 +275,19 @@ pub struct PlaceSuggestion {
 }
 
 impl PlaceSuggestion {
-    /// Picker label: `Moda — Kadıköy, İstanbul`, or just the name.
+    /// Picker label: `Moda: Kadıköy, İstanbul`, or just the name.
     #[must_use]
     pub fn label(&self) -> String {
         if self.area.is_empty() {
             self.name.clone()
         } else {
-            format!("{} — {}", self.name, self.area)
+            format!("{}: {}", self.name, self.area)
         }
     }
 
     /// Picker label when `city` is already picked above the picker: the
-    /// city segment of the area is dropped (`Kadıköy`, `Moda — Kadıköy`
-    /// instead of `Kadıköy — İstanbul`, `Moda — Kadıköy, İstanbul`), since
+    /// city segment of the area is dropped (`Kadıköy`, `Moda: Kadıköy`
+    /// instead of `Kadıköy: İstanbul`, `Moda: Kadıköy, İstanbul`), since
     /// the province next to every row adds nothing.
     #[must_use]
     pub fn label_for_city(&self, city: &str) -> String {
@@ -304,7 +306,7 @@ impl PlaceSuggestion {
         if areas.is_empty() {
             self.name.clone()
         } else {
-            format!("{} — {}", self.name, areas.join(", "))
+            format!("{}: {}", self.name, areas.join(", "))
         }
     }
 
@@ -494,6 +496,7 @@ pub(super) fn set_requested_city(cache: &mut WeatherCache, city: &str) -> bool {
     cache.forecast_hi_lo_c.clear();
     cache.forecast_kinds.clear();
     cache.hourly.clear();
+    cache.utc_offset_secs = None;
     cache.fetch_failed = false;
     cache.wmo_code = None;
     cache.kind = WeatherKind::default();
@@ -552,8 +555,8 @@ type PlaceRank = (bool, bool, std::cmp::Reverse<u64>);
 /// areas it belongs to (`Moda` → `Kadıköy, İstanbul`) so equal names stay
 /// apart. When the payload has places inside `city`, places outside it are
 /// dropped (a district of another province is never a useful pick here);
-/// when nothing matches the city — its name may not equal any admin area,
-/// e.g. Los Angeles vs. California — every place is kept. Within the kept
+/// when nothing matches the city, its name may not equal any admin area,
+/// e.g. Los Angeles vs. California, every place is kept. Within the kept
 /// set, district seats (a place named like its district) come before
 /// villages, then by population; the best [`PLACE_SEARCH_LIMIT`] are kept.
 #[must_use]
@@ -982,7 +985,7 @@ pub fn refresh_weather(
 }
 
 /// Clears the weather `loading` flag when the worker exits without reaching
-/// its completion bookkeeping — including panic unwind — but only while this
+/// its completion bookkeeping, including panic unwind, but only while this
 /// request is still the current one: a newer city's in-flight request owns
 /// the flag and must not be cleared by the stale worker's exit.
 pub(crate) struct WeatherLoadingGuard {
@@ -1144,6 +1147,7 @@ struct WeatherReading {
     forecast_hi_lo: Vec<(Option<f64>, Option<f64>)>,
     forecast_kinds: Vec<WeatherKind>,
     hourly: Vec<WeatherHourlyPoint>,
+    utc_offset_secs: Option<i32>,
     wmo_code: i64,
 }
 
@@ -1170,6 +1174,7 @@ impl WeatherReading {
         cache.forecast_hi_lo_c = self.forecast_hi_lo;
         cache.forecast_kinds = self.forecast_kinds;
         cache.hourly = self.hourly;
+        cache.utc_offset_secs = self.utc_offset_secs;
         cache.wmo_code = Some(self.wmo_code);
         cache.fetch_failed = false;
     }
@@ -1248,6 +1253,11 @@ fn parse_weather_reading(root: &serde_json::Value, place_name: String) -> Option
     }
 
     let hourly = parse_weather_hourly(root);
+    let utc_offset_secs = root
+        .get("utc_offset_seconds")
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|secs| i32::try_from(secs).ok())
+        .filter(|secs| secs.abs() <= 14 * 3600);
 
     Some(WeatherReading {
         place: place_name,
@@ -1268,6 +1278,7 @@ fn parse_weather_reading(root: &serde_json::Value, place_name: String) -> Option
         forecast_hi_lo,
         forecast_kinds,
         hourly,
+        utc_offset_secs,
         wmo_code: code,
     })
 }
@@ -1323,7 +1334,24 @@ pub fn refresh_weather_extra_batch(entries: &[(String, Arc<Mutex<WeatherCache>>)
     refresh_weather_extra_batch_with_spawner(entries, spawn_named);
 }
 
-fn refresh_weather_extra_batch_with_spawner<S>(
+/// Clears the loading flags a batch set when the worker leaves without
+/// finishing every city, so a panic cannot strand caches in `loading=true`
+/// and stop later refreshes from scheduling.
+pub(super) struct WeatherBatchLoadingGuard(pub(super) Vec<(Arc<Mutex<WeatherCache>>, String)>);
+
+impl Drop for WeatherBatchLoadingGuard {
+    fn drop(&mut self) {
+        for (cache, request_key) in &self.0 {
+            if let Ok(mut g) = cache.lock()
+                && is_current_weather_request(&mut g, request_key)
+            {
+                g.loading = false;
+            }
+        }
+    }
+}
+
+pub(crate) fn refresh_weather_extra_batch_with_spawner<S>(
     entries: &[(String, Arc<Mutex<WeatherCache>>)],
     spawn: S,
 ) where
@@ -1355,6 +1383,8 @@ fn refresh_weather_extra_batch_with_spawner<S>(
     if due.is_empty() {
         return;
     }
+    // Kept for the spawn-failure path below: once the worker owns `due`, only
+    // these clones remain to clear the loading flags.
     let fallback: Vec<Arc<Mutex<WeatherCache>>> =
         due.iter().map(|(_, cache, _)| Arc::clone(cache)).collect();
     let lang_prefix = loc::language()
@@ -1366,6 +1396,13 @@ fn refresh_weather_extra_batch_with_spawner<S>(
     let spawned = spawn(
         "opentaskbar-weather".into(),
         Box::new(move || {
+            // Lives inside the worker: a panic there must clear the loading
+            // flags, and a normal finish keeps them until every city is done.
+            let _loading_guard = WeatherBatchLoadingGuard(
+                due.iter()
+                    .map(|(_, cache, request_key)| (Arc::clone(cache), request_key.clone()))
+                    .collect(),
+            );
             let mut resolved = Vec::new();
             for (city, cache, request_key) in due {
                 let (geo_path, country_hint) = build_weather_geocode_path(&city, &lang_prefix);
@@ -1407,6 +1444,7 @@ fn refresh_weather_extra_batch_with_spawner<S>(
     )
     .is_ok();
     if !spawned {
+        // The worker never started, so nothing will clear the flags.
         for cache in fallback {
             if let Ok(mut g) = cache.lock() {
                 g.loading = false;
@@ -1414,10 +1452,9 @@ fn refresh_weather_extra_batch_with_spawner<S>(
         }
     }
 }
-
 // --- AI Provider Usage & Balance (exact `AiSecretStore.cs` DPAPI + `AiUsageService.cs`) ---
 
-/// One forecast day: `(day label, condition, high/low)` — matches `WeatherCache::forecast_days`.
+/// One forecast day: `(day label, condition, high/low)`, matches `WeatherCache::forecast_days`.
 pub type WeatherDay = (String, String, String);
 
 /// Parses Open-Meteo `daily` arrays into `(weekday, condition, "Hi° / Lo°")` rows.

@@ -159,3 +159,29 @@ fn append_handle_follows_the_path_across_rotation_and_replacement() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "four\n");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn append_handle_leaves_a_log_that_another_process_rotated_and_recreated() {
+    let dir = std::env::temp_dir().join(format!(
+        "ot-log-recreated-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("log.txt");
+    let backup = dir.join("log.old.txt");
+    let mut handle = AppendHandle::default();
+    handle.append(&path, b"one\n").unwrap();
+
+    // The other process already wrote the new file, so the path exists again.
+    // It can carry the old creation time, which must not look like the same file.
+    fs::rename(&path, &backup).unwrap();
+    fs::write(&path, b"other\n").unwrap();
+    handle.append(&path, b"two\n").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "other\ntwo\n");
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "one\n");
+    let _ = fs::remove_dir_all(&dir);
+}

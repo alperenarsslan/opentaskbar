@@ -8,7 +8,7 @@
 //! - one finger, quick still lift -> `Tap` (activate / open)
 //! - one finger, held still past [`LONG_PRESS`] -> `LongPress` (context menu)
 //! - one finger past [`TAP_SLOP_DIPS`] -> `DragBegan` / `DragMoved` / `DragEnded`
-//!   (icon reorder, scroll-pan, media scrub — the caller owns the drag)
+//!   (icon reorder, scroll-pan, media scrub, the caller owns the drag)
 //! - two or more fingers moving -> `PanMoved`; when a finger lifts leaving one
 //!   behind the pan ends: `PanEnded` with a release velocity the caller may
 //!   turn into flick inertia, or `TwoFingerTap` when nothing moved

@@ -336,6 +336,35 @@ struct BoundedText {
     original_len: u64,
 }
 
+/// Windows can deny opens while a rotated log is pending deletion. Retry
+/// briefly, checking the path again in case rotation replaced it.
+pub(super) fn open_log_file(
+    path: &Path,
+    mut open: impl FnMut(&Path) -> std::io::Result<fs::File>,
+) -> Result<Option<fs::File>, DiagnosticError> {
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    let mut try_open = || {
+        ensure_no_reparse_point(path)?;
+        match open(path) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(DiagnosticError::Io(error)),
+        }
+    };
+    for delay_ms in [1, 2] {
+        match try_open() {
+            Err(DiagnosticError::Io(error))
+                if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            result => return result,
+        }
+    }
+    try_open()
+}
+
 /// Reads at most `limit` bytes from `path`, lossily decoding UTF-8 and then
 /// redacting. Missing files are `Ok(None)`; unsafe paths and I/O errors abort.
 fn read_bounded_text(
@@ -343,11 +372,8 @@ fn read_bounded_text(
     limit: u64,
     redaction: &RedactionTerms,
 ) -> Result<Option<BoundedText>, DiagnosticError> {
-    ensure_no_reparse_point(path)?;
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(DiagnosticError::Io(error)),
+    let Some(file) = open_log_file(path, |path| fs::File::open(path))? else {
+        return Ok(None);
     };
     let original_len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
     let mut bytes = Vec::new();

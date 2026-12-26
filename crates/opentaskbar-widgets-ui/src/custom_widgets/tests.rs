@@ -642,7 +642,7 @@ fn custom_ids_are_recognized_without_unicode_panics() {
     assert!(is_custom("CUSTOM:x"));
     assert!(!is_custom("clock"));
     assert!(!is_custom("custom:"));
-    // The 7th byte falls inside the 2-byte 'ğ' — a byte slice used to panic here.
+    // The 7th byte falls inside the 2-byte 'ğ', a byte slice used to panic here.
     assert!(!is_custom("customğx"));
     assert!(!is_custom("😀custom"));
     assert!(is_custom("custom:ğ"));

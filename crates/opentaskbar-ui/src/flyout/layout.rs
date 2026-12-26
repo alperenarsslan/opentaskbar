@@ -14,7 +14,6 @@ pub(crate) enum TargetSpace {
 pub struct HitTarget {
     pub(crate) id: u32,
     pub(crate) rect: RECT,
-    pub(crate) menu_id: u32,
     pub(crate) is_slider: bool,
     /// C2 `SeekSlider`: draggable timeline emitting `LiveEvent::Seek`.
     pub(crate) is_seek: bool,
@@ -38,7 +37,16 @@ impl HitTarget {
         matches!(self.space, TargetSpace::Header)
     }
     pub(crate) const fn click(id: u32, rect: RECT) -> Self {
-        Self::with_menu(id, id, rect)
+        Self {
+            id,
+            rect,
+            is_slider: false,
+            is_seek: false,
+            is_text: false,
+            overlay: false,
+            drag_group: None,
+            space: TargetSpace::Content,
+        }
     }
 
     pub(crate) const fn header_click(id: u32, rect: RECT) -> Self {
@@ -62,25 +70,10 @@ impl HitTarget {
         }
     }
 
-    pub(crate) const fn with_menu(id: u32, menu_id: u32, rect: RECT) -> Self {
-        Self {
-            id,
-            rect,
-            menu_id,
-            is_slider: false,
-            is_seek: false,
-            is_text: false,
-            overlay: false,
-            drag_group: None,
-            space: TargetSpace::Content,
-        }
-    }
-
     pub(crate) const fn slider(id: u32, rect: RECT, is_seek: bool) -> Self {
         Self {
             id,
             rect,
-            menu_id: id,
             is_slider: true,
             is_seek,
             is_text: false,
@@ -94,7 +87,6 @@ impl HitTarget {
         Self {
             id,
             rect,
-            menu_id: id,
             is_slider: false,
             is_seek: false,
             is_text: true,
@@ -376,7 +368,16 @@ pub fn blend_rgb(from: u32, to: u32, t: f32) -> u32 {
     rgb(channel(0) as u8, channel(8) as u8, channel(16) as u8)
 }
 
-pub(crate) const PANEL_THUMB_RADIUS_DIPS: f32 = 7.5;
+pub(crate) const PANEL_THUMB_RADIUS_DIPS: f32 = 12.0;
+pub(crate) const CONTROL_HEIGHT: f32 = 34.0;
+
+pub(crate) fn control_slider_bounds(pad: i32, content_w: i32, dpi: f32) -> (i32, i32) {
+    let start = pad + (CONTROL_HEIGHT * dpi).round() as i32;
+    (
+        start,
+        (pad + content_w - (5.0 * dpi).round() as i32).max(start + 1),
+    )
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_panel_slider(
@@ -389,31 +390,21 @@ pub(crate) fn draw_panel_slider(
     fill: D2D1_COLOR_F,
     track: D2D1_COLOR_F,
 ) {
-    let r = 4.0 * dpi;
-    let dir = crate::direction::direction();
     let thumb = thumb_geometry(ratio, width, PANEL_THUMB_RADIUS_DIPS * dpi);
-    let x = if dir.is_rtl() {
+    let rtl = crate::direction::direction().is_rtl();
+    let x = if rtl {
         left + width - thumb.center
     } else {
         left + thumb.center
     };
-    d2d.fill_rrect_bordered(
-        left,
-        y - r,
-        left + width,
-        y + r,
-        r,
-        track,
-        d2d_rgba((0x83, 0x83, 0x83), 1.0),
-        dpi,
-    );
-    let (fl, fr) = if dir.is_rtl() {
-        (x, left + width)
+    let r = PANEL_THUMB_RADIUS_DIPS * dpi;
+    let (l, right) = if rtl {
+        (x - r, left + width)
     } else {
-        (left, x)
+        (left, x + r)
     };
-    d2d.fill_rrect(fl, y - r, fr, y + r, r, fill);
-    d2d.fill_circle(x, y, thumb.radius, fill);
+    d2d.fill_rrect(left, y - r, left + width, y + r, r, track);
+    d2d.fill_rrect(l, y - r, right, y + r, r, fill);
 }
 
 /// Shared slider track + filled bar + halo + circular thumb painter (`AudioSliderSection` & `SeekSlider`).
@@ -607,59 +598,6 @@ pub fn hover_progress(hot: bool, current: f32, elapsed_ms: f32, duration_ms: u32
     }
 }
 
-/// Background-app row: `[app | pin | stop | close]`.
-/// Computes `[app_main, pin, stop, close]` hit/paint rects for `FlyoutBlock::AppRow`,
-/// reserving only the action pills that are actually present (`has_stop`, `has_close`)
-/// so rows without stop/close actions (e.g. Clipboard History) give the full remaining
-/// width to the row title instead of wasting 70 DIP on empty trailing slots.
-pub fn app_row_targets_for(
-    left: i32,
-    right: i32,
-    top: i32,
-    dpi: f32,
-    has_stop: bool,
-    has_close: bool,
-) -> [RECT; 4] {
-    let action_w = (30.0 * dpi).round() as i32;
-    let gap = (5.0 * dpi).round() as i32;
-    let bottom = top + (42.0 * dpi).round() as i32;
-    let mut cursor = right;
-    let close = if has_close {
-        let l = (cursor - action_w).max(left);
-        let rc = (l, cursor);
-        cursor = (l - gap).max(left);
-        rc
-    } else {
-        (right, right)
-    };
-    let stop = if has_stop {
-        let l = (cursor - action_w).max(left);
-        let rc = (l, cursor);
-        cursor = (l - gap).max(left);
-        rc
-    } else {
-        (cursor, cursor)
-    };
-    let pin_l = (cursor - action_w).max(left);
-    let pin = (pin_l, cursor);
-    let main = (left, pin_l.max(left));
-    let dir = crate::direction::direction();
-    [main, pin, stop, close].map(|(l, r)| {
-        let (ml, mr) = crate::direction::mirror_span_i32(dir, left, right, l, r);
-        RECT {
-            left: ml,
-            top,
-            right: mr,
-            bottom,
-        }
-    })
-}
-
-/// Legacy 3-action wrapper kept for existing callers/tests.
-pub fn app_row_targets(left: i32, right: i32, top: i32, dpi: f32) -> [RECT; 4] {
-    app_row_targets_for(left, right, top, dpi, true, true)
-}
-
 /// Height (in DIPs) of a single `FlyoutBlock::QuoteRow`.
 pub const QUOTE_ROW_HEIGHT_DIPS: f32 = 44.0;
 
@@ -730,29 +668,6 @@ pub fn button_bar_height_dips(buttons: &[FlyoutButton]) -> f32 {
 pub fn button_bar_item_width(content_w: i32, count: usize, gap: i32) -> i32 {
     let count = count.max(1) as i32;
     ((content_w - gap * (count - 1)) / count).max(1)
-}
-
-/// Radio picker actions are right-aligned and size to their captions.
-pub(crate) fn peer_button_bounds(
-    buttons: &[FlyoutButton],
-    index: usize,
-    content_w: i32,
-    dpi: f32,
-) -> (i32, i32) {
-    let gap = (8.0 * dpi).round() as i32;
-    let limit = (content_w - gap) / 2;
-    let width = |button: &FlyoutButton| {
-        ((estimate_button_label_width_dips(&button.label, false) * 1.09 + 24.0) * dpi).round()
-            as i32
-    };
-    let right_width = width(&buttons[1]).min(limit);
-    let right = if index == 0 {
-        content_w - right_width - gap
-    } else {
-        content_w
-    };
-    let w = width(&buttons[index]).min(limit);
-    (right - w, w)
 }
 
 fn estimate_button_label_width_dips(label: &str, has_glyph: bool) -> f32 {
@@ -952,36 +867,31 @@ pub fn tray_grid_metrics_px(count: usize, content_w: i32, dpi: f32) -> TrayGridM
     }
 }
 
-/// Keyboard target after an arrow, Home or End key in a flyout whose first
-/// `cells` targets are grid cells, followed by the action buttons, which sit
-/// below each other when `stacked`. `None` when `key` is not a navigation key
-/// or there is nothing to focus.
+/// Cell to focus after an arrow, Home or End key in a grid of `cells` icons.
+/// `None` when `key` is not a navigation key or there is nothing to focus.
 #[must_use]
 pub fn tray_grid_key_target(
     key: u16,
     current: Option<usize>,
     cells: usize,
     cols: usize,
-    targets: usize,
-    stacked: bool,
 ) -> Option<usize> {
-    if targets == 0
+    if cells == 0
         || cols == 0
         || !matches!(key, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END)
     {
         return None;
     }
-    let last = targets - 1;
+    let last = cells - 1;
     let Some(index) = current.filter(|&index| index <= last) else {
-        return Some(if matches!(key, VK_UP | VK_END) && cells > 0 {
-            cells - 1
+        return Some(if matches!(key, VK_UP | VK_END) {
+            last
         } else {
             0
         });
     };
     Some(match key {
         VK_HOME => 0,
-        VK_END if cells > 0 => cells - 1,
         VK_END => last,
         VK_LEFT | VK_RIGHT => {
             let delta =
@@ -992,15 +902,11 @@ pub fn tray_grid_key_target(
                 (index + 1).min(last)
             }
         }
-        VK_UP if stacked && index > cells => index - 1,
-        VK_UP if index >= cells => cells.saturating_sub(1),
         VK_UP => index.checked_sub(cols).unwrap_or(index),
-        _ if index >= cells && stacked => (index + 1).min(last),
-        _ if index >= cells => index,
         _ if index + cols < cells => index + cols,
-        // A shorter last row: land on its last icon before leaving the grid.
-        _ if index / cols < (cells - 1) / cols => cells - 1,
-        _ => cells.min(last),
+        // A shorter last row: land on its last icon.
+        _ if index / cols < last / cols => last,
+        _ => index,
     })
 }
 
@@ -1028,34 +934,6 @@ pub fn tray_tooltip_top(
         bottom + 2.0 * dpi
     };
     Some(wanted.min(panel_height - 20.0 * dpi - edge).max(edge))
-}
-
-/// Whether two glyph buttons with these labels fit side by side in a standard
-/// `ButtonBar` spanning `content_dips`.
-#[must_use]
-pub fn button_pair_fits(labels: [&str; 2], content_dips: f32) -> bool {
-    // Horizontal padding, plus slack for the estimate running short on mixed scripts.
-    let room = (content_dips - 6.0) * 0.5 - 24.0 - 8.0;
-    labels
-        .iter()
-        .all(|label| estimate_button_label_width_dips(label, true) <= room)
-}
-
-/// Square icon button of a [`FlyoutBlock::HeaderAction`], in client pixels.
-#[must_use]
-pub fn header_action_rect(width_px: i32, pad: i32, dpi: f32) -> RECT {
-    let s = |v: f32| (v * dpi).round() as i32;
-    let size = s(28.0);
-    let right = width_px - pad + s(4.0);
-    let top = pad - s(3.0);
-    let (ml, mr) = crate::direction::mirror_span_i32(
-        crate::direction::direction(),
-        0,
-        width_px,
-        right - size,
-        right,
-    );
-    rect_i32(ml, top, mr, top + size)
 }
 
 /// Nominal tile width (DIP) for `AppTileGrid`; the grid drops columns on
@@ -1364,6 +1242,10 @@ fn max_panel_height(spec: &FlyoutSpec) -> f32 {
     if filter_list(spec).is_some() {
         return 620.0;
     }
+    if matches!(spec.blocks.first(), Some(FlyoutBlock::ClockHero { .. })) {
+        // The sixth week must not clip the quick-note editor on a roomy desktop.
+        return MAX_FLYOUT_H_DIPS + calendar::ROW_DIP;
+    }
     if let Some(FlyoutBlock::WirelessBatteryPanel(panel)) = spec.blocks.first() {
         return match panel.view {
             // 15 pad + 38 pinned header + 318 scrollable grid viewport + 15 bottom pad.
@@ -1511,7 +1393,7 @@ pub const AUDIO_APP_MIN_W_DIPS: f32 = 74.0;
 /// Fraction of content width given to the app-name column in the compact row.
 pub const AUDIO_APP_FRACTION: f32 = 1.0 / 2.1;
 /// Mute button size (DIP) for the full device section control row.
-pub const AUDIO_DEVICE_MUTE_DIPS: f32 = 34.0;
+pub const AUDIO_DEVICE_MUTE_DIPS: f32 = CONTROL_HEIGHT;
 
 /// Compact per-app mixer row column bounds as physical px:
 /// `(mute_l, app_l, app_r, out_l)`. Shared by paint and hit-testing.
@@ -1639,7 +1521,7 @@ pub fn quick_tile_origin(
 pub fn brightness_slider_height_px(supported: bool, dpi: f32) -> i32 {
     let s = |v: f32| (v * dpi).round() as i32;
     if supported {
-        s(64.0) + s(6.0)
+        s(32.0) + s(CONTROL_HEIGHT) + s(10.0)
     } else {
         s(54.0) + s(6.0)
     }
@@ -1675,12 +1557,10 @@ pub(crate) fn metric_tile_columns(tile_count: usize, dpi: f32, content_w: i32) -
     }
 }
 
-/// Exact visible week row count (4..=6) for a calendar month in `CalendarView::Days`.
+/// The panel height stays fixed when moving between four-, five- and six-week months.
 #[must_use]
-pub fn calendar_days_rows(year: i32, month: u32) -> i32 {
-    let first = telemetry::first_day_of_week();
-    let grid = telemetry::CalendarGridInfo::new(year, month, first);
-    ((grid.leading_blanks + grid.days_in_month).div_ceil(7) as i32).clamp(4, 6)
+pub fn calendar_days_rows(_year: i32, _month: u32) -> i32 {
+    calendar::ROWS
 }
 
 /// Height of [`FlyoutBlock::CalendarGrid`], matching layout and paint.
@@ -1691,7 +1571,7 @@ pub fn calendar_grid_height_px(year: i32, month: u32, view: CalendarView, dpi: f
         CalendarView::Days => calendar_days_rows(year, month),
         CalendarView::Months | CalendarView::Years => 5,
     };
-    s(34.0) + s(16.0) + s(32.0) + rows * s(40.0) - s(4.0) + s(10.0)
+    calendar::DayGrid::header_h(dpi) + rows * s(calendar::ROW_DIP) - s(4.0) + s(10.0)
 }
 
 /// Height of [`FlyoutBlock::HeaderBar`].
@@ -2323,7 +2203,6 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::TrayIconGrid(cells) => {
             tray_grid_metrics_px(cells.len(), content_w, dpi).height
         }
-        FlyoutBlock::HeaderAction { .. } => 0,
         FlyoutBlock::MetricTiles(tiles) => {
             let cols = metric_tile_columns(tiles.len(), dpi, content_w);
             let rows = tiles.len().div_ceil(cols) as i32;
@@ -2378,7 +2257,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::QuickSettingsGrid(tiles) => {
             quick_settings_grid_metrics_px(tiles, content_w, dpi).1
         }
-        FlyoutBlock::InlineSlider { .. } => s(52.0),
+        FlyoutBlock::InlineSlider { .. } => s(24.0) + s(CONTROL_HEIGHT) + s(4.0),
         FlyoutBlock::RadioHeader { .. } => s(52.0),
         FlyoutBlock::EmptyState { detail, .. } => {
             if detail.is_some() {
@@ -2402,7 +2281,6 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::ActionRow { subtitle, .. } => {
             (if subtitle.is_some() { s(42.0) } else { s(34.0) }) + s(4.0)
         }
-        FlyoutBlock::AppRow { .. } => s(42.0) + s(3.0),
         FlyoutBlock::QuoteRow { .. } => s(QUOTE_ROW_HEIGHT_DIPS),
         FlyoutBlock::ButtonBar(buttons) => s(button_bar_height_dips(buttons)) + s(6.0),
         FlyoutBlock::FullWidthButton { .. } => s(38.0),
@@ -2448,7 +2326,19 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         }),
         FlyoutBlock::MetricTabs(_) => s(82.0),
         FlyoutBlock::InteractiveAreaPlot { .. } => s(156.0),
-        FlyoutBlock::TrafficSplit { .. } => s(129.0),
+        FlyoutBlock::TrafficSplit { left, right } => {
+            let plot = if left.has_graph() || right.has_graph() {
+                56.0
+            } else {
+                0.0
+            };
+            let totals = if left.total.is_empty() && right.total.is_empty() {
+                0.0
+            } else {
+                24.0
+            };
+            s(49.0 + plot + totals)
+        }
         FlyoutBlock::DriveCapacity { media_type, .. } => {
             s(if media_type.is_some() { 104.0 } else { 86.0 })
         }
@@ -2708,8 +2598,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += s(52.0);
             }
             FlyoutBlock::CalendarGrid {
-                year,
-                month,
+                weeks,
                 view,
                 prev_month_id,
                 title_id,
@@ -2731,29 +2620,11 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += nav_h + s(16.0);
                 match view {
                     CalendarView::Days => {
-                        let grid = telemetry::CalendarGridInfo::new(
-                            *year,
-                            *month,
-                            telemetry::first_day_of_week(),
-                        );
-                        let rows = calendar_days_rows(*year, *month);
-                        // Weekday labels row
                         y += s(32.0);
-                        let cell_w = content_w / 7;
-                        let cell_h = s(40.0);
-                        for cell in 0..(rows * 7) {
-                            let (_, in_month) = grid.cell_date(*year, *month, cell);
-                            if !in_month {
-                                continue;
-                            }
-                            let cx = pad + (cell % 7) * cell_w;
-                            let cy = y + (cell / 7) * cell_h;
-                            targets.push(HitTarget::click(
-                                day_id_base + cell as u32,
-                                rect_i32(cx + s(2.0), cy, cx + cell_w - s(2.0), cy + s(36.0)),
-                            ));
-                        }
-                        y += rows * cell_h - s(4.0) + s(10.0);
+                        let grid =
+                            calendar::DayGrid::new(*weeks, *day_id_base, pad, y, content_w, dpi);
+                        targets.extend((0..calendar::DAYS).filter_map(|cell| grid.target(cell, 0)));
+                        y = grid.bounds.bottom - s(4.0) + s(10.0);
                     }
                     CalendarView::Months | CalendarView::Years => {
                         let total_h = s(32.0) + 5 * s(40.0) - s(4.0);
@@ -2806,7 +2677,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     }
                     let row_top = y + s(70.0);
                     let mute_sz = s(AUDIO_DEVICE_MUTE_DIPS);
-                    let mute_top = row_top + (s(32.0) - mute_sz) / 2;
+                    let mute_top = row_top + (s(CONTROL_HEIGHT) - mute_sz) / 2;
                     targets.push(HitTarget::click(
                         *mute_id,
                         rect_i32(pad, mute_top, pad + mute_sz, mute_top + mute_sz),
@@ -2814,7 +2685,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     let (slider_l, slider_r) = audio_device_slider_bounds(pad, content_w, dpi);
                     targets.push(HitTarget::slider(
                         *slider_id,
-                        rect_i32(slider_l, row_top, slider_r, row_top + s(32.0)),
+                        rect_i32(slider_l, row_top, slider_r, row_top + s(CONTROL_HEIGHT)),
                         false,
                     ));
                     y += audio_slider_section_height_px(false, dpi);
@@ -2827,11 +2698,10 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             } => {
                 if *supported {
                     let row_top = y + s(32.0);
-                    let slider_l = pad + s(36.0);
-                    let slider_r = pad + content_w - s(10.0);
+                    let (slider_l, slider_r) = control_slider_bounds(pad, content_w, dpi);
                     targets.push(HitTarget::slider(
                         *slider_id,
-                        rect_i32(slider_l, row_top, slider_r, row_top + s(26.0)),
+                        rect_i32(slider_l, row_top, slider_r, row_top + s(CONTROL_HEIGHT)),
                         false,
                     ));
                 }
@@ -2857,12 +2727,6 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     targets.push(HitTarget::click(cell.id, grid.cell_rect(index, pad, y)));
                 }
                 y += grid.height;
-            }
-            FlyoutBlock::HeaderAction { id, .. } => {
-                targets.push(HitTarget {
-                    space: TargetSpace::Header,
-                    ..HitTarget::click(*id, header_action_rect(width_px, pad, dpi))
-                });
             }
             FlyoutBlock::MetricTiles(_) => {
                 y += block_height_px_for_width(block, dpi, content_w);
@@ -3059,15 +2923,14 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             FlyoutBlock::InlineSlider { id, enabled, .. } => {
                 if *enabled {
                     let row_top = y + s(24.0);
-                    let slider_l = pad + s(28.0);
-                    let slider_r = (pad + content_w).max(slider_l + s(40.0));
+                    let (slider_l, slider_r) = control_slider_bounds(pad, content_w, dpi);
                     targets.push(HitTarget::slider(
                         *id,
-                        rect_i32(slider_l, row_top, slider_r, row_top + s(24.0)),
+                        rect_i32(slider_l, row_top, slider_r, row_top + s(CONTROL_HEIGHT)),
                         false,
                     ));
                 }
-                y += s(52.0);
+                y += block_height_px_for_width(block, dpi, content_w);
             }
             FlyoutBlock::RadioHeader {
                 back_id, toggle_id, ..
@@ -3115,31 +2978,6 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 ));
                 y += h + s(4.0);
             }
-            FlyoutBlock::AppRow {
-                id: menu_id,
-                pin_id,
-                stop_id,
-                close_id,
-                ..
-            } => {
-                let rects = app_row_targets_for(
-                    pad,
-                    pad + content_w,
-                    y,
-                    dpi,
-                    stop_id.is_some(),
-                    close_id.is_some(),
-                );
-                for (id, rect) in [Some(*menu_id), Some(*pin_id), *stop_id, *close_id]
-                    .into_iter()
-                    .zip(rects)
-                {
-                    if let Some(id) = id {
-                        targets.push(HitTarget::with_menu(id, *menu_id, rect));
-                    }
-                }
-                y += s(42.0) + s(3.0);
-            }
             FlyoutBlock::QuoteRow { id, pin_id, .. } => {
                 let [body, pin] = quote_row_targets(pad, pad + content_w, y, dpi);
                 targets.push(HitTarget::click(*id, body));
@@ -3160,14 +2998,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     if *disabled {
                         continue;
                     }
-                    let (offset, bw) = if buttons.len() == 2
-                        && matches!(spec.blocks.first(), Some(FlyoutBlock::RadioHeader { .. }))
-                    {
-                        peer_button_bounds(buttons, i, content_w, dpi)
-                    } else {
-                        (i as i32 * (bw + gap), bw)
-                    };
-                    let left = pad + offset;
+                    let left = pad + i as i32 * (bw + gap);
                     targets.push(HitTarget::click(*id, rect_i32(left, y, left + bw, y + h)));
                 }
                 y += h + s(6.0);
@@ -3723,10 +3554,11 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             }
         }
     }
-    // A trailing button bar or inline add row sits on the outer padding, so drop its inter-block gap
+    // A trailing button bar, icon grid or inline add row sits on the outer padding, so drop its inter-block gap
     // to keep the footer padding equal to the header/side padding.
     match spec.blocks.last() {
         Some(FlyoutBlock::ButtonBar(_)) => y -= s(6.0),
+        Some(FlyoutBlock::TrayIconGrid(cells)) if !cells.is_empty() => y -= s(6.0),
         Some(FlyoutBlock::InlineAddRow { .. }) => y -= s(19.0),
         Some(FlyoutBlock::NotePaperEditor { .. }) => y -= s(16.0),
         _ => {}
@@ -3749,6 +3581,51 @@ mod height_parity_tests {
             slider_id: id_base + 1,
             icon: None,
             compact,
+        }
+    }
+
+    #[test]
+    fn capsule_sliders_align_and_exclude_disabled_targets_at_fractional_dpi() {
+        let inline = |id, enabled| FlyoutBlock::InlineSlider {
+            id,
+            glyph: 0xe706,
+            label: String::new(),
+            value_text: String::new(),
+            ratio: 0.5,
+            enabled,
+        };
+        let spec = FlyoutSpec {
+            atmosphere: None,
+            title: "".into(),
+            subtitle: None,
+            width_dips: 320.0,
+            blocks: vec![
+                inline(1, true),
+                inline(2, false),
+                FlyoutBlock::BrightnessSlider {
+                    slider_id: 3,
+                    name: String::new(),
+                    badge: None,
+                    value_text: String::new(),
+                    ratio: 0.5,
+                    is_internal: true,
+                    supported: true,
+                    unavailable_hint: None,
+                },
+            ],
+        };
+        for dpi in [1.0_f32, 1.25, 1.5, 2.0] {
+            let (_, _, targets) = layout_flyout(&spec, (320.0 * dpi).round() as i32, dpi);
+            assert_eq!(targets.len(), 2);
+            assert_eq!((targets[0].id, targets[1].id), (1, 3));
+            let (a, b) = (targets[0].rect, targets[1].rect);
+            assert_eq!((a.left, a.right), (b.left, b.right));
+            assert!(a.bottom < b.top);
+            for rect in [a, b] {
+                assert_eq!(rect.bottom - rect.top, (34.0 * dpi).round() as i32);
+                let width = (rect.right - rect.left) as f32;
+                assert!((slider_ratio_at(width / 2.0, width, 12.0 * dpi) - 0.5).abs() < 0.001);
+            }
         }
     }
 
@@ -3869,16 +3746,6 @@ mod height_parity_tests {
                 badge: None,
                 icon: None,
                 destructive: false,
-            },
-            FlyoutBlock::AppRow {
-                id: 10,
-                identity: None,
-                title: "app".to_owned(),
-                icon: None,
-                pin_id: 11,
-                pinned: false,
-                stop_id: Some(12),
-                close_id: Some(13),
             },
             FlyoutBlock::QuoteRow {
                 id: 100,

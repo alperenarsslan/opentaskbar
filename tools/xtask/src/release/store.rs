@@ -431,6 +431,10 @@ mod tests {
         assert!(children.iter().any(|node| {
             node.has_tag_name("DeviceCapability") && node.attribute("Name") == Some("location")
         }));
+        // Without it the system refuses every Wi-Fi scan and join of the package.
+        assert!(children.iter().any(|node| {
+            node.has_tag_name("DeviceCapability") && node.attribute("Name") == Some("wiFiControl")
+        }));
 
         // AppxManifest XSD requires Capability elements before DeviceCapability elements.
         let first_device_idx = children

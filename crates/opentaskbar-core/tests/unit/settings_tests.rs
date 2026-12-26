@@ -3380,9 +3380,20 @@ fn screen_time_widget_settings_preserve_defaults_clamp_and_round_trip() {
     );
     assert!(settings.screen_time_tracking_enabled());
 
+    assert_eq!(ScreenTimeChipStyle::ALL.len(), 7);
+    assert_eq!(ScreenTimeChipStyle::ALL[0], ScreenTimeChipStyle::AppStack);
+    assert_eq!(ScreenTimeChipStyle::ALL[6], ScreenTimeChipStyle::IconsOnly);
     for style in ScreenTimeChipStyle::ALL {
         assert_eq!(ScreenTimeChipStyle::parse(style.as_str()), Some(style));
     }
+    assert_eq!(
+        ScreenTimeChipStyle::parse("icons_only"),
+        Some(ScreenTimeChipStyle::IconsOnly)
+    );
+    assert_eq!(
+        ScreenTimeChipStyle::parse("IconsOnly"),
+        Some(ScreenTimeChipStyle::IconsOnly)
+    );
     assert_eq!(
         ScreenTimeChipStyle::from_str_sanitized("unknown-style"),
         ScreenTimeChipStyle::AppStack
@@ -3414,6 +3425,16 @@ fn screen_time_widget_settings_preserve_defaults_clamp_and_round_trip() {
     );
     assert_eq!(restored.screen_time_daily_goal_secs(), 8 * 3600);
     assert!(!restored.screen_time_tracking_enabled());
+
+    settings.set_screen_time_chip_style(ScreenTimeChipStyle::IconsOnly);
+    let icons_json = serde_json::to_string(&settings).expect("serialize icons-only settings");
+    assert!(icons_json.contains("\"icons-only\""));
+    let icons_restored: DockSettings =
+        serde_json::from_str(&icons_json).expect("deserialize icons-only settings");
+    assert_eq!(
+        icons_restored.screen_time_chip_style(),
+        ScreenTimeChipStyle::IconsOnly
+    );
 }
 
 #[test]

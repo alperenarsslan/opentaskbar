@@ -195,20 +195,7 @@ pub fn sort_kick_live_first(channels: &mut [KickChannelStatus]) {
 
 /// Compact viewer or follower count (`950`, `7.7K`, `10K`, `1.5M`, `2M`).
 pub fn format_kick_count(count: u64) -> String {
-    if count >= 1_000_000 {
-        let formatted = format!("{:.1}", count as f64 / 1_000_000.0);
-        format!("{}M", formatted.trim_end_matches(".0"))
-    } else if count >= 1_000 {
-        let tenths = (count as f64 / 100.0).round();
-        if tenths >= 10_000.0 {
-            "1M".to_owned()
-        } else {
-            let formatted = format!("{:.1}", tenths / 10.0);
-            format!("{}K", formatted.trim_end_matches(".0"))
-        }
-    } else {
-        count.to_string()
-    }
+    format_social_compact_count(count)
 }
 
 /// Cached Kick live & follower state. Stays completely empty until the widget is

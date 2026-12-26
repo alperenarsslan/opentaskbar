@@ -130,7 +130,7 @@ fn media_detail(runtime: &mut WidgetRuntime, inputs: &DetailInputs<'_>) -> Islan
             )
         }
     } else {
-        ("—".to_owned(), "—".to_owned(), None)
+        ("–".to_owned(), "–".to_owned(), None)
     };
     let cover_path = has_media
         .then(|| widgets::media_ext::find_cover_art(&snap.title, &snap.artist))
@@ -379,8 +379,8 @@ fn weather_detail(
                 )
             } else {
                 let mut parts = raw_range.split('/');
-                let hi = parts.next().map_or("—", str::trim).to_owned();
-                let lo = parts.next().map_or("—", str::trim).to_owned();
+                let hi = parts.next().map_or("–", str::trim).to_owned();
+                let lo = parts.next().map_or("–", str::trim).to_owned();
                 (lo, hi)
             };
             let (bar_start, bar_end) = match (lo_c, hi_c) {
@@ -407,7 +407,7 @@ fn weather_detail(
         temp_text: if available {
             temp_text
         } else {
-            "—".to_owned()
+            "–".to_owned()
         },
         city_text,
         condition_text,

@@ -252,7 +252,7 @@ fn windows_key_start_picks_the_dock_on_the_start_windows_monitor() {
 #[test]
 fn win_key_preposition_picks_the_dock_on_the_snapshotted_monitor() {
     // The Win-key hook snapshots the foreground monitor at keydown and must
-    // anchor to that monitor's dock — never the first-inserted (primary) one.
+    // anchor to that monitor's dock, never the first-inserted (primary) one.
     let anchors = [
         (11, FlyoutKind::Start, (100, 900, 160, 940)),
         (22, FlyoutKind::Start, (-1860, 900, -1800, 940)),
@@ -379,9 +379,12 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("alt_tab_3d/mod.rs"),
         include_str!("alt_tab_3d/scene.rs"),
         include_str!("metrics.rs"),
+        include_str!("badge_motion.rs"),
+        include_str!("app_volume.rs"),
         include_str!("clipboard_history.rs"),
         include_str!("stacks.rs"),
         include_str!("start_panel.rs"),
+        include_str!("start_panel/files.rs"),
         include_str!("monitors.rs"),
         include_str!("shell_buttons.rs"),
         include_str!("state.rs"),
@@ -399,9 +402,11 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
+        include_str!("ui_font.rs"),
         include_str!("vsync.rs"),
         include_str!("wake_scheduler.rs"),
         include_str!("flyouts.rs"),
@@ -437,6 +442,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("dcomp/chips/power_mode_styles.rs"),
         include_str!("dcomp/chips/resources.rs"),
         include_str!("dcomp/chips/screen_time.rs"),
+        include_str!("dcomp/chips/squeeze.rs"),
         include_str!("dcomp/chips/weather.rs"),
         include_str!("dcomp/chips/wireless_battery.rs"),
         include_str!("dcomp/chips/text.rs"),
@@ -1117,6 +1123,12 @@ fn dock_timer_ids_are_unique() {
         TIMER_SIZE_SETTLE,
         TIMER_WINDOW_CREATION,
         TIMER_FULLSCREEN_RECHECK,
+        TIMER_EDIT_HOLD,
+        TIMER_MOTION_SETTLE,
+        TIMER_GRAPHICS_RECOVERY,
+        TIMER_DRAG_HOVER,
+        TIMER_APP_VOLUME_TIP,
+        TIMER_GLASS_LOOK,
     ];
     assert_eq!(
         ids.len(),
@@ -1357,6 +1369,7 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1391,6 +1404,7 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("dcomp/chips/power_mode_styles.rs"),
         include_str!("dcomp/chips/resources.rs"),
         include_str!("dcomp/chips/screen_time.rs"),
+        include_str!("dcomp/chips/squeeze.rs"),
         include_str!("dcomp/chips/weather.rs"),
         include_str!("dcomp/chips/wireless_battery.rs"),
         include_str!("dcomp/chips/text.rs"),
@@ -1456,6 +1470,7 @@ fn dock_run_releases_thread_com_and_d2d_caches_before_ole_uninitialize() {
         .find("OleUninitialize()")
         .expect("DockUiComGuard::drop must call OleUninitialize()");
     for required in [
+        "ui::menu::finish_closing_menu()",
         "design::d2d::release_thread_resources()",
         "widgets::media_ext::release_audio_meter_cache()",
         "tracker::release_thread_resources()",
@@ -1495,6 +1510,7 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1529,6 +1545,7 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("dcomp/chips/power_mode_styles.rs"),
         include_str!("dcomp/chips/resources.rs"),
         include_str!("dcomp/chips/screen_time.rs"),
+        include_str!("dcomp/chips/squeeze.rs"),
         include_str!("dcomp/chips/weather.rs"),
         include_str!("dcomp/chips/wireless_battery.rs"),
         include_str!("dcomp/chips/text.rs"),
@@ -1621,6 +1638,7 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1655,6 +1673,7 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("dcomp/chips/power_mode_styles.rs"),
         include_str!("dcomp/chips/resources.rs"),
         include_str!("dcomp/chips/screen_time.rs"),
+        include_str!("dcomp/chips/squeeze.rs"),
         include_str!("dcomp/chips/weather.rs"),
         include_str!("dcomp/chips/wireless_battery.rs"),
         include_str!("dcomp/chips/text.rs"),
@@ -1726,6 +1745,7 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1760,6 +1780,7 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("dcomp/chips/power_mode_styles.rs"),
         include_str!("dcomp/chips/resources.rs"),
         include_str!("dcomp/chips/screen_time.rs"),
+        include_str!("dcomp/chips/squeeze.rs"),
         include_str!("dcomp/chips/weather.rs"),
         include_str!("dcomp/chips/wireless_battery.rs"),
         include_str!("dcomp/chips/text.rs"),
@@ -1837,6 +1858,7 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1871,6 +1893,7 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("dcomp/chips/power_mode_styles.rs"),
         include_str!("dcomp/chips/resources.rs"),
         include_str!("dcomp/chips/screen_time.rs"),
+        include_str!("dcomp/chips/squeeze.rs"),
         include_str!("dcomp/chips/weather.rs"),
         include_str!("dcomp/chips/wireless_battery.rs"),
         include_str!("dcomp/chips/text.rs"),
@@ -1916,6 +1939,29 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
     }
 }
 
+/// Regression: a removal Explorer did not take was forgotten, so nothing gave
+/// the reserved strip back and an empty band stayed after the exit.
+#[test]
+fn a_failed_appbar_removal_is_kept_for_a_retry() {
+    let settings = include_str!("sync/settings.rs");
+    assert_eq!(
+        settings.matches("appbar::unregister(").count(),
+        1,
+        "every live release goes through release_appbar"
+    );
+    assert!(settings.contains("self.appbar_registered = !removed && !adopted;"));
+
+    let run = include_str!("run.rs");
+    assert!(run.contains("opentaskbar_shell::appbar::remove_before_destroy("));
+    let clear = run
+        .find("\n        opentaskbar_shell::taskbar::clear_appbar_registration();")
+        .expect("teardown clears the primary reservation on exit and rebuild");
+    let destroy = run[clear..]
+        .find("DestroyWindow(hwnd);")
+        .expect("dock windows are destroyed afterwards");
+    assert!(destroy > 0);
+}
+
 #[test]
 fn multi_window_click_activates_windows_without_picker() {
     let src = concat!(
@@ -1939,6 +1985,7 @@ fn multi_window_click_activates_windows_without_picker() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1973,6 +2020,7 @@ fn multi_window_click_activates_windows_without_picker() {
         include_str!("dcomp/chips/power_mode_styles.rs"),
         include_str!("dcomp/chips/resources.rs"),
         include_str!("dcomp/chips/screen_time.rs"),
+        include_str!("dcomp/chips/squeeze.rs"),
         include_str!("dcomp/chips/weather.rs"),
         include_str!("dcomp/chips/wireless_battery.rs"),
         include_str!("dcomp/chips/text.rs"),
@@ -2054,6 +2102,7 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -2088,6 +2137,7 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("dcomp/chips/power_mode_styles.rs"),
         include_str!("dcomp/chips/resources.rs"),
         include_str!("dcomp/chips/screen_time.rs"),
+        include_str!("dcomp/chips/squeeze.rs"),
         include_str!("dcomp/chips/weather.rs"),
         include_str!("dcomp/chips/wireless_battery.rs"),
         include_str!("dcomp/chips/text.rs"),
@@ -2361,6 +2411,9 @@ fn profile_widget_ids_match_canonically() {
 /// must not truncate every file that follows it in the concatenation.
 fn dock_production_sources() -> String {
     [
+        include_str!("app_volume.rs"),
+        include_str!("badge_motion.rs"),
+        include_str!("personalize.rs"),
         include_str!("widget_overflow.rs"),
         include_str!("alt_tab_3d/cache.rs"),
         include_str!("alt_tab_3d/accessible.rs"),
@@ -2388,6 +2441,7 @@ fn dock_production_sources() -> String {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -2422,6 +2476,7 @@ fn dock_production_sources() -> String {
         include_str!("dcomp/chips/power_mode_styles.rs"),
         include_str!("dcomp/chips/resources.rs"),
         include_str!("dcomp/chips/screen_time.rs"),
+        include_str!("dcomp/chips/squeeze.rs"),
         include_str!("dcomp/chips/weather.rs"),
         include_str!("dcomp/chips/wireless_battery.rs"),
         include_str!("dcomp/chips/text.rs"),
@@ -2647,6 +2702,57 @@ fn settings_reload_syncs_widget_and_stack_visuals_before_sizing() {
         .find("self.sync_window_bounds()")
         .expect("bounds");
     assert!(sync < resize && resize < bounds);
+}
+
+#[test]
+fn chip_reuse_follows_ids_through_removal_reorder_and_addition() {
+    let chips = |ids: &[&str]| -> Vec<(String, usize)> {
+        ids.iter()
+            .enumerate()
+            .map(|(index, id)| ((*id).to_owned(), index))
+            .collect()
+    };
+    let reuse = |previous: Vec<(String, usize)>, next: &[&str]| -> Vec<Option<usize>> {
+        visual::reuse_by_id(previous, next, |chip| chip.0.as_str())
+            .into_iter()
+            .map(|chip| chip.map(|(_, index)| index))
+            .collect()
+    };
+    let previous = ["clock", "weather", "stats"];
+    assert_eq!(
+        reuse(chips(&previous), &["clock", "stats"]),
+        [Some(0), Some(2)]
+    );
+    assert_eq!(
+        reuse(chips(&previous), &["stats", "notes", "clock"]),
+        [Some(2), None, Some(0)]
+    );
+    // One item never serves two places.
+    assert_eq!(
+        reuse(chips(&previous), &["clock", "clock"]),
+        [Some(0), None]
+    );
+    assert_eq!(reuse(chips(&previous), &[]), []);
+}
+
+/// Repaints are refused while the menu guard is held, so the handler has to
+/// finish them after the guard is gone.
+#[test]
+fn menu_commands_repaint_the_chips_once_the_menu_guard_is_released() {
+    let code = dock_production_sources();
+    let handler = code
+        .find("fn handle_rbutton_up(&mut self, mx: f32, my: f32)")
+        .expect("right-click handler");
+    let body = &code[handler..];
+    let body = &body[..body.find("\n    fn ").expect("next function")];
+    let guarded = body
+        .find("this.handle_rbutton_up_at(mx, my);\n        });")
+        .expect("the guarded menu ends here");
+    let repaint = body
+        .find("self.refresh_widgets_interaction()")
+        .expect("pending chips repaint");
+    let commit = body.find("self.update_visuals()").expect("commit");
+    assert!(guarded < repaint && repaint < commit);
 }
 
 /// WIDGET-02/ALLOC-06: one refresh builds each widget's chip spec once and
@@ -3178,12 +3284,36 @@ fn icon_retry_backoff_caps_attempts_and_resets_when_candidates_improve() {
         t4 + Duration::from_secs(3600)
     ));
 
+    // Only a slot without any icon keeps asking, and then rarely.
+    assert!(!r5.blank_retry_due(r5.next_retry + ICON_BLANK_RETRY_INTERVAL / 2));
+    assert!(r5.blank_retry_due(r5.next_retry + ICON_BLANK_RETRY_INTERVAL));
+    let r6 = IconRetryState::record_failure(
+        Some(&r5),
+        initial_sig.clone(),
+        r5.next_retry + ICON_BLANK_RETRY_INTERVAL,
+    );
+    assert!(!r6.blank_retry_due(r6.next_retry + ICON_BLANK_RETRY_INTERVAL / 2));
+
     // As soon as the slot's candidates improve, retry eligibility resets immediately.
     let improved_sig =
         vec![r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_owned()];
     assert!(IconRetryState::should_attempt(Some(&r5), &improved_sig, t4));
     let reset = IconRetryState::record_failure(Some(&r5), improved_sig, t4);
     assert_eq!(reset.attempts, 1);
+}
+
+#[test]
+fn icon_failures_survive_polls_until_the_identity_changes() {
+    let list = |specs: &[&str]| specs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let failed = |specs: &[&str]| IconRetryState::record_failure(None, list(specs), Instant::now());
+    // An icon without candidates loads from its bare source; that failure used to be
+    // forgotten on every poll, which restarted the load without end.
+    assert!(failed(&["app.exe"]).applies_to(&[], "app.exe"));
+    assert!(!failed(&["old.exe"]).applies_to(&[], "app.exe"));
+    let candidates = list(&["shell", "app.exe"]);
+    assert!(failed(&["shell"]).applies_to(&candidates, "shell"));
+    assert!(failed(&["shell", "app.exe"]).applies_to(&candidates, "shell"));
+    assert!(!failed(&["app.exe"]).applies_to(&candidates, "shell"));
 }
 
 #[test]
@@ -3799,6 +3929,43 @@ fn end_task_and_drop_target_resolve_real_non_host_exe_for_packaged_apps() {
         ),
         real_exe
     );
+
+    // A File Explorer window belongs to the process that owns the desktop and
+    // the native taskbar: "End task" must never reach it, pinned or not.
+    let explorer_exe = r"C:\Windows\explorer.exe";
+    let explorer_win = RunningWindow {
+        hwnd: 403,
+        pid: 8003,
+        title: "Documents".into(),
+        exe_path: explorer_exe.into(),
+        aumid: "Microsoft.Windows.Explorer".into(),
+        is_foreground: false,
+    };
+    let explorer_pin = PinnedApp {
+        name: "File Explorer".into(),
+        launch_path: explorer_exe.into(),
+        target_exe: Some(explorer_exe.into()),
+        aumid: Some("Microsoft.Windows.Explorer".into()),
+        icon_source: explorer_exe.into(),
+    };
+    for pins in [&[][..], std::slice::from_ref(&explorer_pin)] {
+        let slots = build_slots_for(
+            pins,
+            std::slice::from_ref(&explorer_win),
+            &[],
+            &DockSettings::default(),
+        );
+        let slot = slots
+            .iter()
+            .find(|slot| !slot.windows.is_empty())
+            .expect("a slot shows the File Explorer window");
+        assert_eq!(
+            resolve_terminate_exe(slot, &slot.windows[0], std::slice::from_ref(&explorer_win)),
+            None
+        );
+        // The snapshot may already have dropped the window.
+        assert_eq!(resolve_terminate_exe(slot, &slot.windows[0], &[]), None);
+    }
 
     // Hosted UWP under ApplicationFrameHost.exe: never terminate host, fall back to AppsFolder on drop.
     let calc_aumid = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
@@ -4823,6 +4990,39 @@ fn hidden_hit_test_has_no_edge_band_fallback() {
 }
 
 #[test]
+fn a_resized_chip_hit_tests_the_resting_pointer_again() {
+    let src = include_str!("personalize.rs");
+    let start = src.find("fn tick_chip_expand").expect("expansion tick");
+    let end = src
+        .find("fn rehit_resting_pointer")
+        .expect("next function boundary");
+    let tick = &src[start..end];
+    let resized = tick
+        .find("self.refresh_widgets_interaction()")
+        .expect("the resize");
+    let rehit = tick
+        .find("self.rehit_resting_pointer()")
+        .expect("the hit test");
+    assert!(
+        resized < rehit,
+        "the pointer is only read against the dock that was laid out again"
+    );
+    let end = start
+        + src[start..]
+            .find("fn expansion_fits")
+            .expect("next function");
+    let body = &src[start..end];
+    for guard in [
+        "tracking_mouse",
+        "keyboard_focus.is_some()",
+        "interaction_locked()",
+        "is_cursor_covered_by_other_window()",
+    ] {
+        assert!(body.contains(guard), "a resize must respect {guard}");
+    }
+}
+
+#[test]
 fn edge_reveal_hook_is_installed_and_posts_the_private_message() {
     let src = include_str!("run.rs");
     assert!(
@@ -5571,6 +5771,17 @@ fn animation_edits_apply_live_and_survive_the_settings_file() {
     let mut mixed = next.clone();
     mixed.dock_scale = 0.7;
     assert!(!is_animation_only_change(&current, &mixed));
+
+    let mut micro = current.clone();
+    assert!(!micro_animations_effective(&micro), "opt-in");
+    micro.micro_animations = true;
+    assert!(is_animation_only_change(&current, &micro));
+    assert!(micro_animations_effective(&micro));
+    micro.focus_mode = true;
+    assert!(!micro_animations_effective(&micro));
+    micro.focus_mode = false;
+    micro.animations_enabled = false;
+    assert!(!micro_animations_effective(&micro));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5670,9 +5881,131 @@ fn dock_icon_surface_px_tracks_dpi_and_magnification_within_buckets() {
 }
 
 #[test]
+fn dock_icon_surface_px_stays_near_twice_the_resting_size() {
+    use crate::dock::state::dock_icon_surface_px;
+
+    // A strongly magnified small dock used to rest on a surface nearly three
+    // times its size, where linear sampling skips source pixels.
+    assert_eq!(dock_icon_surface_px(34.0, 1.0, 2.0), 80);
+    assert_eq!(dock_icon_surface_px(34.0, 1.5, 2.0), 112);
+    assert_eq!(dock_icon_surface_px(48.0, 1.5, 1.8), 160);
+
+    for icon_dips in [28.0_f32, 34.0, 38.0, 44.0, 48.0, 64.0] {
+        for dpi in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            for max_scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+                let resting = icon_dips * dpi;
+                let px = dock_icon_surface_px(icon_dips, dpi, max_scale);
+                let peak = (resting * max_scale).ceil().min((resting * 2.0).floor());
+                assert!(
+                    px as f32 >= peak.min(256.0),
+                    "{px}px upscales the {peak}px peak of ({icon_dips}, {dpi}, {max_scale})"
+                );
+                assert!(
+                    px == 64 || px as f32 <= resting * 2.5,
+                    "{px}px skips pixels at {resting}px for ({icon_dips}, {dpi}, {max_scale})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn resting_icons_cover_whole_pixels() {
+    // A 60 px icon centred on a half pixel lands 1:1 on the grid.
+    assert_eq!(
+        flyouts::icon_rect_px((10.5, 7.25, 60.0, 60.0), true),
+        (11.0, 7.0, 60.0, 60.0)
+    );
+    // A fractional size rounds about the same centre.
+    let (x, y, w, h) = flyouts::icon_rect_px((100.3, 40.7, 42.5, 42.5), true);
+    assert_eq!((w, h), (43.0, 43.0));
+    for (start, size, centre) in [(x, w, 121.55_f32), (y, h, 61.95)] {
+        assert_eq!(start.fract(), 0.0);
+        assert!((start + size * 0.5 - centre).abs() <= 0.5);
+    }
+    // Moving icons keep the sub-pixel path; a vanished one never pops back to a pixel.
+    let moving = (100.3, 40.7, 42.5, 42.5);
+    assert_eq!(flyouts::icon_rect_px(moving, false), moving);
+    let vanished = (100.3, 40.7, 0.0, 0.0);
+    assert_eq!(flyouts::icon_rect_px(vanished, true), vanished);
+}
+
+#[test]
+fn still_icons_stay_snapped_while_a_neighbour_moves() {
+    let still = dcomp::NodeState::default();
+    let moving = dcomp::NodeState::default();
+    let rest = [10.5, 7.25, 60.0, 60.0];
+    assert!(!still.holds_rect(rest), "the first frame has no history");
+    moving.holds_rect(rest);
+    for frame in 1..=3_u8 {
+        assert!(still.holds_rect(rest));
+        assert!(!moving.holds_rect([10.5 + f32::from(frame), 7.25, 60.0, 60.0]));
+    }
+    assert!(
+        moving.holds_rect([13.5, 7.25, 60.0, 60.0]),
+        "it came to rest"
+    );
+}
+
+#[test]
+fn only_time_driven_chips_join_the_animation_tick() {
+    for id in ["media", "battery", "twitch", "kick"] {
+        assert!(visual::chip_moves_with_time(id), "{id}");
+    }
+    for id in ["clock", "weather", "stats", "currency:EUR-TRY", "awake"] {
+        assert!(!visual::chip_moves_with_time(id), "{id}");
+    }
+}
+
+#[test]
+fn animation_tick_reflows_by_the_full_refresh_tolerance() {
+    assert!(!visual::chip_needs_reflow((120.0, 0.0), (120.4, 0.0)));
+    assert!(visual::chip_needs_reflow((120.0, 0.0), (120.6, 0.0)));
+    assert!(visual::chip_needs_reflow((120.0, 0.0), (119.4, 0.0)));
+    // Details can open by as much as the chip itself shrinks.
+    assert!(visual::chip_needs_reflow((120.0, 0.0), (120.0, 24.0)));
+}
+
+/// The full pass is the fallback, so the animation tick has to hand over before it
+/// painted anything: a half-painted strip would lose the redraw request.
+#[test]
+fn animation_tick_decides_before_it_paints() {
+    let src = include_str!("visual.rs");
+    let body = src
+        .split("fn repaint_time_driven_chips")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    fn ").next())
+        .expect("animation repaint exists");
+    let paint = body
+        .find("self.paint_dock_widget_chip_with_spec(")
+        .expect("it paints with the measured spec");
+    assert!(body.rfind("return None;").expect("fallback") < paint);
+    assert!(body[..paint].contains("chip_needs_reflow("));
+    assert!(body[..paint].contains("island.tick();"));
+}
+
+/// The frame is measured before the chips step their own width.
+#[test]
+fn chip_width_steps_discard_the_measured_frame() {
+    let src = include_str!("sync/visuals.rs");
+    let changed = src
+        .split("if chip_width_changed {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("width change branch exists");
+    for reset in [
+        "prepared = None;",
+        "growth = None;",
+        "layout_moving = true;",
+    ] {
+        assert!(changed.contains(reset), "missing `{reset}`");
+    }
+}
+
+#[test]
 fn recycle_bin_uses_shell_button_lift() {
     // The bin is a trailing shell button: hover lifts it to the same 1.07 as
-    // Start/Search/Task View, rest sits at 1.0 — no fisheye magnification, so
+    // Start/Search/Task View, rest sits at 1.0, no fisheye magnification, so
     // pointer proximity to the bin center is irrelevant.
     assert_eq!(bin_hover_target(true), 1.07);
     assert_eq!(bin_hover_target(false), 1.0);
@@ -5763,12 +6096,14 @@ fn dock_surface_key_tracks_quarter_hours_and_visible_clock_seconds_independently
             weekday: String::new(),
             hour: 10,
             minute: 0,
+            second: None,
             day: 22,
             month_short: "Dec".to_owned(),
             weekday_full: "Tuesday".to_owned(),
             year: 2026,
             tz_label: "UTC+0".to_owned(),
             numeric_date: false,
+            font: None,
         };
         let mut key = String::new();
         spec.write_cache_key(&mut key);
@@ -5792,12 +6127,14 @@ fn dock_surface_key_tracks_quarter_hours_and_visible_clock_seconds_independently
             weekday: "Tue".to_owned(),
             hour: 23,
             minute: 59,
+            second: None,
             day: 22,
             month_short: "Dec".to_owned(),
             weekday_full: "Tuesday".to_owned(),
             year: 2026,
             tz_label: "UTC+3".to_owned(),
             numeric_date: false,
+            font: None,
         };
         let after = dcomp::WidgetChipSpec::Clock {
             layout: Beside,
@@ -5808,12 +6145,14 @@ fn dock_surface_key_tracks_quarter_hours_and_visible_clock_seconds_independently
             weekday: "Wed".to_owned(),
             hour: 0,
             minute: 0,
+            second: None,
             day: 23,
             month_short: "Dec".to_owned(),
             weekday_full: "Wednesday".to_owned(),
             year: 2026,
             tz_label: "UTC+3".to_owned(),
             numeric_date: false,
+            font: None,
         };
         let mut k_before = String::new();
         let mut k_after = String::new();
@@ -6823,4 +7162,361 @@ fn deferred_reload_requests_coalesce_into_one_message() {
     assert!(layout::take_deferred_reload(&mut pending));
     assert!(!layout::take_deferred_reload(&mut pending));
     assert!(layout::claim_deferred_reload(&mut pending));
+}
+
+#[test]
+fn clear_glass_material_applies_to_the_dock_only_and_respects_accessibility() {
+    use super::state::SystemAppearance;
+    use opentaskbar_core::settings::{DockGlassMaterial, SurfaceBackground};
+
+    let normal = SystemAppearance {
+        is_dark: true,
+        system_colors: None,
+        transparency: true,
+    };
+    let original = DockSettings {
+        dock_glass_material: DockGlassMaterial::Original,
+        ..Default::default()
+    };
+    let config = |settings: &DockSettings, background, appearance| {
+        super::visual::glass_config(settings, background, appearance)
+    };
+    let base = config(&original, SurfaceBackground::Glass, normal);
+    assert!(base.enabled && base.optics.is_none());
+    for material in [
+        DockGlassMaterial::ThinClear,
+        DockGlassMaterial::LensEdge,
+        DockGlassMaterial::LightFrost,
+    ] {
+        let mut settings = original.clone();
+        settings.dock_glass_material = material;
+        assert!(
+            config(&settings, SurfaceBackground::Glass, normal)
+                .optics
+                .is_some()
+        );
+        // Without the live backdrop the look stays clear but samples nothing.
+        let opaque_system = SystemAppearance {
+            transparency: false,
+            ..normal
+        };
+        let still = config(&settings, SurfaceBackground::Glass, opaque_system);
+        assert!(still.enabled);
+        assert!(!still.optics.expect("clear look").refracts());
+        assert_eq!((still.tint_alpha, still.blur_sigma), (0.0, 0.0));
+        assert_ne!(opaque_system, normal, "the switch must trigger a rebuild");
+        // High contrast and other backgrounds keep the original.
+        for transparency in [true, false] {
+            let contrast = SystemAppearance {
+                system_colors: Some(((255, 255, 255), (0, 0, 0))),
+                transparency,
+                ..normal
+            };
+            assert_eq!(config(&settings, SurfaceBackground::Glass, contrast), base);
+        }
+        // Full opacity has nothing to fill; only zero hides the glass.
+        settings.dock_opacity = 1.0;
+        assert!(
+            config(&settings, SurfaceBackground::Glass, normal)
+                .optics
+                .is_some()
+        );
+        settings.dock_opacity = 0.0;
+        assert!(!config(&settings, SurfaceBackground::Glass, normal).enabled);
+        for background in [SurfaceBackground::Solid, SurfaceBackground::TrueBlack] {
+            assert!(!config(&settings, background, normal).enabled);
+        }
+        // Menus, flyouts and the island build their glass from the shared settings.
+        assert!(
+            crate::design::spatial_glass::SpatialGlassConfig::from_settings(
+                &settings,
+                SurfaceBackground::Glass,
+                0.3,
+                true,
+                false,
+            )
+            .optics
+            .is_none()
+        );
+    }
+}
+
+/// A clear dock must never paint a pill body, whatever the theme, the opacity
+/// slider, the transparency switch or a failed glass host.
+#[test]
+fn a_clear_dock_paints_no_body_on_any_path() {
+    use super::state::SystemAppearance;
+    use opentaskbar_core::settings::{DockGlassMaterial, SurfaceBackground};
+
+    let materials =
+        crate::design::theme::ThemeManager::materials(crate::design::theme::SurfaceKind::Dock);
+    for is_dark in [true, false] {
+        for transparency in [true, false] {
+            for dock_opacity in [0.1, 0.9, 1.0] {
+                let settings = DockSettings {
+                    dock_opacity,
+                    dock_glass_material: DockGlassMaterial::ThinClear,
+                    ..Default::default()
+                };
+                let paint = |system_colors, host| {
+                    let appearance = SystemAppearance {
+                        is_dark,
+                        system_colors,
+                        transparency,
+                    };
+                    let glass = super::visual::glass_config(
+                        &settings,
+                        SurfaceBackground::Glass,
+                        appearance,
+                    );
+                    super::visual::DockRenderSnapshot::resolve(
+                        &settings,
+                        is_dark,
+                        48.0,
+                        &materials,
+                        SurfaceBackground::Glass,
+                    )
+                    .paint(&settings, host, glass.optics.is_some())
+                };
+                let hosted = paint(None, true);
+                assert_eq!((hosted.bg_alpha, hosted.bd_alpha), (0.0, 0.0));
+                let bare = paint(None, false);
+                assert_eq!(bare.bg_alpha, 0.0, "a missing host must not fill the pill");
+                assert_eq!((bare.user_bd, bare.bd_alpha), ((255, 255, 255), 0.5));
+                // High contrast keeps its readable body when the host is missing.
+                let contrast = paint(Some(((255, 255, 255), (0, 0, 0))), false);
+                assert!(contrast.bg_alpha > 0.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn single_glass_control_edits_reach_dock_config_and_skip_sizing_and_animation_fast_paths() {
+    use super::state::SystemAppearance;
+    use opentaskbar_core::settings::{DockGlassMaterial, GlassRimStyle, SurfaceBackground};
+
+    let normal = SystemAppearance {
+        is_dark: true,
+        system_colors: None,
+        transparency: true,
+    };
+    let no_backdrop = SystemAppearance {
+        transparency: false,
+        ..normal
+    };
+
+    for material in [
+        DockGlassMaterial::Original,
+        DockGlassMaterial::ThinClear,
+        DockGlassMaterial::LensEdge,
+        DockGlassMaterial::LightFrost,
+    ] {
+        let base_settings = DockSettings {
+            dock_background: SurfaceBackground::Glass,
+            dock_glass_material: material,
+            ..Default::default()
+        };
+        let base_cfg =
+            super::visual::glass_config(&base_settings, SurfaceBackground::Glass, normal);
+
+        // Each single-field glass edit must bypass the sizing/animation fast paths and
+        // produce a distinct dock glass configuration.
+        let mut edits: Vec<(&str, DockSettings)> = vec![
+            (
+                "blur",
+                DockSettings {
+                    glass_blur_sigma: 24.0,
+                    ..base_settings.clone()
+                },
+            ),
+            (
+                "saturation",
+                DockSettings {
+                    glass_saturation: 1.80,
+                    ..base_settings.clone()
+                },
+            ),
+            (
+                "edge_glow",
+                DockSettings {
+                    glass_edge_glow: 0.40,
+                    ..base_settings.clone()
+                },
+            ),
+            (
+                "readability",
+                DockSettings {
+                    glass_readability: 0.90,
+                    ..base_settings.clone()
+                },
+            ),
+            (
+                "grain",
+                DockSettings {
+                    glass_noise: 0.45,
+                    ..base_settings.clone()
+                },
+            ),
+            (
+                "smart_glass",
+                DockSettings {
+                    smart_glass: true,
+                    ..base_settings.clone()
+                },
+            ),
+            (
+                "opacity_low",
+                DockSettings {
+                    dock_opacity: 0.45,
+                    ..base_settings.clone()
+                },
+            ),
+            (
+                "opacity_high",
+                DockSettings {
+                    dock_opacity: 1.0,
+                    ..base_settings.clone()
+                },
+            ),
+            (
+                "rim_style",
+                DockSettings {
+                    glass_rim_style: GlassRimStyle::None,
+                    ..base_settings.clone()
+                },
+            ),
+        ];
+        if material == DockGlassMaterial::Original {
+            edits.push((
+                "pointer_light",
+                DockSettings {
+                    glass_pointer_light: false,
+                    ..base_settings.clone()
+                },
+            ));
+        }
+
+        for (label, next) in edits {
+            assert!(
+                !is_sizing_only_change(&base_settings, &next),
+                "{material:?} {label} must not take sizing fast path"
+            );
+            assert!(
+                !is_animation_only_change(&base_settings, &next),
+                "{material:?} {label} must not take animation fast path"
+            );
+            let next_cfg = super::visual::glass_config(&next, SurfaceBackground::Glass, normal);
+            assert_ne!(
+                base_cfg, next_cfg,
+                "{material:?} single control edit `{label}` must change dock glass_config"
+            );
+        }
+
+        // With transparency off / energy saver on, clear looks never sample the backdrop
+        // even when blur, saturation, readability or smart glass are non-default.
+        if material != DockGlassMaterial::Original {
+            let customized = DockSettings {
+                glass_blur_sigma: 30.0,
+                glass_saturation: 1.90,
+                glass_readability: 1.0,
+                smart_glass: true,
+                dock_opacity: 0.95,
+                ..base_settings
+            };
+            let still =
+                super::visual::glass_config(&customized, SurfaceBackground::Glass, no_backdrop);
+            assert!(still.enabled);
+            assert_eq!(still.blur_sigma, 0.0);
+            assert_eq!(still.saturation, 1.0);
+            assert_eq!(still.readability, 0.0);
+            assert!(!still.adaptive);
+            assert!(still.tint_alpha > 0.0);
+        }
+    }
+}
+
+#[test]
+fn clock_hand_motion_glides_consecutively_and_settles_within_step_budget() {
+    let mut motion = ClockHandMotion::default();
+    assert!(!motion.active());
+    assert_eq!(motion.lag_degrees(), 0.0);
+
+    // First paint snaps without animating.
+    assert!(!motion.observe(Some(10), true));
+    assert!(!motion.active());
+    assert_eq!(motion.lag_degrees(), 0.0);
+
+    // Consecutive second starts at step 1 with lag strictly below 6 degrees.
+    assert!(motion.observe(Some(11), true));
+    assert!(motion.active());
+    assert_eq!(motion.step(), 1);
+    let mut prev_lag = motion.lag_degrees();
+    assert!(prev_lag > 0.0 && prev_lag < 6.0);
+
+    // Repeated observe with the same second does not restart or alter the step.
+    assert!(!motion.observe(Some(11), true));
+    assert_eq!(motion.step(), 1);
+
+    // Strictly decreasing lag down to exact 0.0 in bounded steps.
+    let mut advances = 0u8;
+    while motion.advance() {
+        advances += 1;
+        let lag = motion.lag_degrees();
+        assert!(lag > 0.0 && lag < prev_lag);
+        prev_lag = lag;
+        assert!(advances < ClockHandMotion::STEPS);
+    }
+    // The final advance settled the motion.
+    assert_eq!(advances + 1, ClockHandMotion::STEPS - 1);
+    assert!(!motion.active());
+    assert_eq!(motion.lag_degrees(), 0.0);
+    // Advancing while finished is a no-op.
+    assert!(!motion.advance());
+    assert!(!motion.active());
+    assert_eq!(motion.lag_degrees(), 0.0);
+}
+
+#[test]
+fn clock_hand_motion_handles_wraparound_jumps_motion_off_and_reset() {
+    let mut motion = ClockHandMotion::default();
+
+    // 59 -> 0 animates forward.
+    assert!(!motion.observe(Some(59), true));
+    assert!(motion.observe(Some(0), true));
+    assert!(motion.active());
+    assert!(motion.lag_degrees() > 0.0 && motion.lag_degrees() < 6.0);
+
+    // Motion turned off while running finishes immediately on the same second.
+    assert!(!motion.observe(Some(0), false));
+    assert!(!motion.active());
+    assert_eq!(motion.lag_degrees(), 0.0);
+
+    // Consecutive second with animate == false snaps.
+    assert!(!motion.observe(Some(1), false));
+    assert!(!motion.active());
+
+    // Skipped second snaps.
+    assert!(!motion.observe(Some(3), true));
+    assert!(!motion.active());
+
+    // Backwards clock snaps.
+    assert!(!motion.observe(Some(2), true));
+    assert!(!motion.active());
+
+    // None resets everything so the next observation is treated as a first paint.
+    assert!(motion.observe(Some(3), true));
+    assert!(motion.active());
+    assert!(!motion.observe(None, true));
+    assert_eq!(motion, ClockHandMotion::default());
+    assert!(!motion.observe(Some(4), true));
+    assert!(!motion.active());
+}
+
+#[test]
+fn recycle_bin_drop_warns_before_destroying_unrecyclable_files() {
+    const FOF_NOERRORUI: u16 = 0x0400;
+    assert_ne!(RECYCLE_DROP_FLAGS & FOF_ALLOWUNDO, 0);
+    assert_ne!(RECYCLE_DROP_FLAGS & FOF_WANTNUKEWARNING, 0);
+    assert_eq!(RECYCLE_DROP_FLAGS & FOF_NOERRORUI, 0);
 }

@@ -6,7 +6,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/assets/brand/readme-cover-transparent-dark.svg" />
-  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar — Un dock para Windows, como el de macOS." width="100%" />
+  <img src="resources/assets/brand/readme-cover-transparent-light.svg" alt="OpenTaskbar: Un dock para Windows, como el de macOS." width="100%" />
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
@@ -102,7 +102,7 @@ OpenTaskbar no recopila nada sobre ti. La versión portable busca actualizacione
 <details>
 <summary><strong>Detalles técnicos (para desarrolladores)</strong></summary>
 
-Versión **v0.3.6-stable** (canal estable; las versiones de desarrollo usan `vX.Y.Z-<SHA de Git HEAD de 8 caracteres>`). La raíz del repositorio es un workspace de Cargo; ejecuta todos los comandos siguientes desde allí.
+Versión **v0.3.8-stable** (canal estable; las versiones de desarrollo usan `vX.Y.Z-<SHA de Git HEAD de 8 caracteres>`). La raíz del repositorio es un workspace de Cargo; ejecuta todos los comandos siguientes desde allí.
 
 ### Compilar y comprobar
 

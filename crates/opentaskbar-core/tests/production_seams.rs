@@ -28,7 +28,7 @@
 mod common;
 
 // ---------------------------------------------------------------------------
-// Single-instance mutex — real production API.
+// Single-instance mutex, real production API.
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]

@@ -246,7 +246,7 @@ pub fn compact_width(chip: &ProductivityChip) -> f32 {
         // Four 15 DIP tiles, three 2 DIP gaps, the colon and 12 DIP side padding.
         ProductivityChip::FlipClock { .. } => 4.0 * 15.0 + 3.0 * 2.0 + 7.0 + 24.0,
         ProductivityChip::Notes { .. } => 196.0,
-        ProductivityChip::Clipboard { .. } => 208.0,
+        ProductivityChip::Clipboard { .. } => 76.0,
         ProductivityChip::Awake { .. } => 156.0,
     }
 }
@@ -329,21 +329,17 @@ impl WidgetRuntime {
                 }
             }
             "clipboardhistory" => {
-                let latest = self
-                    .clip_lines(settings, None)
-                    .into_iter()
-                    .next()
-                    .map_or_else(
-                        || {
-                            if settings.clipboard_history_enabled() {
-                                loc::t(loc::Key::DetailClipboardNoHistory).to_owned()
-                            } else {
-                                loc::t(loc::Key::DetailClipboardPaused).to_owned()
-                            }
-                        },
-                        |clip| one_line(&clip.text, COMPACT_TEXT_CHARS),
-                    );
-                ProductivityChip::Clipboard { latest }
+                // Compact surfaces are visible while screen sharing. Never read clip bodies here.
+                let count = if settings.clipboard_history_enabled() {
+                    self.local_widget_store.lock().ok().and_then(|store| {
+                        store
+                            .data()
+                            .map(|data| data.clipboard_history_entries().len())
+                    })
+                } else {
+                    None
+                };
+                ProductivityChip::Clipboard { count }
             }
             "awake" => {
                 let snap = self.awake.snapshot(settings, Instant::now());

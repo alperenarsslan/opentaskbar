@@ -1,9 +1,9 @@
-//! Which quick toggles the Quick Settings chip offers, and in what order.
+//! Which buttons the Quick Settings chip offers, and in what order.
 
 use super::DockSettings;
 
-/// One toggle of the Quick Settings chip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One button of the Quick Settings chip. A radio keeps its picker arrow beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum QuickSettingsModule {
     Wifi,
     Ethernet,
@@ -11,16 +11,19 @@ pub enum QuickSettingsModule {
     NightLight,
     /// Bell with the unread count; opens the notification panel.
     Notifications,
+    /// Opens the full panel. Always shown, because nothing else opens it.
+    Panel,
 }
 
 impl QuickSettingsModule {
     /// Every module in default order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Wifi,
         Self::Ethernet,
         Self::Bluetooth,
         Self::NightLight,
         Self::Notifications,
+        Self::Panel,
     ];
 
     /// Stable identifier stored in the settings file.
@@ -32,6 +35,7 @@ impl QuickSettingsModule {
             Self::Bluetooth => "Bluetooth",
             Self::NightLight => "NightLight",
             Self::Notifications => "Notifications",
+            Self::Panel => "Panel",
         }
     }
 
@@ -44,6 +48,7 @@ impl QuickSettingsModule {
             Self::Bluetooth => "Bluetooth",
             Self::NightLight => "NightLight",
             Self::Notifications => "NotificationsTitle",
+            Self::Panel => "QuickSettingsPanel",
         }
     }
 
@@ -56,7 +61,14 @@ impl QuickSettingsModule {
             Self::Bluetooth => "\u{E702}",
             Self::NightLight => "\u{E708}",
             Self::Notifications => "\u{EA8F}",
+            Self::Panel => "\u{E76C}",
         }
+    }
+
+    /// Whether the user may take the button off the chip.
+    #[must_use]
+    pub const fn can_be_hidden(self) -> bool {
+        !matches!(self, Self::Panel)
     }
 
     fn from_id(id: &str) -> Option<Self> {
@@ -104,10 +116,11 @@ impl DockSettings {
 
     #[must_use]
     pub fn quick_settings_module_enabled(&self, module: QuickSettingsModule) -> bool {
-        !self
-            .extra_string_list(Self::QUICK_SETTINGS_HIDDEN_SETTING)
-            .iter()
-            .any(|id| id.eq_ignore_ascii_case(module.id()))
+        !module.can_be_hidden()
+            || !self
+                .extra_string_list(Self::QUICK_SETTINGS_HIDDEN_SETTING)
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(module.id()))
     }
 
     pub fn set_quick_settings_module_enabled(
@@ -144,6 +157,10 @@ impl DockSettings {
         );
     }
 
+    pub fn reset_quick_settings_order(&mut self) {
+        self.extra.remove(Self::QUICK_SETTINGS_ORDER_SETTING);
+    }
+
     /// Modules the chip shows right now: Ethernet only while a cable is connected, and then
     /// in place of Wi-Fi.
     #[must_use]
@@ -161,7 +178,8 @@ impl DockSettings {
                     QuickSettingsModule::Ethernet => ethernet,
                     QuickSettingsModule::Bluetooth
                     | QuickSettingsModule::NightLight
-                    | QuickSettingsModule::Notifications => true,
+                    | QuickSettingsModule::Notifications
+                    | QuickSettingsModule::Panel => true,
                 }
         });
         modules
@@ -170,7 +188,7 @@ impl DockSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::QuickSettingsModule::{Bluetooth, Ethernet, NightLight, Notifications, Wifi};
+    use super::QuickSettingsModule::{Bluetooth, Ethernet, NightLight, Notifications, Panel, Wifi};
     use super::*;
 
     #[test]
@@ -178,17 +196,17 @@ mod tests {
         let mut settings = DockSettings::default();
         assert_eq!(
             settings.visible_quick_settings_modules(false),
-            [Wifi, Bluetooth, NightLight, Notifications]
+            [Wifi, Bluetooth, NightLight, Notifications, Panel]
         );
         assert_eq!(
             settings.visible_quick_settings_modules(true),
-            [Ethernet, Bluetooth, NightLight, Notifications]
+            [Ethernet, Bluetooth, NightLight, Notifications, Panel]
         );
         // Without the Ethernet module the cable changes nothing.
         settings.set_quick_settings_module_enabled(Ethernet, false);
         assert_eq!(
             settings.visible_quick_settings_modules(true),
-            [Wifi, Bluetooth, NightLight, Notifications]
+            [Wifi, Bluetooth, NightLight, Notifications, Panel]
         );
     }
 
@@ -202,16 +220,17 @@ mod tests {
         let mut loaded: DockSettings = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(
             loaded.quick_settings_order(),
-            [Wifi, Ethernet, NightLight, Bluetooth, Notifications]
+            [Wifi, Ethernet, NightLight, Bluetooth, Notifications, Panel]
         );
         assert_eq!(
             loaded.visible_quick_settings_modules(false),
-            [Wifi, NightLight, Notifications]
+            [Wifi, NightLight, Notifications, Panel]
         );
         for module in QuickSettingsModule::ALL {
             loaded.set_quick_settings_module_enabled(module, false);
         }
-        assert_eq!(loaded.visible_quick_settings_modules(true), []);
+        // The only way to the full panel cannot be hidden.
+        assert_eq!(loaded.visible_quick_settings_modules(true), [Panel]);
     }
 
     #[test]
@@ -233,7 +252,23 @@ mod tests {
         );
         assert_eq!(
             settings.quick_settings_order(),
-            [NightLight, Wifi, Ethernet, Bluetooth, Notifications]
+            [NightLight, Wifi, Ethernet, Bluetooth, Notifications, Panel]
         );
+    }
+
+    #[test]
+    fn a_button_moves_one_step_and_stops_at_the_ends() {
+        let mut settings = DockSettings::default();
+        settings.move_quick_settings_module(Wifi, true);
+        settings.move_quick_settings_module(Panel, false);
+        assert_eq!(settings.quick_settings_order(), QuickSettingsModule::ALL);
+        settings.move_quick_settings_module(Panel, true);
+        settings.move_quick_settings_module(Wifi, false);
+        assert_eq!(
+            settings.quick_settings_order(),
+            [Ethernet, Wifi, Bluetooth, NightLight, Panel, Notifications]
+        );
+        settings.reset_quick_settings_order();
+        assert_eq!(settings, DockSettings::default());
     }
 }

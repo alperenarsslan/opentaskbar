@@ -49,6 +49,7 @@ pub(super) fn dock_clock_style_min_width(
         year,
         tz_label,
         numeric_date,
+        font,
         ..
     } = spec
     else {
@@ -58,8 +59,15 @@ pub(super) fn dock_clock_style_min_width(
     if resolved == ClockAppearance::Original {
         return None;
     }
+    let family = font.as_deref();
     let measure = |text: &str, size: f32, bold: bool| -> Option<f32> {
-        renderer.measure_cached_chip_text(text, design::fonts::scaled_size(size), bold, 38.0)
+        renderer.measure_cached_chip_text_for_family(
+            text,
+            design::fonts::scaled_size(size),
+            bold,
+            family,
+            38.0,
+        )
     };
     let steady = stable_digits(time);
     let time_w = measure(&steady, 13.5, true)?;
@@ -129,17 +137,27 @@ pub(super) struct ClockStylePaint<'a> {
     pub weekday: &'a str,
     pub hour: u8,
     pub minute: u8,
+    pub second: Option<u8>,
+    pub second_lag_degrees: f32,
     pub day: u8,
     pub month_short: &'a str,
     pub weekday_full: &'a str,
     pub year: i32,
     pub tz_label: &'a str,
     pub numeric_date: bool,
+    pub font: Option<&'a str>,
     pub width_dips: f32,
     pub height_dips: f32,
     pub is_dark: bool,
     pub pal: &'a design::Palette,
     pub system_colors: Option<(Rgb, Rgb)>,
+}
+
+/// Clockwise angle in degrees for the analog second hand (`0.0` = 12 o'clock).
+/// Positive `lag_degrees` pulls the hand back toward the previous second so
+/// `59 -> 0` glides forward smoothly across 12 o'clock.
+fn second_hand_degrees(second: u8, lag_degrees: f32) -> f32 {
+    f32::from(second % 60) * 6.0 - lag_degrees
 }
 
 /// Paints one of the six opt-in Clock appearances into `dc`.
@@ -157,12 +175,42 @@ pub(super) unsafe fn paint_clock_style(
     let (phase_rgb, is_night) = clock_day_phase(args.hour, args.system_colors);
     let accent_rgb = args.system_colors.map_or(args.pal.accent, |(ink, _)| ink);
 
-    let fmt_time_l = renderer.cached_text_format(design::fonts::scaled_size(13.5), true, 1)?;
-    let fmt_time_c = renderer.cached_text_format(design::fonts::scaled_size(13.5), true, 0)?;
-    let fmt_date_l = renderer.cached_text_format(design::fonts::scaled_size(10.5), false, 1)?;
-    let fmt_date_c = renderer.cached_text_format(design::fonts::scaled_size(10.5), false, 0)?;
-    let fmt_sub_l = renderer.cached_text_format(design::fonts::scaled_size(9.5), false, 1)?;
-    let fmt_badge_c = renderer.cached_text_format(design::fonts::scaled_size(10.0), true, 0)?;
+    let fmt_time_l = renderer.cached_text_format_for_family(
+        design::fonts::scaled_size(13.5),
+        true,
+        1,
+        args.font,
+    )?;
+    let fmt_time_c = renderer.cached_text_format_for_family(
+        design::fonts::scaled_size(13.5),
+        true,
+        0,
+        args.font,
+    )?;
+    let fmt_date_l = renderer.cached_text_format_for_family(
+        design::fonts::scaled_size(10.5),
+        false,
+        1,
+        args.font,
+    )?;
+    let fmt_date_c = renderer.cached_text_format_for_family(
+        design::fonts::scaled_size(10.5),
+        false,
+        0,
+        args.font,
+    )?;
+    let fmt_sub_l = renderer.cached_text_format_for_family(
+        design::fonts::scaled_size(9.5),
+        false,
+        1,
+        args.font,
+    )?;
+    let fmt_badge_c = renderer.cached_text_format_for_family(
+        design::fonts::scaled_size(10.0),
+        true,
+        0,
+        args.font,
+    )?;
 
     let draw_text =
         |text: &str, fmt: &IDWriteTextFormat, rc: D2D_RECT_F, brush: &ID2D1SolidColorBrush| {
@@ -234,7 +282,7 @@ pub(super) unsafe fn paint_clock_style(
         match resolved {
             ClockAppearance::Original | ClockAppearance::Unknown => {}
 
-            // 1. Stacked Classic — centered 2-line time over compact date
+            // 1. Stacked Classic: centered 2-line time over compact date
             ClockAppearance::StackedClassic => {
                 if args.date.is_empty() {
                     draw_text(args.time, &fmt_time_c, rect(6.0, 0.0, w - 6.0, h), p_brush);
@@ -255,7 +303,7 @@ pub(super) unsafe fn paint_clock_style(
                 }
             }
 
-            // 2. Beside Split — time | 1px divider | date + subline
+            // 2. Beside Split: time | 1px divider | date + subline
             ClockAppearance::BesideSplit => {
                 if args.date.is_empty() {
                     draw_text(args.time, &fmt_time_c, rect(6.0, 0.0, w - 6.0, h), p_brush);
@@ -318,7 +366,7 @@ pub(super) unsafe fn paint_clock_style(
                 }
             }
 
-            // 3. Calendar Leaf — month/day badge + time + weekday/date
+            // 3. Calendar Leaf: month/day badge + time + weekday/date
             ClockAppearance::CalendarLeaf => {
                 let sub_text = if args.date.is_empty() {
                     ""
@@ -391,7 +439,7 @@ pub(super) unsafe fn paint_clock_style(
                 // Month short text (uppercase): white on the accent header, or the system
                 // background where the header itself is painted in system ink.
                 let month_upper = args.month_short.to_uppercase();
-                let fmt_mon = renderer.cached_text_format(6.2, true, 0)?;
+                let fmt_mon = renderer.cached_text_format_for_family(6.2, true, 0, args.font)?;
                 let month_col = args
                     .system_colors
                     .map_or(color_rgba(255, 255, 255, 0.98), |(_, back)| {
@@ -412,7 +460,7 @@ pub(super) unsafe fn paint_clock_style(
 
                 // Day number centered in lower body
                 let day_str = args.day.to_string();
-                let fmt_day = renderer.cached_text_format(10.5, true, 0)?;
+                let fmt_day = renderer.cached_text_format_for_family(10.5, true, 0, args.font)?;
                 draw_text(
                     &day_str,
                     &fmt_day,
@@ -429,7 +477,7 @@ pub(super) unsafe fn paint_clock_style(
                 draw_time_date_col(text_l, (w - 6.0).max(text_l + 8.0), sub_text);
             }
 
-            // 4. Analog Dial — vector clock face with hour & minute hands + digital time/date
+            // 4. Analog Dial: vector clock face with hour & minute hands + digital time/date
             ClockAppearance::AnalogDial => {
                 let text_w = time_w.max(if args.date.is_empty() {
                     0.0
@@ -528,6 +576,24 @@ pub(super) unsafe fn paint_clock_style(
                     1.35,
                     round_cap,
                 );
+                if let Some(sec) = args.second {
+                    let s_rad =
+                        (second_hand_degrees(sec, args.second_lag_degrees) - 90.0).to_radians();
+                    let sec_brush = dc.CreateSolidColorBrush(
+                        &color_rgba(accent_rgb.0, accent_rgb.1, accent_rgb.2, 0.98),
+                        None,
+                    )?;
+                    dc.DrawLine(
+                        Vector2 { X: dcx, Y: dcy },
+                        Vector2 {
+                            X: dcx + s_rad.cos() * (r * 0.78),
+                            Y: dcy + s_rad.sin() * (r * 0.78),
+                        },
+                        &sec_brush,
+                        0.85,
+                        round_cap,
+                    );
+                }
                 dc.FillEllipse(
                     &D2D1_ELLIPSE {
                         point: Vector2 { X: dcx, Y: dcy },
@@ -541,7 +607,7 @@ pub(super) unsafe fn paint_clock_style(
                 draw_time_date_col(text_l, (w - 6.0).max(text_l + 8.0), args.date);
             }
 
-            // 5. Day Progress — time/date + percentage badge + 2.5px bottom progress track
+            // 5. Day Progress: time/date + percentage badge + 2.5px bottom progress track
             ClockAppearance::DayProgress => {
                 let mins = u32::from(args.hour) * 60 + u32::from(args.minute);
                 let ratio = (mins as f32 / 1440.0).clamp(0.0, 1.0);
@@ -619,7 +685,7 @@ pub(super) unsafe fn paint_clock_style(
                 }
             }
 
-            // 6. Timezone Capsule — time/date + sun/moon glyph & UTC offset badge
+            // 6. Timezone Capsule: time/date + sun/moon glyph & UTC offset badge
             ClockAppearance::TimezoneCapsule => {
                 let tz_text_w = measure_w(args.tz_label, &fmt_badge_c);
                 let badge_w = (10.0 + 4.0 + tz_text_w + 12.0).max(46.0);
@@ -703,8 +769,12 @@ pub(super) unsafe fn paint_clock_style(
                 }
 
                 let tz_l = badge_l + 16.5;
-                let fmt_tz_l =
-                    renderer.cached_text_format(design::fonts::scaled_size(9.8), true, 1)?;
+                let fmt_tz_l = renderer.cached_text_format_for_family(
+                    design::fonts::scaled_size(9.8),
+                    true,
+                    1,
+                    args.font,
+                )?;
                 draw_text(
                     args.tz_label,
                     &fmt_tz_l,
@@ -715,4 +785,21 @@ pub(super) unsafe fn paint_clock_style(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::second_hand_degrees;
+
+    #[test]
+    fn second_hand_angle_matches_exact_second_and_wraps_forward_at_zero() {
+        for sec in [0_u8, 1, 15, 30, 45, 59] {
+            let expected = f32::from(sec) * 6.0;
+            assert_eq!(second_hand_degrees(sec, 0.0), expected);
+        }
+        // Normal second pulled back by lag.
+        assert!((second_hand_degrees(15, 2.5) - 87.5).abs() < 1e-5);
+        // Second 0 with lag sits just before 12 o'clock (negative degrees).
+        assert!((second_hand_degrees(0, 3.5) - (-3.5)).abs() < 1e-5);
+    }
 }

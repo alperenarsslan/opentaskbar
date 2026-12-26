@@ -6,7 +6,7 @@
 //! - In-place live interactive updates (`show_flyout_live`) for Calendar month/year navigation,
 //!   Audio Output/Input continuous slider drag & mute, and Focus/Stopwatch/Countdown timers
 //! - Full reference widget blocks: `CalendarGrid`, `Slider`, `Sparkline`, `MetricTiles`, `BadgeRow`,
-//!   `StatusHeader`, `Hero`, `ToggleGrid`, `ProgressBar`, `StatRow`, `ActionRow`, `AppRow`, `ButtonBar`
+//!   `StatusHeader`, `Hero`, `ToggleGrid`, `ProgressBar`, `StatRow`, `ActionRow`, `ButtonBar`
 //! - Mouse-wheel vertical scrolling + thin scrollbar thumb + toggle-close suppression.
 
 use opentaskbar_core::i18n as loc;
@@ -52,24 +52,24 @@ use windows_sys::Win32::UI::Shell::DragAcceptFiles;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GWLP_USERDATA, GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, HC_ACTION, HHOOK, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
-    IsWindow, KillTimer, LWA_ALPHA, LoadCursorW, MSG, MSLLHOOKSTRUCT, PostMessageW,
-    RegisterClassExW, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos, SetWindowsHookExW,
-    ShowWindow, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
-    WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
+    GetWindowLongPtrW, GetWindowRect, HC_ACTION, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsWindow,
+    KillTimer, LWA_ALPHA, LoadCursorW, MSG, MSLLHOOKSTRUCT, PostMessageW, RegisterClassExW,
+    SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow,
+    TranslateMessage, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
 };
 
 use super::menu::BorderStyle;
 use crate::text_input::{MAX_TEXT_CHARS, normalize_numeric, push_char};
 use crate::win32;
 use opentaskbar_design::spatial_glass::{
-    DCompForeground, SpatialGlassHost, configure_host_backdrop_window,
+    DCompForeground, FrostedBody, SpatialGlassHost, configure_host_backdrop_window,
 };
 use opentaskbar_design::{self, Rgb};
+use opentaskbar_platform::mouse_hook::MouseHook;
 use opentaskbar_widgets::telemetry;
 
 use opentaskbar_core::placement::{
@@ -105,6 +105,7 @@ pub fn dismiss_active_flyout() {
 }
 
 mod accessible;
+mod calendar;
 mod gallery;
 mod input;
 mod layout;
@@ -115,6 +116,7 @@ mod screen_time_anim;
 mod spec;
 mod wireless_battery_anim;
 
+pub use self::calendar::CalendarWeeks;
 pub use self::gallery::*;
 pub use self::input::*;
 pub use self::layout::*;

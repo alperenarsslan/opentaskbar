@@ -20,7 +20,7 @@ pub mod geometry {
     pub const EDGE_INSET_DIPS: f32 = 16.0;
     /// `CornerRadius="0,0,20,20"` on `IslandSurface` (`DockRadius` token).
     pub const BOTTOM_RADIUS_DIPS: f32 = 20.0;
-    /// `DockInnerRadius` token — used by the inner chrome highlight.
+    /// `DockInnerRadius` token, used by the inner chrome highlight.
     pub const INNER_RADIUS_DIPS: f32 = 19.0;
     /// `WidgetRadius` / `DockWidgetActionRadius` / `WidgetFieldRadius` tokens.
     pub const CHIP_RADIUS_DIPS: f32 = 12.0;

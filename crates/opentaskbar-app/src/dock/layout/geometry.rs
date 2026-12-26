@@ -443,6 +443,24 @@ pub(crate) fn mirror_main_x_for(
     }
 }
 
+/// Pointer position on the chip in logical `rect` and the chip's size, both in chip DIPs.
+/// Chips with inline controls are painted in one order in every language, so on a
+/// right-to-left dock their zones count from the physical left edge as well.
+pub(crate) fn chip_point_for(
+    axis: DockAxis,
+    direction: opentaskbar_ui::direction::Direction,
+    container: (f32, f32),
+    rect: crate::dock::DipRect,
+    fit: f32,
+    (mx, my): (f32, f32),
+) -> ((f32, f32), (f32, f32)) {
+    let left = mirror_main_span_for(axis, direction, container, rect.0, rect.2).0;
+    (
+        ((mx - left) / fit, (my - rect.1) / fit),
+        ((rect.2 - rect.0) / fit, (rect.3 - rect.1) / fit),
+    )
+}
+
 /// Involution mapping logical main <-> physical main across `span` (`(start, end)`)
 /// for horizontal RTL docks. Returns `x` unchanged in LTR and on vertical docks.
 #[inline]
@@ -668,7 +686,7 @@ pub fn show_desktop_strip_rect(
 /// True when a cursor (physical pixels) lies in the auto-hide edge-trigger strip.
 pub fn is_at_edge_trigger(edge: DockEdge, monitor: &MonitorInfo, x: i32, y: i32, dpi: f32) -> bool {
     let in_monitor =
-        x >= monitor.left && x <= monitor.right && y >= monitor.top && y <= monitor.bottom;
+        x >= monitor.left && x < monitor.right && y >= monitor.top && y < monitor.bottom;
     if !in_monitor {
         return false;
     }
@@ -728,6 +746,28 @@ pub struct BufferedWinKey {
     /// Set once another key was pressed while buffered (a chord, not a tap):
     /// the synthetic Win down has been replayed and the keyup must pass.
     pub combo_seen: bool,
+    /// System tick of the last event that proved the key is held.
+    pub last_seen: u32,
+}
+
+/// Longest pause between two events of a Win key that is still held: it repeats
+/// until another key is pressed, at most 2 s apart with accessibility filters.
+const WIN_REPEAT_GAP_MS: i32 = 3_000;
+/// Time a replayed Win down gets to show up in the system key state.
+const WIN_REPLAY_SETTLE_MS: i32 = 1_000;
+
+/// Whether the keyup of a buffered press never reached the hook: an elevated
+/// window or the secure desktop had the input by then, or the hook timed out.
+/// Nobody holds Win any more, so later keys must not be read as Win chords.
+/// `system_down` is the system's own state of the buffered side.
+#[must_use]
+pub fn win_press_lost(buffered: BufferedWinKey, system_down: bool, now: u32) -> bool {
+    let silent = now.wrapping_sub(buffered.last_seen).cast_signed();
+    if buffered.combo_seen {
+        !system_down && silent > WIN_REPLAY_SETTLE_MS
+    } else {
+        silent > WIN_REPEAT_GAP_MS
+    }
 }
 
 /// Decision of [`win_tap_decide`] for one keyboard-hook event.
@@ -761,6 +801,9 @@ pub struct WinTapContext {
     pub swallow_eligible: bool,
     pub debounce_allowed: bool,
     pub monitor: usize,
+    /// At a buffered keyup: the system already has this side down. Windows
+    /// ignores the swallow of a hook call that ran past its time limit.
+    pub system_down: bool,
 }
 
 /// One hook event handed to [`win_tap_decide`].
@@ -770,6 +813,8 @@ pub struct WinTapEvent {
     pub is_win: bool,
     pub is_key_down: bool,
     pub injected: bool,
+    /// System tick of the event.
+    pub time: u32,
     pub context: WinTapContext,
 }
 
@@ -791,11 +836,18 @@ pub fn win_tap_decide(state: &mut Option<BufferedWinKey>, event: WinTapEvent) ->
                     *state = None;
                     return WinTapAction::RecoverLostKeyUp;
                 }
+                buffered.last_seen = event.time;
+                *state = Some(buffered);
                 return WinTapAction::SwallowDown;
             }
             *state = None;
             if buffered.combo_seen {
                 return WinTapAction::PassUpAfterInject;
+            }
+            if event.context.system_down {
+                // The swallowed down reached the system after all. Its keyup
+                // must follow, or Win stays down for every later key.
+                return WinTapAction::Pass;
             }
             if event.context.debounce_allowed {
                 return WinTapAction::SwallowUpToggle;
@@ -809,6 +861,7 @@ pub fn win_tap_decide(state: &mut Option<BufferedWinKey>, event: WinTapEvent) ->
                 return WinTapAction::Pass;
             }
             buffered.combo_seen = true;
+            buffered.last_seen = event.time;
             *state = Some(buffered);
             return WinTapAction::InjectWinDown;
         }
@@ -819,24 +872,28 @@ pub fn win_tap_decide(state: &mut Option<BufferedWinKey>, event: WinTapEvent) ->
             vk_code: event.vk_code,
             monitor: event.context.monitor,
             combo_seen: false,
+            last_seen: event.time,
         });
         return WinTapAction::SwallowDown;
     }
     WinTapAction::Pass
 }
 
-/// Latch bit of one digit virtual key (`0` for anything else).
+pub(crate) const WIN_TRAY_FOCUS_KEY: u32 = 0x42; // B
+
+/// Latch bit for a digit or the tray focus key (`0` for other keys).
 #[must_use]
 pub const fn win_slot_latch_bit(vk_code: u32) -> u16 {
     if vk_code >= 0x30 && vk_code <= 0x39 {
         1 << (vk_code - 0x30)
+    } else if vk_code == WIN_TRAY_FOCUS_KEY {
+        1 << 10
     } else {
         0
     }
 }
 
-/// True when `vk_code` is an auto-repeat of a `Win+digit` press the hook
-/// already dispatched. `latch` is the bitmask of dispatched digits.
+/// True for auto-repeat of a `Win+digit` or `Win+B` press already dispatched.
 #[must_use]
 pub const fn win_slot_is_repeat(latch: u16, vk_code: u32) -> bool {
     latch & win_slot_latch_bit(vk_code) != 0
@@ -936,7 +993,7 @@ pub fn show_desktop_mode_change_needs_restore(
 
 /// Single decision table for the Win-key reveal and its grace window: a Win tap
 /// reveals the dock whenever the option is on. Fullscreen apps suppress the dock
-/// in *every* `AutoHideMode` — including the default `AutoHideMode::Disabled` —
+/// in *every* `AutoHideMode`, including the default `AutoHideMode::Disabled`,
 /// so the reveal must work there too. The mode stays in the signature so call
 /// sites stay explicit about the policy they gate.
 pub fn win_key_reveal_enabled(reveal_dock_on_win_key: bool, _auto_hide: AutoHideMode) -> bool {
@@ -1020,6 +1077,36 @@ pub fn appbar_position_flags(edge: DockEdge) -> u32 {
 #[cfg(test)]
 mod dock_axis_rtl_tests {
     use super::*;
+
+    #[test]
+    fn chip_points_count_from_the_physical_left_edge_in_both_directions() {
+        use opentaskbar_ui::direction::Direction;
+
+        // A 100 DIP chip at 2x near the start of a dock from 40 to 1040.
+        let (dock, chip, fit) = ((40.0, 1040.0), (60.0, 10.0, 260.0, 90.0), 2.0);
+        let point =
+            |axis, direction, pointer| chip_point_for(axis, direction, dock, chip, fit, pointer);
+        let horizontal = DockAxis::Horizontal;
+        assert_eq!(
+            point(horizontal, Direction::Ltr, (80.0, 50.0)),
+            ((10.0, 20.0), (100.0, 40.0))
+        );
+        // Right to left, the same chip is drawn from 820 to 1020.
+        assert_eq!(
+            point(horizontal, Direction::Rtl, (840.0, 50.0)),
+            ((10.0, 20.0), (100.0, 40.0))
+        );
+        assert_eq!(
+            point(horizontal, Direction::Rtl, (1020.0, 50.0)).0,
+            (100.0, 20.0)
+        );
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            assert_eq!(
+                point(DockAxis::Vertical, direction, (80.0, 50.0)).0,
+                (10.0, 20.0)
+            );
+        }
+    }
     use opentaskbar_ui::direction::Direction;
 
     #[test]

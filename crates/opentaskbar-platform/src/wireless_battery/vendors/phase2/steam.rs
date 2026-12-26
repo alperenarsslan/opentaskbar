@@ -3,7 +3,7 @@
 //! Implements wire specification §5.10 (3 `implement` entries; `28DE:1142` legacy 2015 dongle
 //! deferred):
 //! - STRICTLY LISTEN-ONLY: never writes (safe in `listen_only` mode).
-//! - Puck slots on interfaces `2, 3, 4, 5` (iface `6` is the puck itself — excluded).
+//! - Puck slots on interfaces `2, 3, 4, 5` (iface `6` is the puck itself, excluded).
 //! - Battery report `0x43` (`len >= 15`): `r[2]` percent (`0..=100`), `r[1]` state (`1` batt,
 //!   `2` chg, `4` done -> `charging=true, full=true`; `0`/`3` reject).
 //! - Retains last reading up to 30 min while connected; clears immediately on disconnect report

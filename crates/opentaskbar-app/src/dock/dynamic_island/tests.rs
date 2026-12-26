@@ -1127,6 +1127,33 @@ fn system_detail_layout_places_stats_net_audio_and_quick_controls_in_panel() {
 }
 
 #[test]
+fn system_slider_hover_uses_the_button_index_space() {
+    use crate::widgets::island_system::SystemSlider;
+
+    let sliders = [
+        IslandSliderLayout {
+            kind: SystemSlider::Volume,
+            label: (0.0, 0.0, 10.0, 10.0),
+            track: (10.0, 20.0, 100.0, 32.0),
+        },
+        IslandSliderLayout {
+            kind: SystemSlider::Brightness,
+            label: (0.0, 40.0, 10.0, 50.0),
+            track: (10.0, 60.0, 100.0, 72.0),
+        },
+    ];
+    // Sliders continue the button index space; the painter lights the hover
+    // outline on `layout.buttons.len() + slider index`, the same index the
+    // keyboard focus sets.
+    assert_eq!(system_slider_action_index(3, &sliders, 40.0, 26.0), Some(3));
+    assert_eq!(system_slider_action_index(3, &sliders, 6.0, 26.0), Some(3));
+    assert_eq!(system_slider_action_index(3, &sliders, 40.0, 66.0), Some(4));
+    // The gap between tracks and points outside every track hover nothing.
+    assert_eq!(system_slider_action_index(3, &sliders, 40.0, 45.0), None);
+    assert_eq!(system_slider_action_index(3, &sliders, 200.0, 26.0), None);
+}
+
+#[test]
 fn quick_settings_buttons_follow_reading_direction_in_action_order() {
     use opentaskbar_ui::direction::Direction;
 
@@ -1147,6 +1174,31 @@ fn quick_settings_buttons_follow_reading_direction_in_action_order() {
         assert!(rtl[4].0 > rtl[5].2);
         assert!(rtl[4].1 > rtl[0].3);
     }
+}
+
+#[test]
+fn pill_split_background_and_divider_survive_rtl_mirroring() {
+    // LTR: `main` sits left of `more`; the background spans both and the
+    // divider is the shared edge `more.0`.
+    let (whole, divider) = pill_split_rects((8.0, 0.0, 38.0, 26.0), (38.0, 0.0, 58.0, 26.0), false);
+    assert_eq!(whole, (8.0, 0.0, 58.0, 26.0));
+    assert_eq!(divider, 38.0);
+
+    // RTL: `quick_pill_layout` mirrors the rects so `more` sits left of
+    // `main`. The old `(main.0, more.2)` background collapsed to zero width
+    // (main.0 == more.2 == 222) and the divider landed on the outer edge
+    // (more.0 == 202); the bounding box and the `more.2` divider fix both.
+    let (whole, divider) =
+        pill_split_rects((222.0, 0.0, 252.0, 26.0), (202.0, 0.0, 222.0, 26.0), true);
+    assert_eq!(whole, (202.0, 0.0, 252.0, 26.0));
+    assert!(
+        whole.2 > whole.0,
+        "RTL background must keep a non-zero width"
+    );
+    assert_eq!(
+        divider, 222.0,
+        "divider must sit on the shared edge, not the outer edge"
+    );
 }
 
 #[test]

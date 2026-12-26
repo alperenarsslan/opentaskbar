@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use opentaskbar_core::dynamic_island::{self, WidgetPlacementTarget};
 use opentaskbar_core::i18n as loc;
-use opentaskbar_core::settings::DockSettings;
+use opentaskbar_core::settings::{DockSettings, IconStyle};
 use opentaskbar_platform::jumplist::broker::{
     JUMPLIST_ICON_WORKER_ACTIVE, JUMPLIST_SYNC_WAIT_BUDGET, jump_list_key,
     resolve_jump_list_bounded,
@@ -93,6 +93,8 @@ const APP_MENU_RESTORE: u32 = 2010;
 const APP_MENU_EDIT_GROUP: u32 = 2011;
 const APP_MENU_UNGROUP: u32 = 2012;
 const APP_MENU_OPEN_GROUP: u32 = 2013;
+const APP_MENU_ICON_STYLE_GLOBAL: u32 = 2100;
+const APP_MENU_ICON_STYLE_BASE: u32 = 2101;
 const APP_MENU_ADD_GROUP_BASE: u32 = 2600;
 const APP_MENU_ADD_GROUP_MAX: u32 = 5999;
 const JUMPLIST_ID_BASE: u32 = 2300;
@@ -466,6 +468,8 @@ pub enum AppContextAction {
     RenameGroup,
     /// Dissolves the clicked group while keeping its apps on the dock.
     Ungroup,
+    /// Sets or clears a per-app icon appearance override (`None` = use shared look).
+    SetIconStyle(Option<IconStyle>),
     Minimize,
     Restore,
     Close,
@@ -488,6 +492,17 @@ fn map_add_group_action(id: u32) -> Option<AppContextAction> {
     (APP_MENU_ADD_GROUP_BASE..=APP_MENU_ADD_GROUP_MAX)
         .contains(&id)
         .then(|| AppContextAction::AddToGroup((id - APP_MENU_ADD_GROUP_BASE) as usize))
+}
+
+fn map_icon_style_action(id: u32) -> Option<AppContextAction> {
+    if id == APP_MENU_ICON_STYLE_GLOBAL {
+        return Some(AppContextAction::SetIconStyle(None));
+    }
+    let idx = id.checked_sub(APP_MENU_ICON_STYLE_BASE)? as usize;
+    IconStyle::ALL
+        .get(idx)
+        .copied()
+        .map(|style| AppContextAction::SetIconStyle(Some(style)))
 }
 
 fn map_context_action(id: u32) -> ContextAction {
@@ -612,14 +627,14 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
             if active {
                 MenuEntry::with_shortcut(
                     MENU_PROFILE_APPLY_BASE + i as u32,
-                    MenuIcon::Layers,
+                    MenuIcon::Profile,
                     p.name.clone(),
                     loc::t(loc::Key::Active),
                 )
             } else {
                 MenuEntry::item(
                     MENU_PROFILE_APPLY_BASE + i as u32,
-                    MenuIcon::Layers,
+                    MenuIcon::Profile,
                     p.name.clone(),
                 )
             }
@@ -633,32 +648,30 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
         MenuIcon::Plus,
         s.profile_new,
     ));
-    if !settings.profiles.is_empty() {
-        let delete_items = settings
-            .profiles
-            .iter()
-            .take(MENU_PROFILE_LIMIT)
-            .enumerate()
-            .map(|(i, p)| {
-                let active = settings
-                    .active_profile
-                    .as_deref()
-                    .is_some_and(|a| a.eq_ignore_ascii_case(&p.name));
-                MenuEntry::Item {
-                    id: MENU_PROFILE_DELETE_BASE + i as u32,
-                    icon: MenuIcon::Trash,
-                    image: None,
-                    label: Cow::Owned(p.name.clone()),
-                    shortcut: active.then(|| Cow::Borrowed(loc::t(loc::Key::Active))),
-                    destructive: true,
-                }
-            })
-            .collect();
-        profile_items.push(MenuEntry::submenu(
-            MenuIcon::Trash,
-            loc::t(loc::Key::ProfileDelete),
-            delete_items,
-        ));
+    let mut removable = settings
+        .profiles
+        .iter()
+        .take(MENU_PROFILE_LIMIT)
+        .enumerate()
+        .filter(|(_, profile)| {
+            !settings
+                .active_profile
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&profile.name))
+        })
+        .peekable();
+    if removable.peek().is_some() {
+        profile_items.push(MenuEntry::Separator);
+        for (index, profile) in removable {
+            profile_items.push(MenuEntry::Item {
+                id: MENU_PROFILE_DELETE_BASE + index as u32,
+                icon: MenuIcon::Trash,
+                image: None,
+                label: Cow::Owned(profile.name.clone()),
+                shortcut: Some(Cow::Borrowed(loc::t(loc::Key::ProfileDelete))),
+                destructive: true,
+            });
+        }
     }
 
     let mut stack_items: Vec<MenuEntry> = settings
@@ -710,7 +723,7 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
         entries.push(MenuEntry::Separator);
     }
     entries.extend([
-        MenuEntry::submenu(MenuIcon::Layers, s.profiles, profile_items),
+        MenuEntry::submenu(MenuIcon::Profile, s.profiles, profile_items),
         MenuEntry::submenu(MenuIcon::Folder, s.folder_stacks, stack_items),
         MenuEntry::item(
             MENU_FOCUS_MODE,
@@ -721,32 +734,32 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
                 Cow::Borrowed(s.focus_mode)
             },
         ),
-        MenuEntry::submenu(MenuIcon::Layers, s.app_groups, {
-            let group_capacity = (MENU_GROUP_EDIT_MAX - MENU_GROUP_EDIT_BASE + 1) as usize;
-            let mut items: Vec<_> = settings
-                .app_groups
-                .iter()
-                .take(group_capacity)
-                .enumerate()
-                .map(|(index, group)| {
-                    MenuEntry::item(
-                        MENU_GROUP_EDIT_BASE + index as u32,
-                        MenuIcon::Layers,
-                        group.name.clone(),
-                    )
-                })
-                .collect();
-            if !items.is_empty() {
-                items.push(MenuEntry::Separator);
-            }
-            items.push(MenuEntry::item(
-                MENU_NEW_GROUP,
-                MenuIcon::Layers,
-                s.new_group,
-            ));
-            items
-        }),
-        MenuEntry::item(MENU_EDIT_DOCK, MenuIcon::Layers, s.dock_edit_enter),
+        if settings.app_groups.is_empty() {
+            MenuEntry::item(MENU_NEW_GROUP, MenuIcon::Plus, s.new_group)
+        } else {
+            MenuEntry::submenu(MenuIcon::Group, s.app_groups, {
+                let group_capacity = (MENU_GROUP_EDIT_MAX - MENU_GROUP_EDIT_BASE + 1) as usize;
+                let mut items: Vec<_> = settings
+                    .app_groups
+                    .iter()
+                    .take(group_capacity)
+                    .enumerate()
+                    .map(|(index, group)| {
+                        MenuEntry::item(
+                            MENU_GROUP_EDIT_BASE + index as u32,
+                            MenuIcon::Group,
+                            group.name.clone(),
+                        )
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    items.push(MenuEntry::Separator);
+                }
+                items.push(MenuEntry::item(MENU_NEW_GROUP, MenuIcon::Plus, s.new_group));
+                items
+            })
+        },
+        MenuEntry::item(MENU_EDIT_DOCK, MenuIcon::EditDock, s.dock_edit_enter),
         MenuEntry::item(MENU_SETTINGS, MenuIcon::Settings, s.settings),
     ]);
 
@@ -771,7 +784,7 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
             MenuIcon::Focus,
             loc::t("NotificationsDoNotDisturb"),
         ),
-        MenuEntry::item(MENU_TRAY_OVERFLOW, MenuIcon::Layers, s.windows_tray),
+        MenuEntry::item(MENU_TRAY_OVERFLOW, MenuIcon::Tray, s.windows_tray),
     ]);
 
     // Group 3: Windows Tools
@@ -842,7 +855,7 @@ pub fn show_start_context_menu(
         MenuEntry::item(MENU_TERMINAL_ADMIN, MenuIcon::Shield, s.open_terminal_admin),
         MenuEntry::Separator,
         MenuEntry::item(MENU_DEV_MGMT, MenuIcon::Settings, s.open_device_manager),
-        MenuEntry::item(MENU_DISK_MGMT, MenuIcon::Layers, s.open_disk_management),
+        MenuEntry::item(MENU_DISK_MGMT, MenuIcon::Drive, s.open_disk_management),
         MenuEntry::item(
             MENU_COMP_MGMT,
             MenuIcon::Monitor,
@@ -859,7 +872,7 @@ pub fn show_start_context_menu(
         ),
         MenuEntry::Separator,
         MenuEntry::with_shortcut(MENU_LOCK_PC, MenuIcon::Shield, s.lock_workstation, "Win+L"),
-        MenuEntry::item(MENU_SIGN_OUT, MenuIcon::ChevronRight, s.sign_out),
+        MenuEntry::item(MENU_SIGN_OUT, MenuIcon::SignOut, s.sign_out),
         MenuEntry::item(MENU_SLEEP_PC, MenuIcon::Power, s.sleep_computer),
         MenuEntry::item(MENU_RESTART_PC, MenuIcon::Refresh, s.restart_computer),
     ];
@@ -903,7 +916,7 @@ pub fn show_dock_context_menu_with_entries(
 ) -> (u32, ContextAction) {
     let entries = build_dock_menu_entries(settings, extra);
     // The modal menu pumps messages, so a reload can change `settings.profiles`
-    // before it returns. Snapshot the names the delete submenu displays first.
+    // before it returns. Snapshot the names the menu displays first.
     let delete_names: Vec<String> = settings
         .profiles
         .iter()
@@ -923,7 +936,7 @@ pub fn show_dock_context_menu_with_entries(
     (chosen, action)
 }
 
-/// Resolves a profile-delete menu id against the names the delete submenu displayed
+/// Resolves a profile-delete menu id against the names the menu displayed
 /// (snapshotted before the modal). A reload during the menu can therefore only make the
 /// action fail safely as `NotFound`, never delete a shifted neighbour; the confirmation
 /// dialog's reload is covered by `remove_profile`'s name re-resolution.
@@ -1162,11 +1175,15 @@ fn remap_app_native_entries(
 ///   app-specific native menu entries. Empty when the app exposes no custom
 ///   actions (no empty top area and no orphan divider).
 /// - Bottom (fixed, non-scrolling): OpenTaskbar standard actions in fixed order:
-///   1. New window
-///   2. Run as administrator
-///   3. Pin / Unpin
-///   4. Close window (when running)
-///   5. Terminate (when running)
+///   1. App groups submenu
+///   2. Icon look submenu (single apps only)
+///   3. New window
+///   4. Run as administrator
+///   5. Pin / Unpin
+///   6. Minimize / Restore (when running)
+///   7. Close window (when running)
+///   8. Terminate (when running)
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_app_context_menu_sections(
     jump_entries: Vec<MenuEntry>,
     native_entries: Vec<MenuEntry>,
@@ -1175,6 +1192,7 @@ pub(crate) fn build_app_context_menu_sections(
     minimized: bool,
     is_group: bool,
     groups: &[opentaskbar_core::settings::DockAppGroup],
+    icon_style: Option<IconStyle>,
 ) -> (Vec<MenuEntry>, Vec<MenuEntry>) {
     let mut top = Vec::new();
     for entry in jump_entries {
@@ -1242,8 +1260,43 @@ pub(crate) fn build_app_context_menu_sections(
         ));
         MenuEntry::submenu(MenuIcon::Layers, loc::t(loc::Key::AppGroups), group_items)
     };
-    let mut bottom = vec![
-        group_menu,
+    let mut bottom = Vec::with_capacity(8);
+    bottom.push(group_menu);
+    if !is_group {
+        let active_style = icon_style.map(IconStyle::resolved);
+        let global_text = loc::t("AppIconStyleUseGlobal");
+        let global_label = if active_style.is_none() {
+            Cow::Owned(format!("✓ {global_text}"))
+        } else {
+            Cow::Borrowed(global_text)
+        };
+        let mut style_items = Vec::with_capacity(IconStyle::ALL.len() + 2);
+        style_items.push(MenuEntry::item(
+            APP_MENU_ICON_STYLE_GLOBAL,
+            MenuIcon::Refresh,
+            global_label,
+        ));
+        style_items.push(MenuEntry::Separator);
+        for (idx, style) in IconStyle::ALL.iter().copied().enumerate() {
+            let text = loc::t(style.label_key());
+            let label = if active_style == Some(style) {
+                Cow::Owned(format!("✓ {text}"))
+            } else {
+                Cow::Borrowed(text)
+            };
+            style_items.push(MenuEntry::item(
+                APP_MENU_ICON_STYLE_BASE + idx as u32,
+                MenuIcon::None,
+                label,
+            ));
+        }
+        bottom.push(MenuEntry::submenu(
+            MenuIcon::Focus,
+            loc::t("IconStyleMenu"),
+            style_items,
+        ));
+    }
+    bottom.extend([
         MenuEntry::with_shortcut(
             APP_MENU_NEW_WINDOW,
             MenuIcon::Plus,
@@ -1265,7 +1318,7 @@ pub(crate) fn build_app_context_menu_sections(
                 loc::t(loc::Key::PinApplication)
             },
         ),
-    ];
+    ]);
     if running {
         if minimized {
             bottom.push(MenuEntry::item(
@@ -1295,6 +1348,13 @@ pub(crate) fn build_app_context_menu_sections(
     (top, bottom)
 }
 
+/// Drops "End task" for a window whose process must not be ended, such as a
+/// File Explorer window: it lives in the process that draws the desktop.
+fn remove_terminate_entry(entries: &mut Vec<MenuEntry>) {
+    entries
+        .retain(|entry| !matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_TERMINATE));
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_app_context_menu(
     hwnd: usize,
@@ -1303,9 +1363,11 @@ pub fn show_app_context_menu(
     app_launch_path: &str,
     pinned: bool,
     running: bool,
+    can_terminate: bool,
     is_group: bool,
     settings: &DockSettings,
     anchor: Option<crate::menu::MenuAnchor>,
+    icon_style: Option<IconStyle>,
 ) -> AppContextAction {
     // Keep the command map and session local to this popup, including cancellation.
     let mut jump_entries = Vec::new();
@@ -1392,7 +1454,7 @@ pub fn show_app_context_menu(
                 jump_entries.extend(items);
             } else {
                 jump_entries.push(MenuEntry::submenu(
-                    MenuIcon::Layers,
+                    MenuIcon::Folder,
                     group.title.clone(),
                     items,
                 ));
@@ -1419,7 +1481,7 @@ pub fn show_app_context_menu(
         // SAFETY: `IsIconic` safely inspects any HWND value.
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(w as HWND) != 0 }
     });
-    let (top_entries, bottom_entries) = build_app_context_menu_sections(
+    let (top_entries, mut bottom_entries) = build_app_context_menu_sections(
         jump_entries,
         native_entries,
         pinned,
@@ -1427,7 +1489,11 @@ pub fn show_app_context_menu(
         minimized,
         is_group,
         &settings.app_groups,
+        icon_style,
     );
+    if !can_terminate {
+        remove_terminate_entry(&mut bottom_entries);
+    }
 
     let icon_loader: Option<menu::MenuIconLoader> = if pending_jump_icons.is_empty() {
         None
@@ -1497,6 +1563,9 @@ pub fn show_app_context_menu(
         APP_MENU_EDIT_GROUP => AppContextAction::EditGroup,
         APP_MENU_RENAME_GROUP => AppContextAction::RenameGroup,
         APP_MENU_UNGROUP => AppContextAction::Ungroup,
+        id if map_icon_style_action(id).is_some() => {
+            map_icon_style_action(id).unwrap_or(AppContextAction::None)
+        }
         APP_MENU_MINIMIZE => AppContextAction::Minimize,
         APP_MENU_RESTORE => AppContextAction::Restore,
         APP_MENU_CLOSE => AppContextAction::Close,

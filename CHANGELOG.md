@@ -43,9 +43,83 @@ gated against it by `cargo xtask gate version`.
 - Show the dock over a fullscreen app again when the Windows key is pressed, and open the window switcher with `Win + Tab` even while the dock is still deciding what the Windows key press means.
 - Close Task View when the Windows key is pressed in it, then show the dock and its Start menu. Windows draws Task View above every other window, so both used to open unseen behind it.
 
+### Screen Time Icons Only look
+
+- Add a seventh Screen Time widget look, Icons Only, showing up to 3 overlapping top app icons with no duration text. When no app data or icons are available, the clock icon is shown instead. The tooltip and accessible name keep the total time. The six existing looks, their order and the default stay unchanged.
+
+### Dock glass controls
+
+- The blur, vibrancy, readability, grain, smart glass and dock opacity controls now affect the Thin Clear, Lens Edge and Light Frost dock looks too, while default values keep each look unchanged. Existing non-default slider values will now apply to clear docks after updating, and a dock opacity below 90% now softens the rim of clear looks slightly.
+- Controls that cannot affect the dock or any active glass surface in the current look or display state (non-glass dock background, Bare dock style, 100% opacity on Original glass, high contrast, turned-off transparency or energy saver, OLED glow reduction, no rim, Smart glass replacing readability, and cursor edge reflection when no active glass surface uses it) now explain why or are disabled instead of doing nothing.
+
+### Glass stability
+
+- The Light Frost, Thin Clear and Lens Edge dock looks no longer stack blurred copies of the desktop at the rim, which could crash the desktop compositor in 0.3.7 and 0.3.8.
+- Shutting down from a frozen or black screen no longer marks a new glass look as safe. The dock starts plain the next time instead of repeating the freeze.
+- With energy saver on or transparency effects off, glass keeps a solid enough body for its text. The dock, island and Settings follow the change while they run.
+- The original glass blurs the backdrop once instead of twice, which halves its blur work on the GPU.
+- Dragging a glass slider no longer makes the dock rebuild its glass effect up to 30 times a second.
+
+### Widget and menu updates
+
+- Light and dark flyouts keep readable backgrounds when glass is disabled or unavailable. Battery tabs no longer repeat the selected source.
+- Network panels omit unavailable totals and empty graphs. Market panels wait for usable history before drawing a line. Twitch and Kick distinguish setup, loading, unavailable counts and real zeros.
+- The clipboard chip shows a count without copied text. Task checkboxes reflect pending work, and period percentages use the same rounding on the dock and in details.
+- Notes now opens both text notes and checklists. Existing sticky note pins and files remain available without migration.
+- Brightness and power controls use simpler layouts. The battery preview respects missing hardware and network history starts with real samples.
+- Profiles can be removed from the profile menu after confirmation. The active profile is excluded. Empty app groups open the creation dialog directly.
+
+### Motion, app volume, look files and smart glass
+
+- Micro animations fade menus in and out and give notification badges a short motion when they appear, rise and clear. They follow the animation switch and the system's reduced-motion preference, and nothing runs while the dock is idle.
+- Change the volume of one app from its dock icon with Ctrl + wheel, or mute it with Ctrl + middle click. With the icon focused, Ctrl + Up, Ctrl + Down and Ctrl + M do the same. Only audio sessions that certainly belong to that app are touched; when one process serves several apps, nothing changes.
+- Export the look of the dock to a file and import one from someone else. The file holds visual preferences only; Settings lists every change before it is applied, and the import can be undone.
+- Smart glass adjusts the original glass to the brightness behind each pixel so text stays readable. High contrast and turned-off transparency keep their existing look.
+- Icons, badges and tray images are scaled several times faster with an identical result, and scaling no longer needs a temporary copy of the whole image.
+- The new effects and controls are off by default, and existing settings files keep their look.
+
+### Wi-Fi connections
+
+- Connecting to a Wi-Fi network from the dock now works for networks with a password, networks already saved on this PC, encrypted networks without a password and hidden networks.
+- The network row shows that a connection is being made and, if it fails, why: wrong password, out of range, no response, missing location permission or a sign-in only the system can complete.
+- A network joined while a wired connection is active is shown as connected.
+- An attempt ends after about a minute and stops at once when you pick another network or disconnect. A failed attempt leaves your saved networks as they were.
+
+### App icon looks
+
+- Choose how app icons are drawn on the dock: Original (default), Monochrome, Frosted glass, Liquid Glass, Neon, Round, Squircle or Minimal line. Any app can have its own look, from Settings or from its right-click menu, and can go back to the shared one.
+- Each icon is processed once in the background and kept in memory only. Nothing runs per frame, app files and shortcuts stay untouched, and high contrast always shows the original icons.
+
+### More interface fonts
+
+- The interface font list in Settings > Themes also offers 132 open source families from Google Fonts. A family is downloaded when you pick it, applies to Settings, the Dock, flyouts and menus without a restart, and works offline afterwards.
+- If a download fails, the current font stays in use and you can retry. Inter remains the default, and existing settings files keep their font.
+
+### Widget personalization
+
+- Choose which parts a widget chip shows (icon, label, value, graph) and in which order.
+- Let several widgets take turns in one place on the Dock, by time, mouse wheel or Page Up / Page Down.
+- Expand a chip with its details on hover or keyboard focus. On a full or vertical Dock the details appear in its tooltip instead.
+- The screenshot chip expands through a small arrow beside it and offers the last capture's name, copy and folder, so its capture buttons never move under the pointer.
+- Put the quick settings buttons in any order. Clicks, tooltips, looks and the keyboard follow it: Down enters the buttons, Left and Right walk them, Enter presses one and Up leaves.
+- Power mode, keep awake and Bluetooth battery chips keep their animations when their parts are rearranged.
+- Show a widget only while a condition holds, such as the battery below 30%, activity or a time of day.
+- Give a widget its own glass color and opacity.
+- Try ready-made gaming, work, minimal, streamer and developer profiles with a preview and undo that keeps your later edits. Accounts are never touched.
+- All of these are off by default, and existing settings files keep their look.
+
 ### Show Desktop
 
 - `Win + D` can now minimize and restore only one monitor at a time: keep the native Windows Show Desktop (default), target the monitor under the cursor, or target the active window's monitor. Each monitor keeps its own restore session, already-minimized windows are never touched, and the native behavior stays the default.
+
+### Clear glass
+
+- Themes > Dock offers three colourless looks for a glass Dock: Thin Clear, Lens Edge and Light Frost. Original stays the default, and existing settings keep their look.
+- With one of these looks selected, glass menus, their submenus and the glass Settings window use a readable frosted body. High contrast keeps the system colours, and the live backdrop is dropped when transparency effects are off or energy saver is on.
+
+### Wireless battery devices
+
+- Read the battery of more wireless mice, keyboards and headsets. Receivers that push their state are only listened to, and a device is queried only when its exact ID and collection have a documented protocol.
 
 ### Windows taskbar recovery
 
@@ -56,11 +130,21 @@ gated against it by `cargo xtask gate version`.
 - Re-assert the recorded taskbar state after the final restore reveal and invalidate the taskbar and its children, so a verified restore cannot leave a stale, unrendered bar.
 - Retain recovery state through failed shell operations and recheck it after final process exit.
 - Recover a dock whose UI remains unresponsive, and preserve newer dock sessions during recovery.
+- Place the Dock beside a native taskbar that stays visible instead of drawing over it, and move it back once the replacement is active.
+- Restoring the taskbar from Settings asks a running Dock to close first, so the taskbar is not hidden again at once.
 
 ### Dock interaction
 
+- Removing a widget from its right-click menu no longer blanks the other widgets until the next refresh. Chips that stay keep their painted surface.
+- Removing an extra weather, prayer time, repository, GitHub account or city chip from its right-click menu drops only that chip.
+- Removing the chip of an email account, from the menu or in edit mode, keeps the account connected. Turning the Email widget off and on brings the chip back; only Settings disconnects accounts.
+- Background Apps is a single icon grid without buttons below it. Hold `Ctrl` while right-clicking an icon to pin, close or end an app that has its own menu; the button's tooltip says so.
+- The line between pull request and issue counts is quieter. High contrast keeps it unchanged.
+- Labels use plain punctuation instead of em dashes, and missing values share one short dash.
 - Hover over a running app while dragging to activate its window. For apps with multiple windows, hover over a thumbnail to activate the selected window.
 - Dragging a widget from a Dock onto the Dynamic Island now works while the island rests hidden: it reveals on approach, stays open until the drop, and the drag activates on either axis.
+- Keep a loaded icon while a better source is still resolving, publish each icon as soon as it is ready and stop reloading failed icons on every poll.
+- Pick sharper window and file icons before falling back to a scaled one.
 
 ### Multi-monitor behavior
 
@@ -166,7 +250,7 @@ gated against it by `cargo xtask gate version`.
 
 - Removed the eight-step Getting Started onboarding guide, its first-run launch and Preferences replay entry. Older settings files discard the retired onboarding progress when loaded.
 - Removed the bundled file manager, per-monitor top bar and Wi-Fi panel, including their launch modes, settings toggles, dock menu entries and 50 panel-only locale keys. The Rust catalog gate is now **2407 keys** in each of 14 languages; the frozen reference snapshots are at 1134 keys.
-- Removed the remaining outdated documentation, history and source-path references. Documentation now describes the root workspace first — `Cargo.toml`, `crates/`, `scripts/` — alongside `docs/`, `resources/`, `packaging/`, `tests/` and `tools/`, plus the shared `%LOCALAPPDATA%\OpenTaskbar` data folder.
+- Removed the remaining outdated documentation, history and source-path references. Documentation now describes the root workspace first (`Cargo.toml`, `crates/`, `scripts/`), alongside `docs/`, `resources/`, `packaging/`, `tests/` and `tools/`, plus the shared `%LOCALAPPDATA%\OpenTaskbar` data folder.
 
 ### Repository and pipeline
 

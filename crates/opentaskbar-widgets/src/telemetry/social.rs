@@ -12,6 +12,8 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
+use opentaskbar_core::l10n_format;
+
 use crate::telemetry::{
     Arc, Duration, Instant, Mutex, has_dpapi_secret, http::winhttp_auth_json as winhttp_json, loc,
     read_dpapi_secret, spawn_named,
@@ -262,10 +264,13 @@ pub fn avatar_initials_from_handle(raw: &str) -> String {
 /// Formats a positive follower delta (e.g. `124` -> `Some("+124")`). Returns `None` for `<= 0`.
 #[must_use]
 pub fn format_social_delta(delta: i64) -> Option<String> {
-    if delta > 0 {
-        Some(format!("+{}", format_grouped_count(delta as u64)))
-    } else {
-        None
+    match delta {
+        0 => None,
+        delta => Some(format!(
+            "{}{}",
+            if delta > 0 { "+" } else { "-" },
+            format_grouped_count(delta.unsigned_abs())
+        )),
     }
 }
 
@@ -273,13 +278,9 @@ pub fn format_social_delta(delta: i64) -> Option<String> {
 #[must_use]
 pub fn format_social_compact_count_for_locale(count: u64, lang: &str) -> String {
     let is_tr = lang.eq_ignore_ascii_case("tr-TR") || lang.starts_with("tr");
-    let use_comma_decimal = is_tr
-        || matches!(
-            lang.get(..2).unwrap_or("").to_ascii_lowercase().as_str(),
-            "de" | "es" | "fr" | "it" | "nl" | "pl" | "pt" | "ru" | "uk"
-        );
+    let use_comma_decimal = l10n_format::number_symbols(lang).decimal == ',';
     let (k_suffix, m_suffix, b_suffix) = if is_tr {
-        ("B", "Mn", "Mr")
+        (" B", " Mn", " Mr")
     } else {
         ("K", "M", "B")
     };
@@ -318,11 +319,7 @@ pub fn format_social_compact_count_for_locale(count: u64, lang: &str) -> String 
 /// Locale-aware integer grouping (e.g. `48.240` in `tr-TR`/`de-DE`, `48,240` in `en-US`).
 #[must_use]
 pub fn format_grouped_count_for_locale(count: u64, lang: &str) -> String {
-    let sep = match lang.get(..2).unwrap_or("").to_ascii_lowercase().as_str() {
-        "tr" | "de" | "es" | "it" | "nl" | "pt" => '.',
-        "fr" | "pl" | "ru" | "uk" => '\u{00A0}',
-        _ => ',',
-    };
+    let sep = l10n_format::number_symbols(lang).group;
     let digits = count.to_string();
     let len = digits.len();
     if len <= 3 {
@@ -356,36 +353,11 @@ pub fn social_is_configured(widget_id: &str, target_id: &str) -> bool {
 }
 
 /// Formats a follower/subscriber/view count in compact chip form (e.g. `950`, `12.4K`, `1.2M`, `3.4B`).
+/// Compact social count in the active locale. YouTube subscriber/view counts
+/// used to bypass the locale-aware formatter and mix separators with the other
+/// social chips, so this now delegates to it instead of hardcoding `.`/K/M/B.
 pub fn format_social_compact_count(count: u64) -> String {
-    if count < 1_000 {
-        return count.to_string();
-    }
-    if count < 1_000_000 {
-        let tenths = count.saturating_add(50) / 100;
-        if tenths >= 10_000 {
-            return "1M".to_owned();
-        }
-        return format_tenths_with_suffix(tenths, 'K');
-    }
-    if count < 1_000_000_000 {
-        let tenths = count.saturating_add(50_000) / 100_000;
-        if tenths >= 10_000 {
-            return "1B".to_owned();
-        }
-        return format_tenths_with_suffix(tenths, 'M');
-    }
-    let tenths = count.saturating_add(50_000_000) / 100_000_000;
-    format_tenths_with_suffix(tenths, 'B')
-}
-
-fn format_tenths_with_suffix(tenths: u64, suffix: char) -> String {
-    let whole = tenths / 10;
-    let frac = tenths % 10;
-    if frac == 0 {
-        format!("{whole}{suffix}")
-    } else {
-        format!("{whole}.{frac}{suffix}")
-    }
+    format_social_compact_count_for_locale(count, loc::language())
 }
 
 /// Formats an integer count with ASCII comma thousands grouping (e.g. `12,450`, `1,234,567`).
@@ -751,7 +723,7 @@ pub fn test_social_connection(widget_id: &str, target_id: &str) -> (bool, String
             match fetch_youtube_stats(target_id, &key) {
                 Ok(stats) => {
                     let count = if stats.hidden_subscriber_count {
-                        "—".to_owned()
+                        "–".to_owned()
                     } else {
                         format_social_compact_count(stats.subscriber_count)
                     };
@@ -1031,9 +1003,15 @@ fn apply_follower_result(
         if stats.delta_24h.is_none()
             && let Some(prev) = prev_followers
         {
-            let diff = stats.followers.saturating_sub(prev);
-            if diff > 0 {
-                stats.delta_24h = i64::try_from(diff).ok();
+            // A signed difference so a loss is recorded too, not just a gain;
+            // `saturating_sub` on the raw u64 would silently drop every drop.
+            let diff = i64::try_from(stats.followers).ok().and_then(|now| {
+                i64::try_from(prev)
+                    .ok()
+                    .map(|before| now.saturating_sub(before))
+            });
+            if diff.is_some_and(|d| d != 0) {
+                stats.delta_24h = diff;
             }
         }
         stats

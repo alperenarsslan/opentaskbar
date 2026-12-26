@@ -225,8 +225,9 @@ fn start_press_avoids_sync_process_scan_and_capture_loss_clears_pressed_shell() 
         .nth(1)
         .expect("DwmFlush check in dock-vsync");
     assert!(
-        vsync.contains("Duration::from_millis(16)"),
-        "dock-vsync must sleep when DwmFlush fails or returns immediately"
+        vsync.contains("sleep_duration(hr, flush_start.elapsed())")
+            && producer.contains("VBLANK_FALLBACK_SLEEP: Duration = Duration::from_millis(16)"),
+        "dock-vsync must sleep via VblankBackoff when DwmFlush fails or stalls"
     );
 }
 

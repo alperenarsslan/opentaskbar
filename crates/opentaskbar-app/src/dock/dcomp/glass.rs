@@ -30,7 +30,7 @@ pub(crate) const GLASS_LIGHT_FADE: ScalarSpringParams =
 /// cursor edge light). The position channels are stepped once per frame
 /// (pointer-driven, so the compositor cannot predict them); the intensity
 /// channel is the `Gentle` hover-exit fade. A settled light reports no
-/// motion, which parks the frame producer — strict 0 FPS idle. Applying the
+/// motion, which parks the frame producer, strict 0 FPS idle. Applying the
 /// state only moves the light's `Offset`/`Intensity` composition properties:
 /// the sheen itself is never re-rasterized per frame.
 #[derive(Clone, Copy, Debug)]
@@ -274,6 +274,10 @@ impl DcompEngine {
             Ok(dc) => dc,
             Err(error) => {
                 self.note_failure(&error);
+                log_graphics_error(
+                    "DirectComposition BeginDraw failed",
+                    format_args!("({w}x{h}): {error}"),
+                );
                 return Err(error);
             }
         };
@@ -291,13 +295,21 @@ impl DcompEngine {
             }));
         }
         let draw_res = draw_fn(&dc, w as f32, h as f32);
+        if let Err(ref err) = draw_res {
+            self.note_failure(err);
+            log_graphics_error(
+                "DirectComposition surface draw failed",
+                format_args!("({w}x{h}): {err}"),
+            );
+        }
         let end_res = unsafe { surface.EndDraw() };
         record(Counter::SurfaceRepainted);
         if let Err(ref err) = end_res {
             self.note_failure(err);
-            opentaskbar_core::log::error(format!(
-                "DirectComposition EndDraw failed ({w}x{h}): {err}"
-            ));
+            log_graphics_error(
+                "DirectComposition EndDraw failed",
+                format_args!("({w}x{h}): {err}"),
+            );
         }
         draw_res?;
         end_res
@@ -883,13 +895,12 @@ impl DcompEngine {
                 px[2] = ((u16::from(px[2]) * a + 127) / 255) as u8;
             }
         }
-        self.create_premultiplied_bitmap_surface(
-            &premul,
-            raw.width.max(1),
-            raw.height.max(1),
-            out_w.max(1),
-            out_h.max(1),
-        )
+        let source = (raw.width.max(1), raw.height.max(1));
+        let out = (out_w.max(1), out_h.max(1));
+        if let Some(filtered) = shrink_premultiplied(&premul, source, out) {
+            return self.create_premultiplied_bitmap_surface(&filtered, out.0, out.1, out.0, out.1);
+        }
+        self.create_premultiplied_bitmap_surface(&premul, source.0, source.1, out.0, out.1)
     }
 
     /// Silhouette halo surface for a glyph icon: the icon's alpha shape
@@ -1371,10 +1382,92 @@ impl PillPaint {
     }
 }
 
+/// Filters premultiplied BGRA artwork down to `out` before it is drawn 1:1.
+///
+/// The bitmap draw samples linearly without mipmaps, so shrinking a badge or a
+/// live tray icon there drops source pixels. Returns `None` when nothing
+/// shrinks, or for a buffer that does not match its size.
+fn shrink_premultiplied(premul: &[u8], source: (u32, u32), out: (u32, u32)) -> Option<Vec<u8>> {
+    if out.0 > source.0 || out.1 > source.1 || out == source {
+        return None;
+    }
+    // Every channel is filtered alike, so the BGRA order does not matter here.
+    let mut pixels = opentaskbar_platform::icon_resample::resize_lanczos3(
+        premul,
+        source.0 as usize,
+        source,
+        out,
+    )?;
+    // The filter overshoots at hard edges; premultiplied colour never exceeds alpha.
+    for px in pixels.as_chunks_mut::<4>().0 {
+        let alpha = px[3];
+        for channel in &mut px[..3] {
+            *channel = (*channel).min(alpha);
+        }
+    }
+    Some(pixels)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use opentaskbar_platform::icon_cache::GlyphTone;
+
+    #[test]
+    fn shrinking_artwork_keeps_every_source_column() {
+        // One opaque white column in every fourth, 64 px down to 16: each output
+        // pixel covers exactly one of them. Linear sampling alone reads two of
+        // the four source columns and loses the stroke or doubles it.
+        let source = 64_u32;
+        let mut premul = vec![0u8; (source * source * 4) as usize];
+        for (index, px) in premul.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if (index as u32 % source).is_multiple_of(4) {
+                *px = [255; 4];
+            }
+        }
+        let out = shrink_premultiplied(&premul, (source, source), (16, 16)).expect("shrinks");
+        assert_eq!(out.len(), 16 * 16 * 4);
+        for x in 4..12 {
+            let alpha = out[(8 * 16 + x) * 4 + 3];
+            assert!(
+                (48..=80).contains(&alpha),
+                "column {x} must keep a quarter of the stroke, got {alpha}"
+            );
+        }
+    }
+
+    #[test]
+    fn shrinking_artwork_stays_premultiplied() {
+        // Red tile on a transparent ground: hard edges make the filter overshoot.
+        let source = 48_u32;
+        let mut premul = vec![0u8; (source * source * 4) as usize];
+        for (index, px) in premul.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (index as u32 % source, index as u32 / source);
+            if (12..36).contains(&x) && (12..36).contains(&y) {
+                *px = [0, 0, 255, 255];
+            }
+        }
+        let out = shrink_premultiplied(&premul, (source, source), (18, 18)).expect("shrinks");
+        assert!(
+            out.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[..3].iter().all(|channel| *channel <= px[3]))
+        );
+        assert_eq!(out[(9 * 18 + 9) * 4..][..4], [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn artwork_is_prefiltered_only_when_it_shrinks() {
+        let premul = vec![255u8; 16 * 16 * 4];
+        assert!(shrink_premultiplied(&premul, (16, 16), (16, 16)).is_none());
+        assert!(shrink_premultiplied(&premul, (16, 16), (24, 24)).is_none());
+        assert!(shrink_premultiplied(&premul, (16, 16), (8, 24)).is_none());
+        assert!(
+            shrink_premultiplied(&premul, (32, 32), (16, 16)).is_none(),
+            "a short buffer is left to the upload check"
+        );
+    }
 
     #[test]
     fn glyph_halo_only_when_glyph_fights_the_pill_tone() {

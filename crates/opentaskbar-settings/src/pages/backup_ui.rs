@@ -217,7 +217,7 @@ impl SettingsView {
                                 .settings
                                 .as_ref()
                                 .map(|s| s.weather_city.as_str())
-                                .unwrap_or("—"),
+                                .unwrap_or("–"),
                         ]),
                     ))
                     .into_any_element(),

@@ -4,6 +4,7 @@
     clippy::duration_suboptimal_units,
     clippy::redundant_closure_for_method_calls
 )]
+use super::calendar::{CalendarPage, FIRST_CELL, LAST_CELL};
 use super::spec::AnalyticsFlyoutView;
 use crate::notifications::{self, NotificationPanel};
 use crate::*;
@@ -271,13 +272,13 @@ struct QuickNetworkSnapshot {
     wifi_password_target: Option<String>,
     /// Last committed password text for `wifi_password_target`; the inline
     /// Connect button connects with it (Enter/click-away only store it).
-    wifi_password_value: String,
+    wifi_password_value: quick_network::WifiPassword,
+    /// Progress or result of the last join, shown on the row it belongs to.
+    wifi_status: Option<QuickWifiStatus>,
     /// Committed SSID text for a hidden-network prompt (empty-SSID target).
     wifi_hidden_ssid_value: String,
     refreshed: Option<Instant>,
     bluetooth_refreshed: Option<Instant>,
-    /// A connect or disconnect Windows is still carrying out, shown on its row.
-    wifi_busy: Option<WifiBusy>,
     /// A Bluetooth audio connect or disconnect still waiting for Windows to confirm it.
     bluetooth_busy: Option<BluetoothBusy>,
 }
@@ -288,11 +289,90 @@ struct BluetoothBusy {
     command: BluetoothAudioCommand,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum WifiBusy {
-    /// Joining the row with this SSID (empty for the hidden-network row).
-    Connecting(String),
-    Disconnecting,
+struct QuickWifiStatus {
+    /// Key of the row that was joined, like `expanded_wifi`.
+    row: String,
+    text: loc::Key,
+}
+
+impl QuickWifiStatus {
+    fn in_progress(&self) -> bool {
+        matches!(
+            self.text,
+            loc::Key::EmailConnecting | loc::Key::QuickWiFiDisconnecting
+        )
+    }
+}
+
+impl QuickNetworkSnapshot {
+    /// Closes the open Wi-Fi row and wipes what was typed there. A running join
+    /// keeps its status.
+    fn collapse_wifi(&mut self) {
+        self.expanded_wifi = None;
+        self.wifi_password_target = None;
+        self.wifi_password_value.clear();
+        self.wifi_hidden_ssid_value.clear();
+        self.wifi_status.take_if(|status| !status.in_progress());
+    }
+
+    /// After the radio was switched: ends a running join and shows no network as
+    /// connected until the next scan.
+    fn reset_wifi_connection(&mut self) {
+        next_quick_wifi_request();
+        self.wifi_status = None;
+        self.collapse_wifi();
+        mark_disconnected(&mut self.wifi);
+    }
+
+    fn toggle_wifi_row(&mut self, index: usize) {
+        let Some(network) = self.wifi.get(index).cloned() else {
+            return;
+        };
+        let was_expanded = self.expanded_wifi.as_deref() == Some(network.ssid.as_str());
+        self.collapse_wifi();
+        if was_expanded {
+            return;
+        }
+        let asks_password = !network.connected
+            && (network.hidden || network.sign_in == quick_network::WifiSignIn::Password);
+        self.wifi_password_target = asks_password.then(|| network.ssid.clone());
+        self.expanded_wifi = Some(network.ssid);
+    }
+
+    /// Reopens the prompt of a failed join with what the user typed, unless they
+    /// have moved on to another row or typed something new since.
+    fn reopen_wifi_prompt(
+        &mut self,
+        row: String,
+        password: quick_network::WifiPassword,
+        hidden_ssid: Option<String>,
+    ) {
+        if self.expanded_wifi.as_ref().is_some_and(|open| *open != row)
+            || !self.wifi_password_value.is_empty()
+        {
+            return;
+        }
+        self.wifi_password_target = Some(row.clone());
+        self.expanded_wifi = Some(row);
+        self.wifi_password_value = password;
+        self.wifi_hidden_ssid_value = hidden_ssid.unwrap_or_default();
+    }
+
+    /// Returns whether the list on screen changed.
+    fn store_wifi_scan(&mut self, scan: quick_network::WifiScan) -> bool {
+        let denied = scan.access == quick_network::WifiAccess::Denied;
+        let mut changed = self.wifi_access_denied != denied;
+        // The list can come back empty right after a join; keep the known one.
+        if !scan.networks.is_empty() || denied {
+            changed |= self.wifi != scan.networks;
+            self.wifi = scan.networks;
+        }
+        self.wifi_access_denied = denied;
+        self.loading = false;
+        self.scanned = true;
+        self.refreshed = Some(Instant::now());
+        changed
+    }
 }
 
 fn quick_network_snapshot() -> &'static Mutex<QuickNetworkSnapshot> {
@@ -305,7 +385,7 @@ fn quick_network_snapshot() -> &'static Mutex<QuickNetworkSnapshot> {
 /// the same canonical `bt:<MAC12>` (surviving different friendly names), falling back
 /// to an exact name match and then the cleaned-name substring heuristic. Only
 /// verified-live rows show a battery; a stale or disconnected row (or an unknown
-/// level) leaves `battery: None` — never a made-up `0`.
+/// level) leaves `battery: None`, never a made-up `0`.
 fn quick_bluetooth_rows(
     peers: Vec<quick_network::BluetoothPeer>,
     battery: &[telemetry::BluetoothBatteryDevice],
@@ -413,20 +493,20 @@ fn start_quick_wifi_scan(wifi_silent: bool) {
         .name("opentaskbar-quick-network".to_owned())
         .spawn(move || {
             show_cached_wifi_while_scanning();
-            let scan = quick_network::scan_wifi();
+            let scan = loop {
+                let request = QUICK_WIFI_REQUEST.load(Ordering::Acquire);
+                let scan = quick_network::scan_wifi();
+                // A scan that overlapped a connect, disconnect or radio toggle
+                // describes the state before it.
+                if QUICK_WIFI_REQUEST.load(Ordering::Acquire) == request {
+                    break scan;
+                }
+            };
             let (handle, changed) = {
                 let mut state = quick_network_snapshot()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let changed = state.wifi != scan.networks
-                    || state.wifi_access_denied
-                        != (scan.access == quick_network::WifiAccess::Denied);
-                state.wifi = scan.networks;
-                state.wifi_access_denied = scan.access == quick_network::WifiAccess::Denied;
-                state.loading = false;
-                state.scanned = true;
-                state.refreshed = Some(Instant::now());
-                (state.update.clone(), changed)
+                (state.update.clone(), state.store_wifi_scan(scan))
             };
             QUICK_NETWORK_SCANNING.store(false, Ordering::SeqCst);
             if let Some(update) = handle
@@ -505,6 +585,8 @@ fn keep_quick_list_fresh(
                     return;
                 }
                 match list {
+                    // A scan would disturb a join, which refreshes the list itself.
+                    QuickList::Wifi if quick_wifi_changing() => {}
                     QuickList::Wifi => start_quick_wifi_scan(true),
                     QuickList::Bluetooth => {
                         start_quick_bluetooth_scan(bt_live_battery.clone(), true);
@@ -533,6 +615,7 @@ fn start_quick_network_scan(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.update = Some(update);
         state.message = None;
+        state.collapse_wifi();
         if state.refreshed.is_none() {
             state.loading = true;
         }
@@ -627,100 +710,323 @@ fn start_quick_bluetooth_scan(
     }
 }
 
+/// Bumped under the snapshot lock by every connect, disconnect and radio toggle,
+/// so only the newest request may finish and report.
+static QUICK_WIFI_REQUEST: AtomicU64 = AtomicU64::new(0);
+/// Held while the system is asked to join or leave, so requests cannot overlap.
+static QUICK_WIFI_TURN: Mutex<()> = Mutex::new(());
+
+/// Whether Windows is still carrying out a connect or disconnect.
+fn quick_wifi_changing() -> bool {
+    quick_network_snapshot()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .wifi_status
+        .as_ref()
+        .is_some_and(QuickWifiStatus::in_progress)
+}
+
+fn next_quick_wifi_request() -> u64 {
+    QUICK_WIFI_REQUEST.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+/// What a click on Connect does with the open Wi-Fi row.
+#[derive(Debug, PartialEq, Eq)]
+enum QuickWifiClick<'a> {
+    Nothing,
+    /// A hidden network cannot be joined without its name.
+    NameRequired,
+    Connect {
+        ssid: &'a str,
+        hidden: bool,
+    },
+}
+
+/// An empty password is not a reason to do nothing: the network may be saved on
+/// this PC, and otherwise the join reports that a password is needed.
+fn quick_wifi_click<'a>(row: Option<&'a str>, hidden_ssid: &'a str) -> QuickWifiClick<'a> {
+    match row {
+        None => QuickWifiClick::Nothing,
+        Some(row) if !row.trim().is_empty() => QuickWifiClick::Connect {
+            ssid: row,
+            hidden: false,
+        },
+        Some(_) if hidden_ssid.trim().is_empty() => QuickWifiClick::NameRequired,
+        Some(_) => QuickWifiClick::Connect {
+            ssid: hidden_ssid,
+            hidden: true,
+        },
+    }
+}
+
+/// How the picker answers a finished join.
+#[derive(Debug, PartialEq, Eq)]
+struct QuickWifiFeedback {
+    text: Option<loc::Key>,
+    /// Reopen the prompt under the row.
+    prompt: bool,
+    /// Hand over to the system network list, which has every sign-in method.
+    system_picker: bool,
+}
+
+/// `typed` means the user entered a password or a hidden network name.
+const fn quick_wifi_feedback(
+    outcome: quick_network::WifiConnectOutcome,
+    typed: bool,
+) -> QuickWifiFeedback {
+    use quick_network::WifiConnectOutcome;
+    let (text, prompt, system_picker) = match outcome {
+        WifiConnectOutcome::Connected | WifiConnectOutcome::Superseded => (None, false, false),
+        WifiConnectOutcome::WrongPassword => (Some(loc::Key::QuickWiFiWrongPassword), true, false),
+        WifiConnectOutcome::PasswordRequired => {
+            (Some(loc::Key::QuickWiFiPasswordRequired), true, false)
+        }
+        WifiConnectOutcome::NotFound => (Some(loc::Key::QuickWiFiNotInRange), typed, false),
+        WifiConnectOutcome::TimedOut => (Some(loc::Key::QuickWiFiTimedOut), typed, false),
+        WifiConnectOutcome::LocationDenied => {
+            (Some(loc::Key::QuickWifiLocationRequired), false, false)
+        }
+        WifiConnectOutcome::Unsupported => {
+            (Some(loc::Key::QuickWiFiSignInUnsupported), false, true)
+        }
+        WifiConnectOutcome::Unavailable => (Some(loc::Key::QuickUnavailable), typed, !typed),
+        WifiConnectOutcome::Blocked | WifiConnectOutcome::Failed => {
+            (Some(loc::Key::QuickWiFiConnectFailed), typed, !typed)
+        }
+    };
+    QuickWifiFeedback {
+        text,
+        prompt,
+        system_picker,
+    }
+}
+
+/// Handles the inline Connect button of the open Wi-Fi row.
+fn quick_wifi_connect_clicked(update: &flyout::LiveUpdateHandle) {
+    let mut state = quick_network_snapshot()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let row = state
+        .wifi_password_target
+        .clone()
+        .or_else(|| state.expanded_wifi.clone());
+    let (ssid, hidden) = match quick_wifi_click(row.as_deref(), &state.wifi_hidden_ssid_value) {
+        QuickWifiClick::Nothing => return,
+        QuickWifiClick::NameRequired => {
+            state.wifi_status = row.map(|row| QuickWifiStatus {
+                row,
+                text: loc::Key::QuickWiFiNameRequired,
+            });
+            return;
+        }
+        QuickWifiClick::Connect { ssid, hidden } => (ssid.to_owned(), hidden),
+    };
+    let password = std::mem::take(&mut state.wifi_password_value);
+    state.collapse_wifi();
+    drop(state);
+    start_quick_wifi_connect(
+        row.unwrap_or_default(),
+        ssid,
+        password,
+        hidden,
+        update.clone(),
+    );
+}
+
 fn start_quick_wifi_connect(
+    row: String,
     ssid: String,
-    password: Option<String>,
+    password: quick_network::WifiPassword,
     hidden: bool,
     update: flyout::LiveUpdateHandle,
 ) {
-    let row_key = if hidden { String::new() } else { ssid.clone() };
-    if !begin_wifi_change(WifiBusy::Connecting(row_key.clone()), update) {
-        return;
-    }
+    let request = {
+        let mut state = quick_network_snapshot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Under the lock, so an older request cannot replace this status.
+        let request = next_quick_wifi_request();
+        state.message = None;
+        state.update = Some(update);
+        state.wifi_status = Some(QuickWifiStatus {
+            row: row.clone(),
+            text: loc::Key::EmailConnecting,
+        });
+        drop(state);
+        request
+    };
     let spawned = std::thread::Builder::new()
         .name("opentaskbar-quick-wifi".to_owned())
         .spawn(move || {
-            let connected = if hidden {
-                quick_network::connect_wifi_hidden(&ssid, password.as_deref().unwrap_or(""))
-            } else {
-                quick_network::connect_wifi_with_password(&ssid, password.as_deref())
+            let superseded = move || QUICK_WIFI_REQUEST.load(Ordering::Acquire) != request;
+            let outcome = {
+                let _turn = QUICK_WIFI_TURN
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if superseded() {
+                    return;
+                }
+                quick_network::connect_wifi(
+                    &quick_network::WifiConnectRequest {
+                        ssid: &ssid,
+                        password: &password,
+                        hidden,
+                    },
+                    &superseded,
+                )
             };
-            let mut open_windows_picker = false;
+            let connected = outcome == quick_network::WifiConnectOutcome::Connected;
+            let joined = connected.then(|| ssid.clone());
+            let feedback = quick_wifi_feedback(outcome, hidden || !password.is_empty());
             let update = {
                 let mut state = quick_network_snapshot()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.wifi_busy = None;
-                if connected {
-                    // Show the result now; the refresh below brings the rest in line.
-                    for network in &mut state.wifi {
-                        network.connected = !hidden && network.ssid == ssid;
-                        network.saved |= network.connected;
-                    }
-                } else if password.is_some()
-                    || hidden
-                    || state
-                        .wifi
-                        .iter()
-                        .any(|network| network.ssid == ssid && network.secured)
-                {
-                    // A wrong or outdated password: ask for it under the same row.
-                    state.wifi_password_target = Some(row_key);
-                    state.wifi_password_value = password.unwrap_or_default();
-                    if hidden {
-                        state.wifi_hidden_ssid_value = ssid;
-                    }
-                    state.message = Some(loc::t("QuickWiFiConnectFailed").to_owned());
-                } else {
-                    // Keep the cached list: opening the Windows network flyout must
-                    // not erase the row the user just clicked.
-                    open_windows_picker = true;
-                    state.message = Some(loc::t("QuickChangeFailed").to_owned());
+                if superseded() {
+                    return;
                 }
-                state.update.clone()
+                state.wifi_status = feedback.text.map(|text| QuickWifiStatus {
+                    row: row.clone(),
+                    text,
+                });
+                if let Some(joined) = &joined {
+                    mark_joined(&mut state.wifi, joined);
+                }
+                let update = state.update.clone().filter(|update| !update.is_closed());
+                // A closed flyout must not keep the password around.
+                if feedback.prompt && update.is_some() {
+                    state.reopen_wifi_prompt(row, password, hidden.then_some(ssid));
+                } else {
+                    drop(password);
+                }
+                drop(state);
+                update
             };
-            if open_windows_picker {
-                pins::launch("ms-availablenetworks:".to_owned());
-            }
             if let Some(update) = update {
                 update.notify();
+                if feedback.system_picker {
+                    pins::launch("ms-availablenetworks:".to_owned());
+                }
             }
-            start_quick_wifi_scan(true);
+            if let Some(joined) = joined {
+                let mut scan = quick_network::scan_wifi();
+                // The connection profile can lag behind a join that just ended.
+                mark_joined(&mut scan.networks, &joined);
+                refresh_quick_wifi(scan, request);
+            }
         });
-    if let Err(error) = spawned {
-        end_wifi_change_unstarted(&error);
+    if spawned.is_err() {
+        let mut state = quick_network_snapshot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(status) = &mut state.wifi_status {
+            status.text = loc::Key::QuickWiFiConnectFailed;
+        }
+    }
+}
+
+/// Shows `ssid` as the connected network, if it is listed.
+fn mark_joined(networks: &mut [quick_network::WifiNetwork], ssid: &str) {
+    if !networks
+        .iter()
+        .any(|network| !network.hidden && network.ssid == ssid)
+    {
+        return;
+    }
+    for network in networks {
+        network.connected = !network.hidden && network.ssid == ssid;
+    }
+}
+
+fn mark_disconnected(networks: &mut [quick_network::WifiNetwork]) {
+    for network in networks {
+        network.connected = false;
+    }
+}
+
+/// Stores a scan that followed `request` and repaints, unless a newer request
+/// has changed the connection since.
+fn refresh_quick_wifi(scan: quick_network::WifiScan, request: u64) {
+    let update = {
+        let mut state = quick_network_snapshot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if QUICK_WIFI_REQUEST.load(Ordering::Acquire) != request {
+            return;
+        }
+        state.store_wifi_scan(scan);
+        state.update.clone()
+    };
+    if let Some(update) = update {
+        update.notify();
     }
 }
 
 fn start_quick_wifi_disconnect(update: flyout::LiveUpdateHandle) {
-    if !begin_wifi_change(WifiBusy::Disconnecting, update) {
-        return;
-    }
+    let request = {
+        let mut state = quick_network_snapshot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let request = next_quick_wifi_request();
+        state.message = None;
+        state.expanded_wifi = None;
+        state.wifi_status = state
+            .wifi
+            .iter()
+            .find(|network| network.connected)
+            .map(|network| QuickWifiStatus {
+                row: network.ssid.clone(),
+                text: loc::Key::QuickWiFiDisconnecting,
+            });
+        state.update = Some(update);
+        drop(state);
+        request
+    };
     let spawned = std::thread::Builder::new()
         .name("opentaskbar-quick-wifi-disc".to_owned())
         .spawn(move || {
-            let disconnected = quick_network::disconnect_wifi();
+            let disconnected = {
+                let _turn = QUICK_WIFI_TURN
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if QUICK_WIFI_REQUEST.load(Ordering::Acquire) != request {
+                    return;
+                }
+                quick_network::disconnect_wifi()
+            };
             let update = {
                 let mut state = quick_network_snapshot()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.wifi_busy = None;
+                if QUICK_WIFI_REQUEST.load(Ordering::Acquire) != request {
+                    return;
+                }
+                state.wifi_status = None;
                 if disconnected {
-                    for network in &mut state.wifi {
-                        network.connected = false;
-                    }
+                    // Show the result now; the scan below brings the rest in line.
+                    mark_disconnected(&mut state.wifi);
                 } else {
-                    state.message = Some(loc::t("QuickChangeFailed").to_owned());
+                    state.message = Some(loc::t(loc::Key::QuickChangeFailed).to_owned());
                 }
                 state.update.clone()
             };
             if let Some(update) = update {
                 update.notify();
             }
-            start_quick_wifi_scan(true);
+            let mut scan = quick_network::scan_wifi();
+            if disconnected {
+                // The connection profile can lag behind a disconnect that just ended.
+                mark_disconnected(&mut scan.networks);
+            }
+            refresh_quick_wifi(scan, request);
         });
     if let Err(error) = spawned {
-        end_wifi_change_unstarted(&error);
+        opentaskbar_core::log::warn(format!("Could not start the Wi-Fi change: {error}"));
+        let mut state = quick_network_snapshot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.wifi_status = None;
+        state.message = Some(loc::t(loc::Key::QuickUnavailable).to_owned());
     }
 }
 
@@ -820,11 +1126,11 @@ fn bluetooth_row_detail(row: &QuickBluetoothRow, busy: Option<BluetoothBusy>) ->
 /// Buttons under an expanded Bluetooth row: Connect or Disconnect for audio devices,
 /// which Windows can switch on request, else only the way to Windows Settings.
 fn bluetooth_row_buttons(row: &QuickBluetoothRow, is_dark: bool) -> Vec<FlyoutButton> {
-    let blue = super::team_a_panels::gallery_tones(is_dark).blue;
+    let accent = super::team_a_panels::gallery_tones(is_dark).accent;
     if row.audio_address.is_none() {
         return vec![
             FlyoutButton::new(304, loc::t("QuickCancel"), false),
-            FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), true).with_tone(blue),
+            FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), true).with_tone(accent),
         ];
     }
     let action = if row.connected {
@@ -834,50 +1140,33 @@ fn bluetooth_row_buttons(row: &QuickBluetoothRow, is_dark: bool) -> Vec<FlyoutBu
     };
     vec![
         FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), false),
-        action.with_tone(blue),
+        action.with_tone(accent),
     ]
 }
 
-/// Marks a Wi-Fi change as running and collapses the row it came from. Returns
-/// `false`, changing nothing, while another change is still running.
-fn begin_wifi_change(busy: WifiBusy, update: flyout::LiveUpdateHandle) -> bool {
-    let mut state = quick_network_snapshot()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if state.wifi_busy.is_some() {
-        return false;
-    }
-    state.message = None;
-    state.expanded_wifi = None;
-    state.wifi_password_target = None;
-    state.wifi_busy = Some(busy);
-    state.update = Some(update);
-    true
-}
-
-fn end_wifi_change_unstarted(error: &std::io::Error) {
-    opentaskbar_core::log::warn(format!("Could not start the Wi-Fi change: {error}"));
-    let mut state = quick_network_snapshot()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    state.wifi_busy = None;
-    state.message = Some(loc::t("QuickUnavailable").to_owned());
-}
-
-/// The row's second line: the running change, else its band and security.
-fn wifi_row_detail(network: &quick_network::WifiNetwork, busy: Option<&WifiBusy>) -> String {
-    match busy {
-        Some(WifiBusy::Connecting(row)) if *row == network.ssid => {
-            loc::t("QuickWiFiConnecting").to_owned()
-        }
-        Some(WifiBusy::Disconnecting) if network.connected => {
-            loc::t("QuickWiFiDisconnecting").to_owned()
-        }
-        _ => wifi_network_detail_label(network),
-    }
-}
+const WIFI_REFRESH: u32 = 308;
 
 impl WidgetRuntime {
+    fn retry_empty_wifi_scan(&self, update: &flyout::LiveUpdateHandle) {
+        {
+            let mut state = quick_network_snapshot()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !self.wifi_on || state.loading || state.wifi_access_denied || !state.wifi.is_empty()
+            {
+                return;
+            }
+            state.refreshed = None;
+        }
+        let battery = self
+            .bt_battery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .devices
+            .clone();
+        start_quick_network_scan(update.clone(), battery);
+    }
+
     fn build_quick_network_spec(
         &self,
         is_dark: bool,
@@ -887,16 +1176,22 @@ impl WidgetRuntime {
         let state = quick_network_snapshot()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.network_picker_spec(&state, is_dark, focus, show_back)
+    }
+
+    fn network_picker_spec(
+        &self,
+        state: &QuickNetworkSnapshot,
+        is_dark: bool,
+        focus: NetworkPickerFocus,
+        show_back: bool,
+    ) -> FlyoutSpec {
         let wifi_focus = focus == NetworkPickerFocus::Wifi;
         let password_target = state.wifi_password_target.clone();
         let expanded_wifi = state.expanded_wifi.clone();
         let expanded_bt = state.expanded_bluetooth.clone();
         let pal = opentaskbar_design::active_palette(is_dark);
-        let tone_rgb = if wifi_focus {
-            pal.success
-        } else {
-            pal.widget_blue
-        };
+        let tone_rgb = pal.accent;
         let mut blocks = vec![FlyoutBlock::RadioHeader {
             back_id: show_back.then_some(10),
             glyph: if wifi_focus { 0xE701 } else { 0xE702 },
@@ -910,7 +1205,20 @@ impl WidgetRuntime {
             },
             accent: tone_rgb,
         }];
-        let mut location_button = false;
+        // A join can also be refused for this reason while the list is still shown.
+        let mut location_button = wifi_focus
+            && state
+                .wifi_status
+                .as_ref()
+                .is_some_and(|status| status.text == loc::Key::QuickWifiLocationRequired);
+        // Taken by the row it belongs to; without that row it ends the list.
+        let mut status = state.wifi_status.as_ref().filter(|_| wifi_focus);
+        let mut wifi_row_detail = |network: &quick_network::WifiNetwork| match status
+            .take_if(|s| s.row == network.ssid)
+        {
+            Some(status) => loc::t(status.text).to_owned(),
+            None => wifi_network_detail_label(network),
+        };
         if wifi_focus {
             if !self.wifi_on {
                 blocks.push(FlyoutBlock::EmptyState {
@@ -933,6 +1241,11 @@ impl WidgetRuntime {
                         glyph: 0xE701,
                         label: Cow::Borrowed(loc::t(loc::Key::QuickNoNetworks)),
                         detail: None,
+                    });
+                    blocks.push(FlyoutBlock::FullWidthButton {
+                        id: WIFI_REFRESH,
+                        label: Cow::Borrowed(loc::t(loc::Key::AiUsageRefresh)),
+                        primary: false,
                     });
                 }
             } else {
@@ -958,7 +1271,7 @@ impl WidgetRuntime {
                         signal_bars: network.signal_bars,
                         secured: network.secured,
                         connected: true,
-                        detail: Some(wifi_row_detail(network, state.wifi_busy.as_ref())),
+                        detail: Some(wifi_row_detail(network)),
                         expanded: is_expanded,
                     });
                     if is_expanded {
@@ -992,7 +1305,7 @@ impl WidgetRuntime {
                             signal_bars: network.signal_bars,
                             secured: network.secured,
                             connected: false,
-                            detail: Some(wifi_row_detail(network, state.wifi_busy.as_ref())),
+                            detail: Some(wifi_row_detail(network)),
                             expanded: is_expanded,
                         });
                         if !prompt_shown && is_expanded {
@@ -1008,12 +1321,11 @@ impl WidgetRuntime {
                                     max: 0.0,
                                 });
                             }
-                            // A network Windows has a profile for connects without one.
                             if password_target.as_deref() == Some(row_key) {
                                 blocks.push(FlyoutBlock::TextInput {
                                     id: 400,
                                     label: Cow::Borrowed(""),
-                                    value: state.wifi_password_value.clone(),
+                                    value: state.wifi_password_value.as_str().to_owned(),
                                     numeric: false,
                                     password: true,
                                     min: 0.0,
@@ -1024,7 +1336,7 @@ impl WidgetRuntime {
                             blocks.push(FlyoutBlock::ButtonBar(vec![
                                 FlyoutButton::new(304, loc::t(loc::Key::QuickCancel), false),
                                 FlyoutButton::new(303, loc::t(loc::Key::QuickWiFiConnect), true)
-                                    .with_tone(super::team_a_panels::gallery_tones(is_dark).blue),
+                                    .with_tone(super::team_a_panels::gallery_tones(is_dark).accent),
                             ]));
                         }
                     }
@@ -1107,10 +1419,12 @@ impl WidgetRuntime {
                 }
             }
         }
+        if let Some(status) = status {
+            blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(status.text))));
+        }
         if let Some(message) = &state.message {
             blocks.push(FlyoutBlock::Note(Cow::Owned(message.clone())));
         }
-        drop(state);
         if location_button {
             blocks.push(FlyoutBlock::Spacer(12.0));
             blocks.push(FlyoutBlock::FullWidthButton {
@@ -1313,14 +1627,16 @@ impl WidgetRuntime {
             }};
         }
         macro_rules! show_live {
-            ($wid:expr, $init:expr, $handler:expr) => {
+            ($wid:expr, $init:expr, $handler:expr) => {{
+                let init: FlyoutSpec = $init;
+                let init = self.decorate_flyout(background_id, settings, is_dark, init);
                 flyout::show_flyout_live_with_options(
                     $wid,
                     owner_hwnd,
                     is_dark,
                     anchor_x,
                     anchor_y,
-                    $init,
+                    init,
                     border,
                     options.with_background_events(),
                     |ev| match ev {
@@ -1330,20 +1646,27 @@ impl WidgetRuntime {
                         }
                         // A fresh handler per event: it borrows the runtime only
                         // while it runs, which leaves the arm above free to.
-                        ev => ($handler)(ev),
+                        ev => {
+                            let outcome: LiveOutcome = ($handler)(ev);
+                            self.decorate_outcome(background_id, settings, is_dark, outcome)
+                        }
                     },
                 )
-            };
+            }};
         }
         let toggle_app_mute = |idx: usize| {
-            if let Some(session) = media_ext::list_app_sessions().get(idx) {
+            let audio = telemetry::audio_snapshot(telemetry::AudioFetch::Full, None);
+            if let Some(session) = audio.sessions.get(idx) {
                 let _ = media_ext::set_app_mute(&session.session_id, !session.muted);
+                telemetry::invalidate_audio_cache();
             }
         };
         let set_app_vol = |idx: usize, ratio: f32| {
-            if let Some(session) = media_ext::list_app_sessions().get(idx) {
+            let audio = telemetry::audio_snapshot(telemetry::AudioFetch::Full, None);
+            if let Some(session) = audio.sessions.get(idx) {
                 let _ =
                     media_ext::set_app_volume(&session.session_id, (ratio * 100.0).round() as u32);
+                telemetry::invalidate_audio_cache();
             }
         };
 
@@ -1401,8 +1724,10 @@ impl WidgetRuntime {
 
         let raw_id = id;
         let id = canonical_widget_id(id);
-        if matches!(id, "quicknotes" | "todo" | "filedrop" | "clipboardhistory")
-            && let Ok(mut store) = self.local_widget_store.lock()
+        if matches!(
+            id,
+            "quicknotes" | sticky_notes::WIDGET_ID | "todo" | "filedrop" | "clipboardhistory"
+        ) && let Ok(mut store) = self.local_widget_store.lock()
         {
             store.ensure_loaded();
         }
@@ -1461,7 +1786,10 @@ impl WidgetRuntime {
         }
 
         match id {
-            "quicknotes" => {
+            "quicknotes" | sticky_notes::WIDGET_ID => {
+                // Existing pinned checklist chips retain their initial view and backing store.
+                let mut checklist = id == sticky_notes::WIDGET_ID;
+                let mut panel = sticky_notes::NotesPanel::default();
                 let mut view = local_widgets::QuickNotesView::default();
                 let init = if let Ok(store) = self.local_widget_store.lock() {
                     local_widgets::restore_note_draft(&store, &mut view);
@@ -1481,7 +1809,41 @@ impl WidgetRuntime {
                 // debounce writes on a pause instead, with a bounded maximum
                 // delay and a forced flush when the flyout closes.
                 let mut draft_save = local_widgets::NoteDraftSave::default();
-                show_live!("quicknotes", init.clone(), |ev| match ev {
+                let initial = if checklist {
+                    panel.spec(self.sticky_notes.book(), is_dark)
+                } else {
+                    init.clone()
+                };
+                show_live!(id, initial, |ev| match ev {
+                    LiveEvent::Click(local_widgets::TEXT_NOTES_TAB) => {
+                        checklist = false;
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::quick_notes_spec(&store, &view, is_dark)
+                        } else {
+                            init.clone()
+                        })
+                    }
+                    LiveEvent::Click(local_widgets::CHECKLIST_TAB) => {
+                        if view.dirty && !checklist {
+                            let Ok(mut store) = self.local_widget_store.lock() else {
+                                return LiveOutcome::Update(init.clone());
+                            };
+                            if let Err(error) = local_widgets::persist_note_draft(&mut store, &view)
+                            {
+                                view.message_key = Some(local_widgets::error_key(&error));
+                                return LiveOutcome::Update(local_widgets::quick_notes_spec(
+                                    &store, &view, is_dark,
+                                ));
+                            }
+                            draft_save.saved();
+                        }
+                        checklist = true;
+                        LiveOutcome::Update(panel.spec(self.sticky_notes.book(), is_dark))
+                    }
+                    event if checklist => {
+                        panel.handle_event(event, &mut self.sticky_notes);
+                        LiveOutcome::Update(panel.spec(self.sticky_notes.book(), is_dark))
+                    }
                     LiveEvent::TextChange { id, text } => {
                         match id {
                             local_widgets::NOTE_TITLE_ID => {
@@ -1943,51 +2305,19 @@ impl WidgetRuntime {
                             init.clone()
                         })
                     }
-                    LiveEvent::TextCommit {
+                    event @ (LiveEvent::TextCommit {
                         id: local_widgets::TASK_ADD_ID,
-                        text,
-                    } => {
-                        let result = self
-                            .local_widget_store
-                            .lock()
-                            .map_err(|_| std::io::Error::other("local widget data lock poisoned"))
-                            .and_then(|mut store| {
-                                store.transact(|data| {
-                                    data.add_task(text, local_widgets::current_unix_millis())
-                                })
-                            });
-                        match result {
-                            Ok(task_id) => {
-                                view.selected_id = Some(task_id);
-                                view.draft_text.clear();
-                                view.message_key = None;
-                            }
-                            Err(error) => view.message_key = Some(local_widgets::error_key(&error)),
-                        }
-                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
-                            local_widgets::todo_spec(&store, &view, is_dark)
-                        } else {
-                            init.clone()
-                        })
+                        ..
                     }
-                    LiveEvent::Click(local_widgets::TASK_ADD_BTN_ID) => {
-                        let text = view.draft_text.clone();
-                        let result = self
-                            .local_widget_store
-                            .lock()
-                            .map_err(|_| std::io::Error::other("local widget data lock poisoned"))
-                            .and_then(|mut store| {
-                                store.transact(|data| {
-                                    data.add_task(text, local_widgets::current_unix_millis())
-                                })
-                            });
-                        match result {
-                            Ok(task_id) => {
-                                view.selected_id = Some(task_id);
-                                view.draft_text.clear();
-                                view.message_key = None;
+                    | LiveEvent::Click(local_widgets::TASK_ADD_BTN_ID)) => {
+                        if let LiveEvent::TextCommit { text, .. } = event {
+                            view.draft_text = text;
+                        }
+                        if !view.draft_text.trim().is_empty() {
+                            match self.local_widget_store.lock() {
+                                Ok(mut store) => view.submit(&mut store),
+                                Err(_) => view.message_key = Some("LocalWidgetDataSaveError"),
                             }
-                            Err(error) => view.message_key = Some(local_widgets::error_key(&error)),
                         }
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::todo_spec(&store, &view, is_dark)
@@ -2174,7 +2504,10 @@ impl WidgetRuntime {
             }
             "clipboardhistory" => {
                 let mut settings_changed = false;
+                let update = flyout::LiveUpdateHandle::new();
+                flyout::set_next_live_update_handle(Some(update.clone()));
                 let mut view = local_widgets::ClipboardHistoryView::default();
+                view.enable_async_thumbnails(update.clone());
                 let unavailable = || FlyoutSpec {
                     atmosphere: None,
                     title: Cow::Borrowed(loc::t(loc::Key::WidgetClipboard)),
@@ -2195,8 +2528,6 @@ impl WidgetRuntime {
                 } else {
                     unavailable()
                 };
-                let update = flyout::LiveUpdateHandle::new();
-                flyout::set_next_live_update_handle(Some(update.clone()));
                 let mut feedback_until = None;
                 show_live!("clipboardhistory", init, |ev| match ev {
                     LiveEvent::Update => {
@@ -3013,143 +3344,24 @@ impl WidgetRuntime {
                     });
                 }
             }
-            sticky_notes::WIDGET_ID => {
-                let mut panel = sticky_notes::NotesPanel::default();
-                let init = panel.spec(self.sticky_notes.book(), is_dark);
-                show_live!(sticky_notes::WIDGET_ID, init, |ev| {
-                    match ev {
-                        LiveEvent::Click(id) => panel.click(id, &mut self.sticky_notes),
-                        LiveEvent::TextCommit { text, .. } => {
-                            panel.commit(&text, &mut self.sticky_notes);
-                        }
-                        LiveEvent::Reorder { group, from, to } => {
-                            panel.reorder(group, from, to, &mut self.sticky_notes);
-                        }
-                        _ => {}
-                    }
-                    LiveOutcome::Update(panel.spec(self.sticky_notes.book(), is_dark))
-                });
-            }
-            // Interactive Calendar flyout with Days/Months/Years drill-up + day notes & reminders
+            // Vertical navigation and the note selection are independent.
             "clock" => {
+                telemetry::holidays::poll(settings.calendar, true, || false);
                 let info = telemetry::local_clock_info();
-                let (mut shown_y, mut shown_m) = (info.year, info.month);
-                let mut selected: Option<(i32, u32, u32)> = Some((info.year, info.month, info.day));
-                let mut view = flyout::CalendarView::Days;
+                let mut page = CalendarPage::today((info.year, info.month, info.day));
                 let mut panel = reminders::ReminderPanel::default();
-                let init = self.calendar_spec(
-                    (shown_y, shown_m),
-                    selected,
-                    view,
-                    &mut panel,
-                    settings,
-                    is_dark,
-                );
+                let init = self.clock_page_spec(page, &mut panel, settings, is_dark);
                 show_live!("clock", init, |ev| {
                     match ev {
-                        LiveEvent::Click(6) => {
-                            let now = telemetry::local_clock_info();
-                            shown_y = now.year;
-                            shown_m = now.month;
-                            selected = Some((now.year, now.month, now.day));
-                            view = flyout::CalendarView::Days;
-                            panel.reset();
+                        LiveEvent::CalendarScroll(weeks) => page.weeks = weeks,
+                        LiveEvent::Click(btn @ (1..=6 | FIRST_CELL..=LAST_CELL)) => {
+                            let info = telemetry::local_clock_info();
+                            if page.click(btn, (info.year, info.month, info.day)) {
+                                panel.reset();
+                            }
                         }
-                        LiveEvent::Click(btn @ (1..=5 | 100..=141)) => match btn {
-                            1 => {
-                                let step = match view {
-                                    flyout::CalendarView::Days => 1,
-                                    flyout::CalendarView::Months => 10,
-                                    flyout::CalendarView::Years => 100,
-                                };
-                                shown_y = (shown_y - step).max(1970);
-                            }
-                            2 => match view {
-                                flyout::CalendarView::Days => {
-                                    if shown_m == 1 {
-                                        shown_m = 12;
-                                        shown_y = (shown_y - 1).max(1970);
-                                    } else {
-                                        shown_m -= 1;
-                                    }
-                                }
-                                flyout::CalendarView::Months => {
-                                    shown_y = (shown_y - 1).max(1970);
-                                }
-                                flyout::CalendarView::Years => {
-                                    shown_y = (shown_y - 10).max(1970);
-                                }
-                            },
-                            3 => match view {
-                                flyout::CalendarView::Days => {
-                                    view = flyout::CalendarView::Months;
-                                }
-                                flyout::CalendarView::Months => {
-                                    view = flyout::CalendarView::Years;
-                                }
-                                flyout::CalendarView::Years => {
-                                    let now = telemetry::local_clock_info();
-                                    shown_y = now.year;
-                                    shown_m = now.month;
-                                    selected = Some((now.year, now.month, now.day));
-                                    view = flyout::CalendarView::Days;
-                                    panel.reset();
-                                }
-                            },
-                            4 => match view {
-                                flyout::CalendarView::Days => {
-                                    if shown_m == 12 {
-                                        shown_m = 1;
-                                        shown_y = (shown_y + 1).min(2100);
-                                    } else {
-                                        shown_m += 1;
-                                    }
-                                }
-                                flyout::CalendarView::Months => {
-                                    shown_y = (shown_y + 1).min(2100);
-                                }
-                                flyout::CalendarView::Years => {
-                                    shown_y = (shown_y + 10).min(2100);
-                                }
-                            },
-                            5 => {
-                                let step = match view {
-                                    flyout::CalendarView::Days => 1,
-                                    flyout::CalendarView::Months => 10,
-                                    flyout::CalendarView::Years => 100,
-                                };
-                                shown_y = (shown_y + step).min(2100);
-                            }
-                            cell_id => {
-                                let idx = (cell_id - 100) as i32;
-                                match view {
-                                    flyout::CalendarView::Days => {
-                                        let picked = Self::calendar_cell_date(
-                                            shown_y,
-                                            shown_m,
-                                            idx,
-                                            telemetry::first_day_of_week(),
-                                        );
-                                        selected = Some(picked);
-                                        shown_y = picked.0;
-                                        shown_m = picked.1;
-                                        panel.reset();
-                                    }
-                                    flyout::CalendarView::Months if (0..12).contains(&idx) => {
-                                        shown_m = (idx + 1) as u32;
-                                        view = flyout::CalendarView::Days;
-                                    }
-                                    flyout::CalendarView::Years if (0..12).contains(&idx) => {
-                                        let decade_start = (shown_y / 10) * 10;
-                                        shown_y = (decade_start - 1 + idx).clamp(1970, 2100);
-                                        view = flyout::CalendarView::Months;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        },
                         LiveEvent::Click(id) if reminders::owns(id) => {
-                            if let Some(day) = selected {
+                            if let Some(day) = page.selected {
                                 let (now, _) = reminders::LocalMoment::now();
                                 panel.click(id, day, &mut self.reminders, now);
                             }
@@ -3162,7 +3374,7 @@ impl WidgetRuntime {
                             id: reminders::QUICK_NOTE_INPUT_ID,
                             text,
                         } => {
-                            if let Some(day) = selected {
+                            if let Some(day) = page.selected {
                                 panel.submit_quick_note(day, &text, &mut self.reminders);
                             }
                         }
@@ -3176,14 +3388,7 @@ impl WidgetRuntime {
                             refresh_chip(&self.chip_spec("clock", settings, is_dark));
                         }
                     }
-                    LiveOutcome::Update(self.calendar_spec(
-                        (shown_y, shown_m),
-                        selected,
-                        view,
-                        &mut panel,
-                        settings,
-                        is_dark,
-                    ))
+                    LiveOutcome::Update(self.clock_page_spec(page, &mut panel, settings, is_dark))
                 });
             }
             // Multi-monitor Brightness flyout (Monitorian-style per-monitor sliders + Unison toggle)
@@ -3279,13 +3484,18 @@ impl WidgetRuntime {
                 let mut picker = None;
                 let update = flyout::LiveUpdateHandle::new();
                 flyout::set_next_live_update_handle(Some(update.clone()));
-                load_mixer_icons(update);
-                // Session rows drive both the rendered mixer and the slider
-                // writes. A drag reuses this list (patching the dragged row),
-                // and only a release, a panel refresh or an explicit
-                // notification re-enumerates, so moving a slider never walks
-                // every audio endpoint and session.
-                let mut sessions = media_ext::list_app_sessions();
+                load_mixer_icons(update.clone());
+                let notify_update = update.clone();
+                let audio_notify: telemetry::AudioNotify = Arc::new(move || notify_update.notify());
+                // Serve the last background snapshot immediately and claim a
+                // worker refresh so opening or refreshing the mixer never walks
+                // WASAPI endpoints and sessions on the UI thread.
+                let mut sessions = telemetry::audio_snapshot(
+                    telemetry::AudioFetch::Full,
+                    Some(audio_notify.clone()),
+                )
+                .sessions
+                .clone();
                 let init = self.build_audio_mixer_spec_with_sessions(is_dark, None, &sessions);
                 let audio_options = options.with_wheel_any_slider(0.05).with_background_events();
                 flyout::show_flyout_live_with_options(
@@ -3307,7 +3517,13 @@ impl WidgetRuntime {
                         }
                         macro_rules! refresh_mixer {
                             () => {{
-                                sessions = media_ext::list_app_sessions();
+                                sessions.clone_from(
+                                    &telemetry::audio_snapshot(
+                                        telemetry::AudioFetch::Full,
+                                        Some(audio_notify.clone()),
+                                    )
+                                    .sessions,
+                                );
                                 LiveOutcome::Update(mixer!())
                             }};
                         }
@@ -3324,12 +3540,14 @@ impl WidgetRuntime {
                             }
                             LiveEvent::Click(1) => {
                                 toggle_audio_mute();
-                                (self.audio_vol, self.audio_muted) = get_audio_state();
+                                (self.audio_vol, self.audio_muted) =
+                                    telemetry::audio_snapshot_peek().audio;
                                 LiveOutcome::Update(mixer!())
                             }
                             LiveEvent::Slider { id: 2, ratio } => {
-                                set_audio_volume((ratio * 100.0).round() as u32);
-                                (self.audio_vol, self.audio_muted) = get_audio_state();
+                                let pct = (ratio.clamp(0.0, 1.0) * 100.0).round() as u32;
+                                set_audio_volume(pct);
+                                self.audio_vol = pct;
                                 LiveOutcome::Update(mixer!())
                             }
                             LiveEvent::SliderEnd { id: 2 } => {
@@ -3346,17 +3564,18 @@ impl WidgetRuntime {
                             }
                             LiveEvent::Wheel { id, step, delta } => {
                                 if id == 2 {
-                                    let (volume, _) = get_audio_state();
+                                    let (volume, _) = telemetry::audio_snapshot_peek().audio;
                                     if let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
                                         volume as f32 / 100.0,
                                         step,
                                         delta,
                                     ) {
                                         set_audio_volume((next * 100.0).round() as u32);
-                                        (self.audio_vol, self.audio_muted) = get_audio_state();
+                                        (self.audio_vol, self.audio_muted) =
+                                            telemetry::audio_snapshot_peek().audio;
                                     }
                                 } else if id == 4 {
-                                    if let Some((volume, _)) = telemetry::get_mic_state()
+                                    if let Some((volume, _)) = telemetry::audio_snapshot_peek().mic
                                         && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
                                             volume as f32 / 100.0,
                                             step,
@@ -3415,12 +3634,19 @@ impl WidgetRuntime {
                             LiveEvent::SliderEnd { id }
                                 if id == 4 || is_app_slider(id, 101..200) =>
                             {
-                                // Re-read the mixer once the drag is over so the
-                                // rows settle on the exact written values.
-                                sessions = media_ext::list_app_sessions();
+                                // Schedule a background refresh once the drag ends
+                                // so the rows settle on the exact written values.
+                                telemetry::invalidate_audio_cache();
+                                sessions.clone_from(
+                                    &telemetry::audio_snapshot(
+                                        telemetry::AudioFetch::Full,
+                                        Some(audio_notify.clone()),
+                                    )
+                                    .sessions,
+                                );
                                 LiveOutcome::KeepOpen
                             }
-                            // C4 `platform::core_audio::set_default_device` — output (200..=299) & input (300..=399).
+                            // C4 `platform::core_audio::set_default_device`, output (200..=299) & input (300..=399).
                             LiveEvent::Click(id @ 200..=399) => {
                                 let (devices, base) = if id < 300 {
                                     (audio_output_devices(), 200)
@@ -3429,6 +3655,7 @@ impl WidgetRuntime {
                                 };
                                 if let Some((device_id, _)) = devices.get((id - base) as usize) {
                                     opentaskbar_platform::core_audio::set_default_device(device_id);
+                                    telemetry::invalidate_audio_cache();
                                 }
                                 picker = None;
                                 refresh_mixer!()
@@ -3437,7 +3664,7 @@ impl WidgetRuntime {
                         }
                     },
                 );
-                (self.audio_vol, self.audio_muted) = get_audio_state();
+                (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
             }
             // Tokenless Twitch Live: live and offline channel rows open the channel in the browser.
             "twitch" => {
@@ -3514,6 +3741,10 @@ impl WidgetRuntime {
                     is_dark,
                 );
                 show_live!("weather", init, |event| match event {
+                    LiveEvent::Click(2) => {
+                        self.open_settings_for_widget("weather");
+                        LiveOutcome::Close
+                    }
                     LiveEvent::Click(1) => {
                         let city = settings
                             .weather_city_for_widget(background_id)
@@ -3972,7 +4203,7 @@ impl WidgetRuntime {
             }
             // `NetSpeedWidget`: live 2-column download/upload area sparklines and connection row.
             "netspeed" => {
-                let build = |runtime: &Self| runtime.build_netspeed_gallery_spec(is_dark);
+                let build = |runtime: &Self| runtime.build_netspeed_gallery_spec(settings, is_dark);
                 let init = build(self);
                 show_live!("netspeed", init, |ev| match ev {
                     LiveEvent::Update => {
@@ -3991,6 +4222,7 @@ impl WidgetRuntime {
                 let letters: Vec<char> = drives.iter().map(|d| d.letter).collect();
                 let live_handle = flyout::LiveUpdateHandle::new();
                 flyout::set_next_live_update_handle(Some(live_handle.clone()));
+                crate::insights::storage::attach_live_handle(self, live_handle.clone());
                 let shared = Arc::new(Mutex::new(StorageFlyoutState::new(drives)));
                 if !letters.is_empty() {
                     spawn_drive_media_probe(Arc::clone(&shared), letters, live_handle.clone());
@@ -4067,7 +4299,7 @@ impl WidgetRuntime {
                     Self::build_period_progress_spec(id, is_dark)
                 ));
             }
-            // `FocusWidget.BuildFocusFlyout` — Break phase + session number + pulse.
+            // `FocusWidget.BuildFocusFlyout`, Break phase + session number + pulse.
             "awake" => {
                 self.tick_timers(settings);
                 let mut settings_changed = false;
@@ -4498,8 +4730,11 @@ impl WidgetRuntime {
                                 .last()
                                 .map_or(0, |&(s, cs)| s.saturating_mul(100) + u64::from(cs));
                             if cur > prev {
-                                self.stopwatch_laps
-                                    .push((self.stopwatch_secs, self.stopwatch_cs));
+                                crate::model::push_stopwatch_lap(
+                                    &mut self.stopwatch_laps,
+                                    self.stopwatch_secs,
+                                    self.stopwatch_cs,
+                                );
                             }
                         }
                         LiveOutcome::Update(self.build_stopwatch_spec(is_dark))
@@ -4601,10 +4836,7 @@ impl WidgetRuntime {
                             let mut state = quick_network_snapshot()
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            state.expanded_wifi = None;
-                            state.wifi_password_target = None;
-                            state.wifi_password_value.clear();
-                            state.wifi_hidden_ssid_value.clear();
+                            state.reset_wifi_connection();
                         }
                         if self.wifi_on {
                             let bt_live = self.bt_battery.lock().map_or_else(
@@ -4633,30 +4865,10 @@ impl WidgetRuntime {
                         LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::Click(id @ 100..=199) => {
-                        let network = quick_network_snapshot()
+                        quick_network_snapshot()
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .wifi
-                            .get((id - 100) as usize)
-                            .cloned();
-                        if let Some(network) = network {
-                            let mut state = quick_network_snapshot()
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if state.expanded_wifi.as_deref() == Some(network.ssid.as_str()) {
-                                state.expanded_wifi = None;
-                                state.wifi_password_target = None;
-                                state.wifi_password_value.clear();
-                                state.wifi_hidden_ssid_value.clear();
-                            } else {
-                                state.expanded_wifi = Some(network.ssid.clone());
-                                state.wifi_password_value.clear();
-                                state.wifi_hidden_ssid_value.clear();
-                                state.wifi_password_target = (!network.connected
-                                    && (network.hidden || (network.secured && !network.saved)))
-                                    .then_some(network.ssid);
-                            }
-                        }
+                            .toggle_wifi_row((id - 100) as usize);
                         LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::Click(id @ 200..=299) => {
@@ -4675,6 +4887,10 @@ impl WidgetRuntime {
                         drop(state);
                         LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
+                    LiveEvent::Click(WIFI_REFRESH) if focus == NetworkPickerFocus::Wifi => {
+                        self.retry_empty_wifi_scan(&connect_update);
+                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
+                    }
                     LiveEvent::Click(300) => {
                         pins::launch("ms-settings:network".to_owned());
                         LiveOutcome::Close
@@ -4688,40 +4904,7 @@ impl WidgetRuntime {
                         LiveOutcome::Close
                     }
                     LiveEvent::Click(303) => {
-                        let (target, expanded, password, hidden_ssid) = {
-                            let mut state = quick_network_snapshot()
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            (
-                                state.wifi_password_target.take(),
-                                state.expanded_wifi.take(),
-                                std::mem::take(&mut state.wifi_password_value),
-                                std::mem::take(&mut state.wifi_hidden_ssid_value),
-                            )
-                        };
-                        if let Some(target) = target {
-                            if target.is_empty() {
-                                if !hidden_ssid.is_empty() && !password.is_empty() {
-                                    start_quick_wifi_connect(
-                                        hidden_ssid,
-                                        Some(password),
-                                        true,
-                                        connect_update.clone(),
-                                    );
-                                }
-                            } else if !password.is_empty() {
-                                start_quick_wifi_connect(
-                                    target,
-                                    Some(password),
-                                    false,
-                                    connect_update.clone(),
-                                );
-                            }
-                        } else if let Some(ssid) = expanded
-                            && !ssid.is_empty()
-                        {
-                            start_quick_wifi_connect(ssid, None, false, connect_update.clone());
-                        }
+                        quick_wifi_connect_clicked(&connect_update);
                         LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::Click(304) => {
@@ -4729,11 +4912,8 @@ impl WidgetRuntime {
                             let mut state = quick_network_snapshot()
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            state.expanded_wifi = None;
                             state.expanded_bluetooth = None;
-                            state.wifi_password_target = None;
-                            state.wifi_password_value.clear();
-                            state.wifi_hidden_ssid_value.clear();
+                            state.collapse_wifi();
                         }
                         LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
@@ -4758,7 +4938,7 @@ impl WidgetRuntime {
                         quick_network_snapshot()
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .wifi_password_value = text;
+                            .wifi_password_value = text.into();
                         LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::TextCommit { id: 401, text } => {
@@ -4770,6 +4950,13 @@ impl WidgetRuntime {
                     }
                     LiveEvent::Update => {
                         LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
+                    }
+                    LiveEvent::Closing => {
+                        quick_network_snapshot()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .collapse_wifi();
+                        LiveOutcome::Close
                     }
                     _ => LiveOutcome::Close,
                 });
@@ -4824,131 +5011,10 @@ impl WidgetRuntime {
                     })),
                 );
                 let build_qs_home = |runtime: &Self, qs_settings: &DockSettings| {
-                    let mic_muted = telemetry::get_mic_state().is_some_and(|(_, muted)| muted);
-                    let blue = opentaskbar_design::active_palette(is_dark).widget_blue;
-                    let snap = runtime.brightness.snapshot();
-                    let primary_mon = snap
-                        .monitors
-                        .iter()
-                        .find(|m| m.is_primary && m.is_supported())
-                        .or_else(|| snap.monitors.iter().find(|m| m.is_supported()));
-                    let (br_enabled, br_level) =
-                        primary_mon.map_or((false, 100u8), |m| (true, m.level.min(100)));
-                    let mut blocks = vec![
-                        FlyoutBlock::PanelHeader {
-                            glyph: 0xE713,
-                            glyph_color: blue,
-                            title: Cow::Borrowed(loc::t(loc::Key::WidgetQuickSettings)),
-                            subtitle: None,
-                            action_id: None,
-                            action_glyph: None,
-                            action_active: false,
-                        },
-                        FlyoutBlock::QuickSettingsGrid(vec![
-                            QuickTile {
-                                id: 100,
-                                more_id: Some(150),
-                                glyph: 0xE701,
-                                label: Cow::Borrowed(loc::t(loc::Key::WiFi)),
-                                active: runtime.wifi_on,
-                            },
-                            QuickTile {
-                                id: 101,
-                                more_id: Some(151),
-                                glyph: 0xE702,
-                                label: Cow::Borrowed(loc::t(loc::Key::Bluetooth)),
-                                active: runtime.bluetooth_on,
-                            },
-                            QuickTile {
-                                id: 102,
-                                more_id: None,
-                                glyph: 0xE708,
-                                label: Cow::Borrowed(loc::t(loc::Key::NightLight)),
-                                active: runtime.night_light_on,
-                            },
-                            QuickTile {
-                                id: 103,
-                                more_id: None,
-                                glyph: 0xE709,
-                                label: Cow::Borrowed(loc::t(loc::Key::QuickAirplaneMode)),
-                                active: false,
-                            },
-                            QuickTile {
-                                id: 110,
-                                more_id: None,
-                                glyph: 0xE7ED,
-                                label: Cow::Borrowed(loc::t(loc::Key::Focus)),
-                                active: qs_settings.focus_mode,
-                            },
-                            QuickTile {
-                                id: 114,
-                                more_id: None,
-                                glyph: 0xEC58,
-                                label: Cow::Borrowed(loc::t(loc::Key::QuickMobileHotspot)),
-                                active: false,
-                            },
-                            QuickTile {
-                                id: 113,
-                                more_id: None,
-                                glyph: 0xE7F4,
-                                label: Cow::Borrowed(loc::t(loc::Key::QuickProject)),
-                                active: false,
-                            },
-                            QuickTile {
-                                id: 115,
-                                more_id: None,
-                                glyph: 0xE776,
-                                label: Cow::Borrowed(loc::t(loc::Key::QuickAccessibility)),
-                                active: false,
-                            },
-                            QuickTile {
-                                id: 120,
-                                more_id: None,
-                                glyph: 0xE720,
-                                label: Cow::Borrowed(loc::t(loc::Key::Microphone)),
-                                active: mic_muted,
-                            },
-                        ]),
-                        FlyoutBlock::Spacer(12.0),
-                        FlyoutBlock::InlineSlider {
-                            id: 10,
-                            glyph: 0xE706,
-                            label: loc::t(loc::Key::QuickBrightness).to_owned(),
-                            value_text: if br_enabled {
-                                format_percent(u32::from(br_level))
-                            } else {
-                                "—".to_owned()
-                            },
-                            ratio: f32::from(br_level) / 100.0,
-                            enabled: br_enabled,
-                        },
-                        FlyoutBlock::Spacer(10.0),
-                        FlyoutBlock::FullWidthButton {
-                            id: 30,
-                            label: Cow::Borrowed(loc::t(loc::Key::QuickOpenAudioMixer)),
-                            primary: false,
-                        },
-                    ];
-                    if qs_settings.quick_power_actions_enabled()
-                        && runtime
-                            .shutdown_timer
-                            .show_in_quick_settings(Instant::now())
-                    {
-                        blocks.push(FlyoutBlock::Separator);
-                        blocks.extend(runtime.shutdown_timer.blocks(
-                            telemetry::local_seconds_of_day(),
-                            Instant::now(),
-                            qs_settings.clock_24_hour,
-                            is_dark,
-                        ));
-                    }
-                    FlyoutSpec {
-                        atmosphere: None,
-                        title: Cow::Borrowed(""),
-                        subtitle: None,
-                        width_dips: 380.0,
-                        blocks,
-                    }
+                    let mic_muted = telemetry::audio_snapshot(telemetry::AudioFetch::Detail, None)
+                        .mic
+                        .is_some_and(|(_, muted)| muted);
+                    quick_settings_panel(runtime, qs_settings, is_dark, mic_muted)
                 };
                 let mut mode = QsView::Home;
                 // Bumped on every entry to and exit from the Wi-Fi or Bluetooth view.
@@ -4993,6 +5059,13 @@ impl WidgetRuntime {
                         }
                         (_, LiveEvent::Update) => {
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (_, LiveEvent::Closing) => {
+                            quick_network_snapshot()
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .collapse_wifi();
+                            LiveOutcome::Close
                         }
                         // Home view actions
                         // Without radio-click toggling, the tiles open their lists below.
@@ -5141,10 +5214,7 @@ impl WidgetRuntime {
                         (QsView::Wifi, LiveEvent::Click(1)) => {
                             self.toggle_radio("wifi");
                             if let Ok(mut state) = quick_network_snapshot().lock() {
-                                state.expanded_wifi = None;
-                                state.wifi_password_target = None;
-                                state.wifi_password_value.clear();
-                                state.wifi_hidden_ssid_value.clear();
+                                state.reset_wifi_connection();
                             }
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
@@ -5156,28 +5226,10 @@ impl WidgetRuntime {
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
                         (QsView::Wifi, LiveEvent::Click(id @ 100..=199)) => {
-                            let network = quick_network_snapshot()
+                            quick_network_snapshot()
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .wifi
-                                .get((id - 100) as usize)
-                                .cloned();
-                            if let Some(network) = network {
-                                let mut state = quick_network_snapshot()
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                if state.expanded_wifi.as_deref() == Some(network.ssid.as_str()) {
-                                    state.expanded_wifi = None;
-                                    state.wifi_password_target = None;
-                                } else {
-                                    state.expanded_wifi = Some(network.ssid.clone());
-                                    state.wifi_password_value.clear();
-                                    state.wifi_hidden_ssid_value.clear();
-                                    state.wifi_password_target = (!network.connected
-                                        && (network.hidden || (network.secured && !network.saved)))
-                                        .then_some(network.ssid);
-                                }
-                            }
+                                .toggle_wifi_row((id - 100) as usize);
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
                         (QsView::Bluetooth, LiveEvent::Click(id @ 200..=299)) => {
@@ -5196,6 +5248,10 @@ impl WidgetRuntime {
                             drop(state);
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
+                        (QsView::Wifi, LiveEvent::Click(WIFI_REFRESH)) => {
+                            self.retry_empty_wifi_scan(&connect_update);
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
                         (QsView::Wifi | QsView::Bluetooth, LiveEvent::Click(300)) => {
                             pins::launch("ms-settings:network".to_owned());
                             LiveOutcome::Close
@@ -5209,49 +5265,13 @@ impl WidgetRuntime {
                             LiveOutcome::Close
                         }
                         (QsView::Wifi, LiveEvent::Click(303)) => {
-                            let (target, expanded, password, hidden_ssid) = {
-                                let mut state = quick_network_snapshot()
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                (
-                                    state.wifi_password_target.take(),
-                                    state.expanded_wifi.take(),
-                                    std::mem::take(&mut state.wifi_password_value),
-                                    std::mem::take(&mut state.wifi_hidden_ssid_value),
-                                )
-                            };
-                            if let Some(target) = target {
-                                if target.is_empty() {
-                                    if !hidden_ssid.is_empty() && !password.is_empty() {
-                                        start_quick_wifi_connect(
-                                            hidden_ssid,
-                                            Some(password),
-                                            true,
-                                            connect_update.clone(),
-                                        );
-                                    }
-                                } else if !password.is_empty() {
-                                    start_quick_wifi_connect(
-                                        target,
-                                        Some(password),
-                                        false,
-                                        connect_update.clone(),
-                                    );
-                                }
-                            } else if let Some(ssid) = expanded
-                                && !ssid.is_empty()
-                            {
-                                start_quick_wifi_connect(ssid, None, false, connect_update.clone());
-                            }
+                            quick_wifi_connect_clicked(&connect_update);
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
                         (QsView::Wifi | QsView::Bluetooth, LiveEvent::Click(304)) => {
                             if let Ok(mut state) = quick_network_snapshot().lock() {
-                                state.expanded_wifi = None;
                                 state.expanded_bluetooth = None;
-                                state.wifi_password_target = None;
-                                state.wifi_password_value.clear();
-                                state.wifi_hidden_ssid_value.clear();
+                                state.collapse_wifi();
                             }
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
@@ -5276,7 +5296,7 @@ impl WidgetRuntime {
                             quick_network_snapshot()
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .wifi_password_value = text;
+                                .wifi_password_value = text.into();
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
                         (QsView::Wifi, LiveEvent::TextCommit { id: 401, text }) => {
@@ -5371,6 +5391,385 @@ impl WidgetRuntime {
             _ => {}
         }
         false
+    }
+}
+
+fn quick_settings_panel(
+    runtime: &WidgetRuntime,
+    qs_settings: &DockSettings,
+    is_dark: bool,
+    mic_muted: bool,
+) -> FlyoutSpec {
+    let blue = opentaskbar_design::active_palette(is_dark).widget_blue;
+    let snap = runtime.brightness.snapshot();
+    let primary_mon = snap
+        .monitors
+        .iter()
+        .find(|m| m.is_primary && m.is_supported())
+        .or_else(|| snap.monitors.iter().find(|m| m.is_supported()));
+    let (br_enabled, br_level) = primary_mon.map_or((false, 100u8), |m| (true, m.level.min(100)));
+    let mut blocks = vec![
+        FlyoutBlock::PanelHeader {
+            glyph: 0xE713,
+            glyph_color: blue,
+            title: Cow::Borrowed(loc::t(loc::Key::WidgetQuickSettings)),
+            subtitle: None,
+            action_id: None,
+            action_glyph: None,
+            action_active: false,
+        },
+        FlyoutBlock::QuickSettingsGrid(vec![
+            QuickTile {
+                id: 100,
+                more_id: Some(150),
+                glyph: 0xE701,
+                label: Cow::Borrowed(loc::t(loc::Key::WiFi)),
+                active: runtime.wifi_on,
+            },
+            QuickTile {
+                id: 101,
+                more_id: Some(151),
+                glyph: 0xE702,
+                label: Cow::Borrowed(loc::t(loc::Key::Bluetooth)),
+                active: runtime.bluetooth_on,
+            },
+            QuickTile {
+                id: 102,
+                more_id: None,
+                glyph: 0xE708,
+                label: Cow::Borrowed(loc::t(loc::Key::NightLight)),
+                active: runtime.night_light_on,
+            },
+            QuickTile {
+                id: 103,
+                more_id: None,
+                glyph: 0xE709,
+                label: Cow::Borrowed(loc::t(loc::Key::QuickAirplaneMode)),
+                active: false,
+            },
+            QuickTile {
+                id: 110,
+                more_id: None,
+                glyph: 0xE7ED,
+                label: Cow::Borrowed(loc::t(loc::Key::Focus)),
+                active: qs_settings.focus_mode,
+            },
+            QuickTile {
+                id: 114,
+                more_id: None,
+                glyph: 0xEC58,
+                label: Cow::Borrowed(loc::t(loc::Key::QuickMobileHotspot)),
+                active: false,
+            },
+            QuickTile {
+                id: 113,
+                more_id: None,
+                glyph: 0xE7F4,
+                label: Cow::Borrowed(loc::t(loc::Key::QuickProject)),
+                active: false,
+            },
+            QuickTile {
+                id: 115,
+                more_id: None,
+                glyph: 0xE776,
+                label: Cow::Borrowed(loc::t(loc::Key::QuickAccessibility)),
+                active: false,
+            },
+            QuickTile {
+                id: 120,
+                more_id: None,
+                glyph: 0xE720,
+                label: Cow::Borrowed(loc::t(loc::Key::Microphone)),
+                active: mic_muted,
+            },
+        ]),
+        FlyoutBlock::Spacer(12.0),
+        FlyoutBlock::InlineSlider {
+            id: 10,
+            glyph: 0xE706,
+            label: loc::t(loc::Key::QuickBrightness).to_owned(),
+            value_text: if br_enabled {
+                format_percent(u32::from(br_level))
+            } else {
+                "–".to_owned()
+            },
+            ratio: f32::from(br_level) / 100.0,
+            enabled: br_enabled,
+        },
+        FlyoutBlock::Spacer(10.0),
+        FlyoutBlock::FullWidthButton {
+            id: 30,
+            label: Cow::Borrowed(loc::t(loc::Key::QuickOpenAudioMixer)),
+            primary: false,
+        },
+    ];
+    if qs_settings.quick_power_actions_enabled()
+        && runtime
+            .shutdown_timer
+            .show_in_quick_settings(Instant::now())
+    {
+        blocks.push(FlyoutBlock::Separator);
+        blocks.extend(runtime.shutdown_timer.blocks(
+            telemetry::local_seconds_of_day(),
+            Instant::now(),
+            qs_settings.clock_24_hour,
+            is_dark,
+        ));
+    }
+    FlyoutSpec {
+        atmosphere: None,
+        title: Cow::Borrowed(""),
+        subtitle: None,
+        width_dips: 380.0,
+        blocks,
+    }
+}
+
+#[cfg(test)]
+mod desktop_audit;
+
+#[cfg(test)]
+mod quick_wifi_tests {
+    use super::*;
+    use quick_network::{WifiConnectOutcome, WifiNetwork, WifiPassword, WifiSecurity, WifiSignIn};
+
+    fn network(ssid: &str, sign_in: WifiSignIn) -> WifiNetwork {
+        WifiNetwork {
+            ssid: ssid.to_owned(),
+            signal_bars: 3,
+            secured: sign_in != WifiSignIn::Open,
+            connected: false,
+            hidden: ssid.is_empty(),
+            band: None,
+            security: WifiSecurity::Wpa2,
+            sign_in,
+        }
+    }
+
+    fn snapshot(networks: Vec<WifiNetwork>) -> QuickNetworkSnapshot {
+        QuickNetworkSnapshot {
+            wifi: networks,
+            ..QuickNetworkSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn refresh_is_available_only_for_an_empty_permitted_wifi_scan() {
+        let mut runtime = WidgetRuntime {
+            wifi_on: true,
+            ..Default::default()
+        };
+        let has_refresh = |runtime: &WidgetRuntime, state: &QuickNetworkSnapshot| {
+            runtime
+                .network_picker_spec(state, true, NetworkPickerFocus::Wifi, false)
+                .blocks
+                .iter()
+                .any(|block| {
+                    matches!(
+                        block,
+                        FlyoutBlock::FullWidthButton {
+                            id: WIFI_REFRESH,
+                            ..
+                        }
+                    )
+                })
+        };
+        let mut state = snapshot(vec![]);
+        assert!(has_refresh(&runtime, &state));
+        state.loading = true;
+        assert!(!has_refresh(&runtime, &state));
+        state.loading = false;
+        state.wifi_access_denied = true;
+        assert!(!has_refresh(&runtime, &state));
+        state.wifi_access_denied = false;
+        runtime.wifi_on = false;
+        assert!(!has_refresh(&runtime, &state));
+    }
+
+    #[test]
+    fn joined_network_is_shown_connected_when_the_scan_lags() {
+        let mut networks = vec![
+            network("Old", WifiSignIn::Saved),
+            network("Home", WifiSignIn::Saved),
+            network("", WifiSignIn::Password),
+        ];
+        networks[0].connected = true;
+        // A network that is not listed changes nothing.
+        mark_joined(&mut networks, "Attic");
+        mark_joined(&mut networks, "");
+        assert!(networks[0].connected);
+        mark_joined(&mut networks, "Home");
+        let connected: Vec<bool> = networks.iter().map(|network| network.connected).collect();
+        assert_eq!(connected, [false, true, false]);
+    }
+
+    #[test]
+    fn connect_is_never_a_silent_no_op_on_an_open_row() {
+        // Regression: a secured row without a typed password did nothing at all,
+        // which also blocked networks saved on this PC.
+        assert_eq!(
+            quick_wifi_click(Some("Home"), ""),
+            QuickWifiClick::Connect {
+                ssid: "Home",
+                hidden: false
+            }
+        );
+        assert_eq!(
+            quick_wifi_click(Some(""), "Attic"),
+            QuickWifiClick::Connect {
+                ssid: "Attic",
+                hidden: true
+            }
+        );
+        assert_eq!(
+            quick_wifi_click(Some(""), " "),
+            QuickWifiClick::NameRequired
+        );
+        assert_eq!(quick_wifi_click(None, "Attic"), QuickWifiClick::Nothing);
+    }
+
+    #[test]
+    fn prompt_opens_only_where_something_must_be_typed() {
+        let mut state = snapshot(vec![
+            network("Home", WifiSignIn::Saved),
+            network("Cafe", WifiSignIn::Open),
+            network("Office", WifiSignIn::Enterprise),
+            network("Guest", WifiSignIn::Password),
+            network("", WifiSignIn::Open),
+        ]);
+        for (index, target) in [None, None, None, Some("Guest"), Some("")]
+            .into_iter()
+            .enumerate()
+        {
+            state.toggle_wifi_row(index);
+            assert_eq!(state.wifi_password_target.as_deref(), target);
+            assert_eq!(
+                state.expanded_wifi.as_deref(),
+                Some(state.wifi[index].ssid.as_str())
+            );
+        }
+        // The second click closes the row; an outdated index changes nothing.
+        state.toggle_wifi_row(4);
+        assert_eq!(state.expanded_wifi, None);
+        state.toggle_wifi_row(9);
+        assert_eq!(state.expanded_wifi, None);
+    }
+
+    #[test]
+    fn closing_wipes_typed_text_but_keeps_a_running_join_visible() {
+        let mut state = snapshot(vec![network("Guest", WifiSignIn::Password)]);
+        state.toggle_wifi_row(0);
+        state.wifi_password_value = WifiPassword::from("example-key".to_owned());
+        state.wifi_status = Some(QuickWifiStatus {
+            row: "Guest".to_owned(),
+            text: loc::Key::EmailConnecting,
+        });
+        state.collapse_wifi();
+        assert!(state.wifi_password_value.is_empty());
+        assert_eq!(state.wifi_password_target, None);
+        assert!(state.wifi_status.is_some());
+
+        state.wifi_status = Some(QuickWifiStatus {
+            row: "Guest".to_owned(),
+            text: loc::Key::QuickWiFiWrongPassword,
+        });
+        state.collapse_wifi();
+        assert!(state.wifi_status.is_none());
+    }
+
+    #[test]
+    fn a_disconnected_saved_network_offers_connect_again() {
+        let mut state = snapshot(vec![network("Home", WifiSignIn::Saved)]);
+        state.wifi[0].connected = true;
+        state.toggle_wifi_row(0);
+        state.wifi_status = Some(QuickWifiStatus {
+            row: "Home".to_owned(),
+            text: loc::Key::QuickWiFiDisconnecting,
+        });
+        state.collapse_wifi();
+        assert!(
+            state.wifi_status.is_some(),
+            "a running disconnect stays visible"
+        );
+
+        state.reset_wifi_connection();
+        assert!(state.wifi_status.is_none() && !state.wifi[0].connected);
+        state.toggle_wifi_row(0);
+        let runtime = WidgetRuntime {
+            wifi_on: true,
+            ..Default::default()
+        };
+        let connects = runtime
+            .network_picker_spec(&state, true, NetworkPickerFocus::Wifi, false)
+            .blocks
+            .iter()
+            .any(|block| {
+                matches!(block, FlyoutBlock::ButtonBar(buttons)
+                    if buttons.iter().any(|button| button.id == 303))
+            });
+        assert!(connects && state.wifi_password_target.is_none());
+    }
+
+    #[test]
+    fn failed_join_reopens_its_prompt_without_stealing_another_row() {
+        let mut state = snapshot(vec![
+            network("Guest", WifiSignIn::Password),
+            network("Home", WifiSignIn::Password),
+        ]);
+        let typed = || WifiPassword::from("example-key".to_owned());
+        state.reopen_wifi_prompt("Guest".to_owned(), typed(), None);
+        assert_eq!(state.wifi_password_target.as_deref(), Some("Guest"));
+        assert_eq!(state.wifi_password_value.as_str(), "example-key");
+
+        state.collapse_wifi();
+        state.toggle_wifi_row(1);
+        state.reopen_wifi_prompt("Guest".to_owned(), typed(), None);
+        assert_eq!(state.wifi_password_target.as_deref(), Some("Home"));
+        assert!(state.wifi_password_value.is_empty());
+    }
+
+    #[test]
+    fn every_failure_is_explained_and_only_dead_ends_leave_the_picker() {
+        for typed in [false, true] {
+            for outcome in [
+                WifiConnectOutcome::WrongPassword,
+                WifiConnectOutcome::PasswordRequired,
+                WifiConnectOutcome::NotFound,
+                WifiConnectOutcome::TimedOut,
+                WifiConnectOutcome::LocationDenied,
+                WifiConnectOutcome::Blocked,
+                WifiConnectOutcome::Unsupported,
+                WifiConnectOutcome::Unavailable,
+                WifiConnectOutcome::Failed,
+            ] {
+                let feedback = quick_wifi_feedback(outcome, typed);
+                assert!(feedback.text.is_some(), "{outcome:?}");
+                assert!(!(feedback.prompt && feedback.system_picker), "{outcome:?}");
+            }
+            assert!(quick_wifi_feedback(WifiConnectOutcome::PasswordRequired, typed).prompt);
+            for outcome in [
+                WifiConnectOutcome::Connected,
+                WifiConnectOutcome::Superseded,
+            ] {
+                assert_eq!(quick_wifi_feedback(outcome, typed).text, None);
+            }
+        }
+        assert!(quick_wifi_feedback(WifiConnectOutcome::Failed, true).prompt);
+        assert!(quick_wifi_feedback(WifiConnectOutcome::Failed, false).system_picker);
+        assert!(!quick_wifi_feedback(WifiConnectOutcome::NotFound, false).system_picker);
+    }
+
+    #[test]
+    fn empty_scan_does_not_erase_the_list_unless_it_explains_itself() {
+        let scan = |access| quick_network::WifiScan {
+            access,
+            networks: Vec::new(),
+        };
+        let mut state = snapshot(vec![network("Home", WifiSignIn::Saved)]);
+        assert!(!state.store_wifi_scan(scan(quick_network::WifiAccess::Allowed)));
+        assert_eq!(state.wifi.len(), 1);
+        assert!(state.store_wifi_scan(scan(quick_network::WifiAccess::Denied)));
+        assert!(state.wifi.is_empty() && state.wifi_access_denied);
     }
 }
 

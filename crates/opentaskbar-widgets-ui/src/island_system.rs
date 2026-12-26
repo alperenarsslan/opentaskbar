@@ -295,20 +295,49 @@ pub fn speaker_glyph(volume: u32, muted: bool) -> &'static str {
     }
 }
 
-/// Formats two byte rates in the unit of the larger one: `(down, up, unit)`.
-pub fn speed_pair(down_bps: u64, up_bps: u64) -> (String, String, &'static str) {
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1_048_576.0;
-    let peak = down_bps.max(up_bps) as f64;
-    let (scale, unit, decimals) = if peak >= MB {
-        (MB, "MB/s", 1)
-    } else if peak >= KB {
-        (KB, "KB/s", 0)
+/// Formats two rates sharing one unit label: `(down, up, unit)`. The island
+/// shows a single unit next to both readings, so both are scaled by the larger
+/// one. `unit` and `decimals` come from the user's net-speed settings and mirror
+/// the dock chip's tiers in `telemetry::format_speed_with`, so the island card
+/// and pill no longer disagree with the chip about bytes vs bits or decimals.
+pub fn speed_pair(
+    down_bps: u64,
+    up_bps: u64,
+    unit: opentaskbar_core::settings::NetSpeedUnit,
+    decimals: bool,
+) -> (String, String, &'static str) {
+    let bits = unit.resolved() == opentaskbar_core::settings::NetSpeedUnit::Bits;
+    let scaled = |bps: u64| if bits { bps.saturating_mul(8) } else { bps };
+    let peak = scaled(down_bps).max(scaled(up_bps));
+    // Pick the shared unit from the larger reading, matching the dock tiers.
+    let (divisor, unit_label, top) = if bits {
+        if peak >= 1_000_000 {
+            (1_000_000.0, "Mbps", true)
+        } else if peak >= 1_000 {
+            (1_000.0, "Kbps", false)
+        } else {
+            (1.0, "bps", false)
+        }
+    } else if peak >= 1_048_576 {
+        (1_048_576.0, "MB/s", true)
+    } else if peak >= 1024 {
+        (1024.0, "KB/s", false)
     } else {
-        (1.0, "B/s", 0)
+        (1.0, "B/s", false)
     };
-    let text = |bps: u64| format!("{:.decimals$}", bps as f64 / scale);
-    (text(down_bps), text(up_bps), unit)
+    let text = |bps: u64| {
+        let value = scaled(bps) as f64 / divisor;
+        if top {
+            if decimals {
+                format!("{value:.1}")
+            } else {
+                format!("{}", value.round() as u64)
+            }
+        } else {
+            format!("{}", value as u64)
+        }
+    };
+    (text(down_bps), text(up_bps), unit_label)
 }
 
 /// Maps a percentage onto the island opacity range and back.
@@ -377,12 +406,18 @@ impl WidgetRuntime {
     }
 
     fn stats_metrics(&self, settings: &DockSettings) -> Vec<StatsMetric> {
-        let mut metrics = vec![StatsMetric {
-            label: loc::t(loc::Key::StatsCpuShort).to_owned(),
-            value: format_percent(self.cpu_pct),
-            temperature: None,
-            history: self.stats.cpu_history.with_samples(history),
-        }];
+        // Mirror the dock chip: a meter appears only when its bit in
+        // `stats_meters` is set, so a disabled CPU meter no longer forces a
+        // CPU tile into the island card and pill.
+        let mut metrics = Vec::new();
+        if settings.stats_meters & 1 != 0 {
+            metrics.push(StatsMetric {
+                label: loc::t(loc::Key::StatsCpuShort).to_owned(),
+                value: format_percent(self.cpu_pct),
+                temperature: None,
+                history: self.stats.cpu_history.with_samples(history),
+            });
+        }
         if settings.stats_meters & 2 != 0 {
             metrics.push(StatsMetric {
                 label: loc::t(loc::Key::StatsRamShort).to_owned(),
@@ -400,7 +435,12 @@ impl WidgetRuntime {
                 temperature: self
                     .gpu_temp_c
                     .filter(|_| settings.stats_meters & 32 != 0)
-                    .map(|c| telemetry::format_temperature(f64::from(c), weather_unit(settings))),
+                    .map(|c| {
+                        telemetry::format_temperature(
+                            f64::from(c),
+                            settings.effective_stats_temperature_unit(),
+                        )
+                    }),
                 history: self.stats.gpu_history.with_samples(history),
             });
         }
@@ -580,10 +620,15 @@ impl WidgetRuntime {
             "netspeed" => {
                 let (down, up, unit) = match (self.net.rx_bps, self.net.tx_bps) {
                     (Some(rx), Some(tx)) => {
-                        let (down, up, unit) = speed_pair(rx, tx);
+                        let (down, up, unit) = speed_pair(
+                            rx,
+                            tx,
+                            settings.net_speed_unit,
+                            settings.net_speed_show_decimals,
+                        );
                         (down, up, unit.to_owned())
                     }
-                    _ => ("—".to_owned(), "—".to_owned(), String::new()),
+                    _ => ("–".to_owned(), "–".to_owned(), String::new()),
                 };
                 let (down_history, up_history) =
                     net_histories(&self.net_down_history, &self.net_up_history);
@@ -773,25 +818,30 @@ impl WidgetRuntime {
                 }
             }
             "stats" => {
-                let mut metrics = self.stats_metrics(settings).into_iter();
-                let cpu = metrics.next()?;
-                let memory = (settings.stats_meters & 2 != 0)
-                    .then(|| metrics.next())
-                    .flatten();
-                let gpu = metrics.next();
+                // Respect the dock chip's meter flags. The first enabled
+                // metric leads with the sparkline; any further enabled
+                // metrics follow as label/value pairs. Only the GPU metric
+                // carries a temperature.
+                let metrics = self.stats_metrics(settings);
+                let primary = metrics.first()?;
                 SystemPill::Stats {
-                    cpu_label: cpu.label,
-                    cpu: cpu.value,
-                    history: cpu.history,
-                    memory: memory.map(|m| (m.label, m.value)),
-                    temperature: gpu.as_ref().and_then(|g| g.temperature.clone()),
-                    gpu: gpu.map(|g| (g.label, g.value)),
+                    cpu_label: primary.label.clone(),
+                    cpu: primary.value.clone(),
+                    history: primary.history.clone(),
+                    memory: metrics.get(1).map(|m| (m.label.clone(), m.value.clone())),
+                    gpu: metrics.get(2).map(|m| (m.label.clone(), m.value.clone())),
+                    temperature: metrics.iter().find_map(|m| m.temperature.clone()),
                 }
             }
             "netspeed" => {
                 let (down, up, unit) = match (self.net.rx_bps, self.net.tx_bps) {
-                    (Some(rx), Some(tx)) => speed_pair(rx, tx),
-                    _ => ("—".to_owned(), "—".to_owned(), ""),
+                    (Some(rx), Some(tx)) => speed_pair(
+                        rx,
+                        tx,
+                        settings.net_speed_unit,
+                        settings.net_speed_show_decimals,
+                    ),
+                    _ => ("–".to_owned(), "–".to_owned(), ""),
                 };
                 let (history, _) = net_histories(&self.net_down_history, &self.net_up_history);
                 SystemPill::Net {
@@ -856,12 +906,13 @@ impl WidgetRuntime {
     /// Forgets the cached default output device name after the device changed.
     pub fn invalidate_audio_detail(&mut self) {
         self.audio_detail_cache = None;
+        telemetry::invalidate_audio_cache();
     }
 
     /// Sets the master volume from an island slider (`0..=100`).
     pub fn set_island_volume(&mut self, percent: u32) {
         telemetry::set_audio_volume_preserving_mute(percent.min(100), true);
-        (self.audio_vol, self.audio_muted) = get_audio_state();
+        (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
         self.tooltip_text = None;
     }
 
@@ -887,13 +938,33 @@ mod tests {
 
     #[test]
     fn speed_pair_uses_the_unit_of_the_faster_direction() {
-        let (down, up, unit) = speed_pair(3 * 1_048_576, 512 * 1024);
+        use opentaskbar_core::settings::NetSpeedUnit;
+        let (down, up, unit) = speed_pair(3 * 1_048_576, 512 * 1024, NetSpeedUnit::Bytes, true);
         assert_eq!(unit, "MB/s");
         assert!(down.starts_with('3'));
         assert!(up.starts_with('0'));
-        let (down, up, unit) = speed_pair(2048, 0);
+        let (down, up, unit) = speed_pair(2048, 0, NetSpeedUnit::Bytes, true);
         assert_eq!((down.as_str(), up.as_str(), unit), ("2", "0", "KB/s"));
-        assert_eq!(speed_pair(0, 0).2, "B/s");
+        assert_eq!(speed_pair(0, 0, NetSpeedUnit::Bytes, true).2, "B/s");
+    }
+
+    #[test]
+    fn speed_pair_follows_the_unit_and_decimals_settings() {
+        use opentaskbar_core::settings::NetSpeedUnit;
+        // Bits unit: 1_500_000 B/s * 8 = 12 Mbit/s, shown as Mbps like the dock.
+        let (down, _, unit) = speed_pair(1_500_000, 0, NetSpeedUnit::Bits, true);
+        assert_eq!(unit, "Mbps");
+        assert_eq!(down, "12.0");
+        // Decimals off rounds the top tier to a whole number.
+        let (down, _, _) = speed_pair(1_500_000, 0, NetSpeedUnit::Bits, false);
+        assert_eq!(down, "12");
+        // Bytes keep the binary tiers regardless of the decimals flag.
+        let (_, _, unit) = speed_pair(2_000_000, 0, NetSpeedUnit::Bytes, false);
+        assert_eq!(unit, "MB/s");
+        // A sub-Mbps bits reading stays in whole Kbps.
+        let (down, _, unit) = speed_pair(100_000, 0, NetSpeedUnit::Bits, true);
+        assert_eq!(unit, "Kbps");
+        assert_eq!(down, "800");
     }
 
     #[test]

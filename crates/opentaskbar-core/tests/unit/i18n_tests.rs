@@ -750,3 +750,24 @@ fn otl4_default_locale_stays_uncompressed_and_bounds_reject_corruption() {
     }
     assert_eq!(tr("tr-TR", "Settings"), "Ayarlar");
 }
+
+#[test]
+fn missing_translations_are_noted_once_per_locale_and_never_for_the_default() {
+    let mut reported = std::collections::HashSet::new();
+    let non_default = usize::from(DEFAULT_LOCALE_INDEX == 0);
+    assert!(first_missing_translation(&mut reported, non_default, 42));
+    assert!(
+        !first_missing_translation(&mut reported, non_default, 42),
+        "the same locale and key are only noted once"
+    );
+    assert!(first_missing_translation(&mut reported, non_default, 43));
+    assert!(
+        !first_missing_translation(&mut reported, DEFAULT_LOCALE_INDEX, 42),
+        "the default locale has no fallback to note"
+    );
+    assert_eq!(reported.len(), 2);
+
+    // The reporting path itself must be safe to call repeatedly.
+    note_missing_translation(non_default, NUM_KEYS);
+    note_missing_translation(non_default, NUM_KEYS);
+}
