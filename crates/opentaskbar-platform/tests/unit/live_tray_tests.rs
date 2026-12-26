@@ -511,15 +511,18 @@ fn an_icon_with_an_unknown_protocol_gets_the_messages_of_both_kinds() {
     let pt = POINT { x: -120, y: 840 };
     let menu =
         |version| messages_for_version(version, |version| context_menu_messages(42, version, pt));
-    assert_eq!(
-        menu(None),
-        vec![
-            (42, WM_RBUTTONDOWN as isize),
-            (42, WM_RBUTTONUP as isize),
-            (pack_point_wparam(pt), pack_v4_lparam(WM_CONTEXTMENU, 42)),
-        ]
-    );
-    for version in [0, NOTIFYICON_VERSION_3, NOTIFYICON_VERSION_4] {
+    // Every add starts at version 0, so 0 does not tell that the app wants legacy messages.
+    for unknown in [None, Some(0)] {
+        assert_eq!(
+            menu(unknown),
+            vec![
+                (42, WM_RBUTTONDOWN as isize),
+                (42, WM_RBUTTONUP as isize),
+                (pack_point_wparam(pt), pack_v4_lparam(WM_CONTEXTMENU, 42)),
+            ]
+        );
+    }
+    for version in [NOTIFYICON_VERSION_3, NOTIFYICON_VERSION_4] {
         assert_eq!(menu(Some(version)), context_menu_messages(42, version, pt));
     }
 }

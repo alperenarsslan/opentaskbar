@@ -37,12 +37,12 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FindWindowW, GetMessageW, GetPropW, GetWindowRect, GetWindowThreadProcessId, HWND_BOTTOM,
-    HWND_BROADCAST, HWND_TOPMOST, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, RemovePropW, SC_TASKLIST, SMTO_ABORTIFHUNG,
-    SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendNotifyMessageW,
-    SetPropW, SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW, WM_COPYDATA, WM_DESTROY,
-    WM_NULL, WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, RemovePropW, SC_TASKLIST,
+    SMTO_ABORTIFHUNG, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
+    SendNotifyMessageW, SetPropW, SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW,
+    WM_COPYDATA, WM_DESTROY, WM_NULL, WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::{
@@ -96,9 +96,14 @@ fn tray_process_image_path(pid: u32) -> String {
 #[path = "cache.rs"]
 mod cache;
 pub use cache::recovered_callback;
+#[path = "clicked_icon.rs"]
+mod clicked_icon;
+pub use clicked_icon::remember_click;
 
 /// `COPYDATASTRUCT.dwData` value for `Shell_NotifyIconW` packets.
 const COPYDATA_TRAY_NOTIFY: usize = 1;
+/// The same for `Shell_NotifyIconGetRect`.
+const COPYDATA_ICON_RECT: usize = 3;
 
 /// Upper bound for a `SHELLTRAYDATA` payload. The largest documented
 /// `NOTIFYICONDATAW` (Vista+, 64-bit) is under 1 KiB; 4 KiB leaves room for
@@ -220,6 +225,15 @@ thread_local! {
 #[must_use]
 pub(super) fn is_repeated_add(event: &ParsedTrayEvent, registered: impl FnOnce() -> bool) -> bool {
     event.message == NIM_ADD && (event.guid.is_none() || registered())
+}
+
+/// Whether Explorer denies knowing the icon. It fails every position request while its taskbar
+/// is hidden, so the failure only means something while the taskbar is visible.
+fn icon_is_gone(hwnd: usize, uid: Option<u32>, guid: Option<&str>) -> bool {
+    native_tray::find().is_some_and(|tray| {
+        // SAFETY: read-only query of a window handle.
+        unsafe { IsWindowVisible(tray.hwnd as HWND) != 0 }
+    }) && !crate::tray_host::notification_icon_exists(hwnd, uid, guid)
 }
 
 /// Whether `TaskbarCreated` announced another taskbar than the one observed so far.
@@ -643,10 +657,20 @@ unsafe extern "system" fn spy_wnd_proc(
 
     if msg == WM_COPYDATA {
         let mut observed_event = None;
+        let mut icon_rect_request = None;
         if lparam != 0 {
             // SAFETY: `lparam` is a valid `COPYDATASTRUCT` pointer for the
             // duration of `WM_COPYDATA`.
             let cds = unsafe { &*(lparam as *const CopyDataStruct) };
+            if cds.tag == COPYDATA_ICON_RECT
+                && !cds.payload.is_null()
+                && cds.size <= SHELL_TRAY_MAX_BYTES
+            {
+                // SAFETY: `payload` holds `size` readable bytes until this message returns.
+                icon_rect_request = Some(unsafe {
+                    std::slice::from_raw_parts(cds.payload.cast::<u8>(), cds.size as usize)
+                });
+            }
             // Cap WM_COPYDATA payload before forming a slice (max valid
             // SHELLTRAYDATA layout is < 1 KiB; avoids UB on x86 and huge reads).
             if cds.tag == COPYDATA_TRAY_NOTIFY
@@ -722,18 +746,16 @@ unsafe extern "system" fn spy_wnd_proc(
                 if let Some((mut event, pid, exe_path)) = observed_event {
                     cache::observe(&event, pid, &exe_path, explorer.pid, result != 0);
                     if result == 0 {
-                        let registered = || {
-                            crate::tray_host::notification_icon_exists(
-                                event.hwnd,
-                                Some(event.uid),
-                                event.guid.as_deref(),
-                            )
-                        };
+                        let registered =
+                            || !icon_is_gone(event.hwnd, Some(event.uid), event.guid.as_deref());
                         if !is_repeated_add(&event, registered) {
                             return 0;
                         }
                         // An update keeps the protocol observed for the registration.
                         event.message = NIM_MODIFY;
+                    }
+                    if event.message == NIM_DELETE {
+                        clicked_icon::forget(&event);
                     }
                     // A declared protocol outranks the one this update suggests.
                     event.implied_version =
@@ -745,6 +767,11 @@ unsafe extern "system" fn spy_wnd_proc(
                     if changed {
                         notify_updates();
                     }
+                }
+                if result == 0
+                    && let Some(corner) = icon_rect_request.and_then(clicked_icon::corner)
+                {
+                    return corner as LRESULT;
                 }
                 return result as LRESULT;
             }

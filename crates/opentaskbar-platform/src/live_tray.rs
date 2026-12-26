@@ -34,14 +34,16 @@ mod spy;
 #[cfg(not(feature = "store"))]
 pub use spy::{
     ReassertBudget, cached_snapshot, is_reassert_trigger, is_running, observed_pin_keys,
-    recovered_callback, request_stop, snapshot, spy_needs_raise, start, stop, subscribe_updates,
-    taskbar_generation, unsubscribe_updates,
+    recovered_callback, remember_click, request_stop, snapshot, spy_needs_raise, start, stop,
+    subscribe_updates, taskbar_generation, unsubscribe_updates,
 };
 
 /// The Store build uses Explorer UI Automation instead of the observer.
 #[cfg(feature = "store")]
 mod store_api {
     use super::LiveTrayIcon;
+
+    pub fn remember_click(_icon: &LiveTrayIcon, _point: super::POINT) {}
 
     pub fn recovered_callback(
         _pid: u32,
@@ -863,14 +865,16 @@ pub(crate) fn validated_visible_icons(
     guard.visible_icons()
 }
 
-/// Messages for an icon whose protocol may be unknown. The legacy packets then come first,
-/// followed by the one version 4 apps act on. The two carry the icon ID in different places,
-/// so an app recognizes only the kind it registered for.
+/// Messages for an icon whose protocol may be unknown. Version 0 counts as unknown: every
+/// accepted add starts there, and the `NIM_SETVERSION` after it can reach Explorer without
+/// passing the observer. The legacy packets then come first, followed by the one version 4
+/// apps act on. The two carry the icon ID in different places, so an app recognizes only the
+/// kind it registered for.
 pub(super) fn messages_for_version(
     version: Option<u32>,
     build: impl Fn(u32) -> Vec<(usize, isize)>,
 ) -> Vec<(usize, isize)> {
-    let Some(version) = version else {
+    let Some(version) = version.filter(|version| *version != 0) else {
         let mut messages = build(0);
         messages.extend(build(NOTIFYICON_VERSION_4).pop());
         return messages;
@@ -884,7 +888,7 @@ pub fn post_tray_context_menu(icon: &LiveTrayIcon, click_point: POINT) -> TrayCo
     let messages = messages_for_version(icon.version, |version| {
         context_menu_messages(icon.uid, version, click_point)
     });
-    post_tray_messages(icon, messages)
+    post_tray_messages(icon, click_point, messages)
 }
 
 /// Delivers a primary activation to a verified notification icon owner.
@@ -896,7 +900,7 @@ pub fn post_tray_primary_activation(
     let messages = messages_for_version(icon.version, |version| {
         primary_activation_messages(icon.uid, version, point, double_click)
     });
-    post_tray_messages(icon, messages)
+    post_tray_messages(icon, point, messages)
 }
 
 /// Keyboard selection uses NIN_KEYSELECT with the registered protocol.
@@ -913,7 +917,7 @@ pub fn post_tray_keyboard_activation(icon: &LiveTrayIcon, point: POINT) -> TrayC
             primary_activation_messages(icon.uid, version, point, false)
         }
     });
-    post_tray_messages(icon, messages)
+    post_tray_messages(icon, point, messages)
 }
 
 /// Deliver a middle-click without invoking any window-management action.
@@ -930,10 +934,14 @@ pub fn post_tray_middle_click(icon: &LiveTrayIcon, point: POINT) -> TrayContextM
             })
             .collect()
     });
-    post_tray_messages(icon, messages)
+    post_tray_messages(icon, point, messages)
 }
 
-fn post_tray_messages(icon: &LiveTrayIcon, messages: Vec<(usize, isize)>) -> TrayContextMenuResult {
+fn post_tray_messages(
+    icon: &LiveTrayIcon,
+    point: POINT,
+    messages: Vec<(usize, isize)>,
+) -> TrayContextMenuResult {
     if icon.hidden || icon.callback_message == 0 || !is_live_icon_valid(icon) {
         return TrayContextMenuResult::Unavailable;
     }
@@ -944,6 +952,8 @@ fn post_tray_messages(icon: &LiveTrayIcon, messages: Vec<(usize, isize)>) -> Tra
     if pid == 0 || target_thread == 0 || (icon.pid != 0 && pid != icon.pid) {
         return TrayContextMenuResult::Unavailable;
     }
+
+    remember_click(icon, point);
 
     // Grant foreground rights before posting so the app's `SetForegroundWindow`
     // + `TrackPopupMenu` (or async custom popup) succeeds cleanly.
