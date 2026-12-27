@@ -599,6 +599,22 @@ impl DockState {
             if animate_closes && (pruned_closed || len_changed) {
                 self.window_close_fast_until = Some(now + WINDOW_CLOSE_FAST_HOLD);
             }
+            // Only a fresh, complete snapshot tells which apps are gone.
+            if snapshot_received && self.content_order_drag.is_none() {
+                let aggregate = layout::aggregate_by_executable_path(&self.settings);
+                let (windows, slots) = (&self.window_inventory, &self.slots);
+                layout::forget_closed_apps(&mut self.settings.dock_item_order, |token| {
+                    slots
+                        .iter()
+                        .any(|slot| layout::content_token_matches(token, &slot.key))
+                        || windows.iter().any(|window| {
+                            layout::content_token_matches(
+                                token,
+                                &running_group_key(window, aggregate),
+                            )
+                        })
+                });
+            }
         }
         self.sync_slot_alerts_and_icon_retries();
         self.sync_window_close_timer();

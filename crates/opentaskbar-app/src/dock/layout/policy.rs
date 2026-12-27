@@ -194,6 +194,19 @@ fn saved_order_position(saved: &[String], token: &str) -> Option<usize> {
         })
 }
 
+/// Whether `token` names an app that is not pinned, only running.
+fn is_running_app_token(token: &str) -> bool {
+    ["exe:", "aumid:", "hwnd:"]
+        .iter()
+        .any(|prefix| token_payload(token, prefix).is_some())
+}
+
+/// Drops the places of unpinned apps that were closed, like the Windows taskbar does: opened
+/// again, they join the end instead of pushing apart the pins they were once dragged between.
+pub(crate) fn forget_closed_apps(order: &mut Vec<String>, on_dock: impl Fn(&str) -> bool) {
+    order.retain(|token| !is_running_app_token(token) || on_dock(token));
+}
+
 /// Saved positions take precedence. Unlisted items join their natural neighbors
 /// without moving any previously ordered item, even when categories are mixed.
 fn resolve_content_order(cells: Vec<ContentCell>, saved: &[String]) -> Vec<ContentCell> {
