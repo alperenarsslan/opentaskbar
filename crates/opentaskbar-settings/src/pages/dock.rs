@@ -627,6 +627,35 @@ impl SettingsView {
                         ),
                         SettingRowLayout::Inline,
                     ),
+                    disabled_hint_with_state(
+                        SharedString::from("hint-windows-extend-under-dock"),
+                        t,
+                        self.settings.auto_hide != AutoHideMode::Disabled,
+                        loc::t_fmt("DisabledReasonTurnOffAbove", &[loc::t("AutoHide")]),
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("DockWindowsExtendUnder"),
+                                t,
+                                Some("\u{E740}"),
+                                loc::t("DockWindowsExtendUnder"),
+                                Some(loc::t("SettingDescWindowsExtendUnderDock").into()),
+                                self.bool_switch_with_state(
+                                    "sw-windows-extend-under-dock",
+                                    t,
+                                    enabled,
+                                    BoolSwitchBinding::Field {
+                                        checked: self.settings.windows_extend_under_dock,
+                                        field: |s| &mut s.windows_extend_under_dock,
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
+                        self.disabled_hint_state(),
+                        cx,
+                    )
+                    .into_any_element(),
                     self.setting_row(
                         Some("FocusMode"),
                         t,

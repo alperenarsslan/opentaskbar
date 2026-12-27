@@ -105,6 +105,7 @@ gated against it by `cargo xtask gate version`.
 - Recover a dock whose UI remains unresponsive, and preserve newer dock sessions during recovery.
 - The dock no longer freezes while an app it started waits for administrator approval, and a click on the waiting prompt's icon opens it.
 - Place the Dock beside a native taskbar that stays visible instead of drawing over it, and move it back once the replacement is active.
+- Turn on **Windows extend under the dock** to let maximized windows fill the whole screen while the dock stays in front of them. Off by default.
 - Restoring the taskbar from Settings asks a running Dock to close first, so the taskbar is not hidden again at once.
 
 ### Dock interaction

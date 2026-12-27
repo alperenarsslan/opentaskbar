@@ -3276,7 +3276,8 @@ pub fn run(
                 break;
             }
             let settings = scoped_dock_settings(settings.clone(), &monitor, !is_main);
-            let auto_hide = settings.auto_hide != AutoHideMode::Disabled;
+            // Reservation only: a dock that reserves nothing is treated like an auto-hide dock.
+            let auto_hide = !settings.reserves_screen_space();
             let initial_pins = if !settings.mirror_main_dock
                 && settings
                     .monitor_dock_pins

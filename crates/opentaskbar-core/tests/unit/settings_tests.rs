@@ -3030,6 +3030,18 @@ fn legacy_single_currency_file_opens_as_one_instance_and_keeps_its_keys() {
 }
 
 #[test]
+fn only_a_visible_dock_that_does_not_extend_windows_under_it_reserves_space() {
+    let mut settings: DockSettings = serde_json::from_str("{}").unwrap();
+    assert!(!settings.windows_extend_under_dock);
+    assert!(settings.reserves_screen_space());
+    settings.windows_extend_under_dock = true;
+    assert!(!settings.reserves_screen_space());
+    settings.windows_extend_under_dock = false;
+    settings.auto_hide = AutoHideMode::Smart;
+    assert!(!settings.reserves_screen_space());
+}
+
+#[test]
 fn period_progress_chip_mode_keys_round_trip_and_sanitize() {
     let dir = temp_dir("cfg-period-progress-modes");
     let path = dir.join("settings.json");

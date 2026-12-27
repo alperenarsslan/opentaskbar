@@ -181,6 +181,8 @@ const C3_NEW_KEYS: &[&str] = &[
     "ClipboardProtectedFormatsNotice",
     "ClipboardKeepOff",
     "ClipboardEnableHistory",
+    "DockWindowsExtendUnder",
+    "SettingDescWindowsExtendUnderDock",
     "ClipboardClearConfirm",
     "ClipboardUnknownSource",
     "ClipboardRetention",

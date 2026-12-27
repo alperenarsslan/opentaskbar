@@ -518,6 +518,11 @@ pub fn catalog(
             ),
             ("FocusMode", "", "focus mode minimal widgets"),
             (
+                "DockWindowsExtendUnder",
+                "",
+                "maximized fullscreen reserve space work area behind",
+            ),
+            (
                 "RevealDockOnWinKey",
                 "",
                 "windows key reveal show hotkey fullscreen",

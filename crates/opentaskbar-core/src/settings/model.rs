@@ -2056,6 +2056,9 @@ pub struct DockSettings {
     pub size: DockSize,
     pub theme: AppTheme,
     pub auto_hide: AutoHideMode,
+    /// With auto-hide off, the dock stays in front of windows without
+    /// reserving screen space, so maximized windows reach the screen edge.
+    pub windows_extend_under_dock: bool,
     pub dock_background: SurfaceBackground,
     pub dock_opacity: f64,
     pub dock_border_thickness: f64,
@@ -2621,6 +2624,7 @@ impl Default for DockSettings {
             size: DockSize::Compact,
             theme: AppTheme::System,
             auto_hide: AutoHideMode::Disabled,
+            windows_extend_under_dock: false,
             dock_background: SurfaceBackground::Glass,
             dock_opacity: 0.9,
             dock_border_thickness: 1.0,
@@ -2850,6 +2854,13 @@ impl DockSettings {
     #[must_use]
     pub const fn taskbar_replacement_consent_required(&self) -> bool {
         !self.taskbar_replacement_consented
+    }
+
+    /// Whether the dock keeps a strip of the screen for itself, so maximized
+    /// windows stop at it. An auto-hiding dock never does.
+    #[must_use]
+    pub fn reserves_screen_space(&self) -> bool {
+        self.auto_hide == AutoHideMode::Disabled && !self.windows_extend_under_dock
     }
 
     /// Records the answer to the first-run taskbar prompt. Both answers mark the
