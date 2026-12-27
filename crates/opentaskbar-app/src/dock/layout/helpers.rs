@@ -40,8 +40,7 @@ pub use opentaskbar_design::tokens::{
     MotionPolicy, effective_animations_enabled, resolve_motion_policy,
 };
 pub use opentaskbar_ui::chip_spec::{
-    QUICK_SETTINGS_ZONES, QuickSettingsLayout, quick_settings_drawn_zones, quick_settings_layout,
-    quick_settings_zone,
+    QuickSettingsLayout, QuickSettingsTarget, quick_settings_layout, quick_settings_zone,
 };
 
 pub use opentaskbar_ui::layout::effective_decorative_motion_enabled;
@@ -578,10 +577,10 @@ pub fn apply_widget_order<'a>(ids: &[&'a str], order: &[String]) -> Vec<&'a str>
     out
 }
 
-/// Keep overflow compaction at or above the 216 DIP chip's compact density width.
-pub(crate) const QUICK_SETTINGS_MIN_WIDTH_DIPS: f32 = 177.12;
+/// Keep overflow compaction at or above the chip's compact density width.
+pub(crate) const QUICK_SETTINGS_MIN_SCALE: f32 = 0.82;
 
-/// The portrait Quick Settings summary retains its single Wi-Fi toggle action.
+/// The portrait Quick Settings summary shows and toggles only its first module.
 pub(crate) fn widget_direct_click_x(id: &str, rel_x: f32, vertical: bool) -> f32 {
     if id == "quicksettings" && vertical {
         0.0
@@ -590,14 +589,16 @@ pub(crate) fn widget_direct_click_x(id: &str, rel_x: f32, vertical: bool) -> f32
     }
 }
 
-/// Click position on the original Quick Settings chip that presses button `zone`, wherever
-/// the user put it.
-pub(crate) fn quick_settings_click_x(zone: u8, width: f32) -> f32 {
-    let zones =
-        quick_settings_layout(width, &opentaskbar_core::settings::QuickSettingsGroup::ALL).zones;
-    zones
+/// Click position in the middle of zone `zone` of the Quick Settings chip.
+pub(crate) fn quick_settings_click_x(
+    modules: impl IntoIterator<Item = opentaskbar_core::settings::QuickSettingsModule>,
+    zone: u8,
+    width: f32,
+) -> f32 {
+    quick_settings_layout(modules, width)
+        .zones
         .get(usize::from(zone))
-        .map_or(0.0, |(left, right)| (left + right) * 0.5)
+        .map_or(0.0, |zone| (zone.left + zone.right) * 0.5)
 }
 
 /// Click position on the original Screenshot chip that captures the mode under `rel_x` in

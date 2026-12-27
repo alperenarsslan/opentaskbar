@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use opentaskbar_core::settings::{
-    ChipPart, ChipPartLayout, DEFAULT_GLASS_OPACITY, QuickSettingsGroup, QuickSettingsOrder,
-    VisibilityRule, VisibilityTrigger, WidgetGlass, supports_button_order, supports_chip_layout,
+    ChipPart, ChipPartLayout, DEFAULT_GLASS_OPACITY, VisibilityRule, VisibilityTrigger,
+    WidgetGlass, supports_chip_layout,
 };
 use plainui::components::{
     Button, ButtonSize as PlainButtonSize, ButtonStyleOverride, ButtonVariant as PlainButtonVariant,
@@ -31,23 +31,6 @@ const fn chip_part_slug(part: ChipPart) -> &'static str {
         ChipPart::Value => "value",
         ChipPart::Graph => "graph",
     }
-}
-
-/// `order` with `group` one step earlier or later; unchanged at the end it is moved to.
-fn move_button_group(
-    mut order: QuickSettingsOrder,
-    group: QuickSettingsGroup,
-    later: bool,
-) -> QuickSettingsOrder {
-    if let Some(from) = order.iter().position(|item| *item == group) {
-        let to = if later {
-            (from + 1).min(order.len() - 1)
-        } else {
-            from.saturating_sub(1)
-        };
-        order.swap(from, to);
-    }
-    order
 }
 
 /// One line of a reorderable list: its name and the controls that change it.
@@ -213,9 +196,6 @@ impl SettingsView {
                 cx,
             ));
         }
-        if supports_button_order(id) {
-            rows.push(self.render_button_order_row(t, cx));
-        }
         rows.push(self.render_widget_expand_row(id, personal.is_some_and(|p| p.expand), t, cx));
 
         rows.extend(self.render_visibility_rule_rows(id, personal.and_then(|p| p.rule), t, cx));
@@ -314,46 +294,9 @@ impl SettingsView {
         )
     }
 
-    /// The order of the buttons on the quick settings chip.
-    fn render_button_order_row(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
-        let order = self.settings.quick_settings_order();
-        let mut list = div().w_full().flex().flex_col().gap(px(spacing::MD));
-        for (index, group) in order.into_iter().enumerate() {
-            let label = loc::t(group.label_key());
-            let buttons = self.move_buttons(
-                &(group as u8).to_string(),
-                label,
-                (index, order.len()),
-                t,
-                move |settings, later| {
-                    let order = move_button_group(settings.quick_settings_order(), group, later);
-                    settings.set_quick_settings_order(order);
-                },
-                cx,
-            );
-            list = list.child(order_line(label, true, buttons, t));
-        }
-        if order != QuickSettingsGroup::ALL {
-            list = list.child(self.order_reset(
-                t,
-                |settings| settings.set_quick_settings_order(QuickSettingsGroup::ALL),
-                cx,
-            ));
-        }
-        self.setting_row(
-            None,
-            t,
-            Some("\u{E80A}"),
-            loc::t(loc::Key::ChipPartsTitle),
-            Some(loc::t(loc::Key::SettingDescChipParts).into()),
-            list,
-            SettingRowLayout::Stack,
-        )
-    }
-
     /// The arrows that move the item named `label` one step `(earlier, later)` from its
     /// `place` (index and count). `apply` learns whether it moves later.
-    fn move_buttons(
+    pub(super) fn move_buttons(
         &self,
         slug: &str,
         label: &str,
@@ -417,7 +360,7 @@ impl SettingsView {
     }
 
     /// The button below a changed order that brings the original back.
-    fn order_reset(
+    pub(super) fn order_reset(
         &self,
         t: &UiTheme,
         apply: impl Fn(&mut DockSettings) + 'static,
@@ -829,6 +772,7 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use opentaskbar_core::settings::QuickSettingsModule;
 
     #[test]
     fn part_layout_edits_preserve_explicit_layout_and_protect_last_visible_part() {
@@ -974,12 +918,8 @@ mod tests {
 
         // A changed button order adds the reset button to its row.
         view.update(cx, |this, cx| {
-            let order = move_button_group(
-                this.settings.quick_settings_order(),
-                QuickSettingsGroup::Panel,
-                false,
-            );
-            this.settings.set_quick_settings_order(order);
+            this.settings
+                .move_quick_settings_module(QuickSettingsModule::Panel, true);
             this.open_widget_editor(WidgetEditor::Widget("quicksettings".to_owned()), cx);
         });
         cx.update(|window, _| window.refresh());
@@ -998,7 +938,7 @@ mod tests {
     }
 
     #[test]
-    fn every_special_widget_can_be_arranged_by_parts_or_by_buttons() {
+    fn every_special_widget_but_quick_settings_can_be_arranged_by_parts() {
         for (id, layout) in [
             ("media", true),
             ("quicksettings", false),
@@ -1012,24 +952,7 @@ mod tests {
             ("filedrop", true),
         ] {
             assert_eq!(supports_chip_layout(id), layout, "layout gating for {id}");
-            assert_eq!(supports_button_order(id), !layout, "button gating for {id}");
         }
-    }
-
-    #[test]
-    fn a_button_group_moves_one_step_and_stops_at_the_ends() {
-        use QuickSettingsGroup::{Bluetooth, NightLight, Panel, WiFi};
-        let start = QuickSettingsGroup::ALL;
-        assert_eq!(
-            move_button_group(start, Panel, false),
-            [WiFi, Bluetooth, Panel, NightLight]
-        );
-        assert_eq!(
-            move_button_group(start, WiFi, true),
-            [Bluetooth, WiFi, NightLight, Panel]
-        );
-        assert_eq!(move_button_group(start, WiFi, false), start);
-        assert_eq!(move_button_group(start, Panel, true), start);
     }
 
     #[test]

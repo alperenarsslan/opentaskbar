@@ -43,7 +43,7 @@ pub fn personalize(
 /// `extra` holds detail lines only the runtime knows.
 fn personalize_with(
     id: &str,
-    mut spec: WidgetChipSpec,
+    spec: WidgetChipSpec,
     settings: &DockSettings,
     expanded: bool,
     extra: Vec<(String, String)>,
@@ -51,9 +51,6 @@ fn personalize_with(
     let Some(personal) = settings.widget_personal(id) else {
         return spec;
     };
-    if let Some(order) = personal.buttons {
-        spec.order_buttons(order);
-    }
     let layout = personal
         .layout
         .as_ref()
@@ -1145,7 +1142,7 @@ fn reading_active(base: &WidgetChipSpec) -> Option<bool> {
 mod tests {
     use super::*;
     use opentaskbar_core::settings::{
-        ClockAppearance, ClockDateLayout, PeriodProgressChipMode, QuickSettingsGroup,
+        ClockAppearance, ClockDateLayout, PeriodProgressChipMode, QuickSettingsModule,
         SystemStatsAppearance, WirelessBatteryAppearance,
     };
     use opentaskbar_ui::atmosphere::{CaffeineMood, SkyTime};
@@ -1231,12 +1228,11 @@ mod tests {
             (
                 "quicksettings",
                 WidgetChipSpec::QuickSettings {
-                    pills: [
-                        ("Wi-Fi".into(), true),
-                        ("Bluetooth".into(), true),
-                        ("Night light".into(), false),
+                    modules: vec![
+                        (QuickSettingsModule::Wifi, true),
+                        (QuickSettingsModule::Bluetooth, true),
+                        (QuickSettingsModule::NightLight, false),
                     ],
-                    order: QuickSettingsGroup::ALL,
                 },
             ),
             (
@@ -1442,35 +1438,34 @@ mod tests {
     }
 
     #[test]
-    fn the_quick_settings_order_reaches_every_look_of_the_dock_chip_only() {
-        use QuickSettingsGroup::{Bluetooth, NightLight, Panel, WiFi};
-        let chosen = [Panel, NightLight, Bluetooth, WiFi];
-        let shown = |spec: &WidgetChipSpec| match spec.body() {
-            WidgetChipSpec::QuickSettings { order, .. } => *order,
-            WidgetChipSpec::Styled {
-                base,
-                data: ChipLookData::Controls { order, .. },
-                ..
-            } => {
-                let WidgetChipSpec::QuickSettings { order: base, .. } = base.as_ref() else {
-                    panic!("unexpected base {base:?}");
-                };
-                assert_eq!(base, order);
-                *order
+    fn the_quick_settings_order_reaches_every_look_of_the_chip_and_its_details() {
+        use QuickSettingsModule::{Bluetooth, NightLight, Panel, Wifi};
+        let shown = |spec: &WidgetChipSpec| -> Vec<QuickSettingsModule> {
+            match spec.body() {
+                WidgetChipSpec::QuickSettings { modules } => {
+                    modules.iter().map(|(module, _)| *module).collect()
+                }
+                WidgetChipSpec::Styled {
+                    data: ChipLookData::Controls { toggles },
+                    ..
+                } => toggles.iter().map(|(module, ..)| *module).collect(),
+                other => panic!("unexpected {other:?}"),
             }
-            other => panic!("unexpected {other:?}"),
         };
         for look in opentaskbar_core::settings::ChipLookFamily::QuickSettings.looks() {
             let mut settings = DockSettings::default();
             settings.set_chip_look("quicksettings", *look);
-            settings.set_quick_settings_order(chosen);
+            settings.move_quick_settings_module(NightLight, true);
+            settings.move_quick_settings_module(Wifi, false);
+            settings.move_quick_settings_module(Wifi, false);
+            settings.move_quick_settings_module(Panel, true);
             settings.set_widget_expand("quicksettings", true);
+            let chosen = settings.visible_quick_settings_modules(false);
+            assert_eq!(chosen, [NightLight, Wifi, Panel, Bluetooth], "{look:?}");
             let mut runtime = WidgetRuntime::with_settings(&settings);
+            runtime.ethernet_connected = false;
             let dock = runtime.dock_chip_spec("quicksettings", &settings, true);
             assert_eq!(shown(&dock), chosen, "{look:?}");
-            // The Dynamic Island and vertical docks keep the original order.
-            let plain = runtime.chip_spec("quicksettings", &settings, true);
-            assert_eq!(shown(&plain), QuickSettingsGroup::ALL, "{look:?}");
 
             runtime.expanded_chip = Some("quicksettings".into());
             let open = runtime.dock_chip_spec("quicksettings", &settings, true);
@@ -1480,7 +1475,7 @@ mod tests {
                 .iter()
                 .map(|(label, _)| label.as_str())
                 .collect();
-            let expected = [loc::Key::NightLight, loc::Key::Bluetooth, loc::Key::WiFi].map(loc::t);
+            let expected = [loc::Key::NightLight, loc::Key::WiFi, loc::Key::Bluetooth].map(loc::t);
             assert_eq!(names, expected, "{look:?}");
         }
     }

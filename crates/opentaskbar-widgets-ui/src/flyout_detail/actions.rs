@@ -5031,15 +5031,20 @@ impl WidgetRuntime {
                             LiveOutcome::Close
                         }
                         // Home view actions
-                        (QsView::Home, LiveEvent::Click(100)) => {
+                        // Without radio-click toggling, the tiles open their lists below.
+                        (QsView::Home, LiveEvent::Click(100))
+                            if settings.quick_settings_radio_click_toggles() =>
+                        {
                             self.toggle_radio("wifi");
                             LiveOutcome::Update(build_qs_home(self, settings))
                         }
-                        (QsView::Home, LiveEvent::Click(101)) => {
+                        (QsView::Home, LiveEvent::Click(101))
+                            if settings.quick_settings_radio_click_toggles() =>
+                        {
                             self.toggle_radio("bluetooth");
                             LiveOutcome::Update(build_qs_home(self, settings))
                         }
-                        (QsView::Home, LiveEvent::Click(150)) => {
+                        (QsView::Home, LiveEvent::Click(100 | 150)) => {
                             mode = QsView::Wifi;
                             let bt_live = self.bt_battery.lock().map_or_else(
                                 |p| p.into_inner().devices.clone(),
@@ -5055,7 +5060,7 @@ impl WidgetRuntime {
                             );
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
-                        (QsView::Home, LiveEvent::Click(151)) => {
+                        (QsView::Home, LiveEvent::Click(101 | 151)) => {
                             mode = QsView::Bluetooth;
                             let bt_live = self.bt_battery.lock().map_or_else(
                                 |p| p.into_inner().devices.clone(),

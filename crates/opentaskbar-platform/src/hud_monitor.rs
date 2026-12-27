@@ -165,6 +165,8 @@ struct PowerSample {
 struct NetworkSample {
     connected: bool,
     wireless: bool,
+    /// A cable is connected, whichever adapter the other fields describe.
+    ethernet: bool,
     name: String,
 }
 
@@ -764,6 +766,10 @@ mod probe {
         CHANGES.load(Ordering::Acquire)
     }
 
+    pub(super) fn latest_ethernet() -> Option<bool> {
+        latest_network().as_ref().map(|sample| sample.ethernet)
+    }
+
     /// `NotifyIpInterfaceChange` callback, run on a system thread: record the change
     /// only (no allocation, no locks, no probe).
     unsafe extern "system" fn interface_changed(
@@ -790,6 +796,13 @@ mod probe {
 /// is detached instead of delaying shutdown.
 pub fn shutdown_hud_workers(timeout: std::time::Duration) -> bool {
     probe::shutdown(timeout)
+}
+
+/// Whether an Ethernet cable is connected, per the last finished probe (`None` before the first
+/// one or when it failed). Queues the next probe; never blocks.
+pub fn poll_ethernet_connected() -> Option<bool> {
+    probe::request_network();
+    probe::latest_ethernet()
 }
 
 /// Plain toast-style HUD for Smart OCR, screenshots, reminders and similar one-shot messages.
@@ -1059,6 +1072,7 @@ mod win {
 
     const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
     const IF_TYPE_IEEE80211: u32 = 71;
+    const NDIS_PHYSICAL_MEDIUM_BLUETOOTH: i32 = 10;
     const IF_OPER_STATUS_UP: i32 = 1;
     const MEDIA_CONNECT_STATE_CONNECTED: i32 = 1;
     const MAX_PHYSICAL_MONITORS: usize = 4;
@@ -1190,6 +1204,7 @@ mod win {
         let mut sample = NetworkSample {
             connected: false,
             wireless: false,
+            ethernet: false,
             name: String::new(),
         };
         for row in rows {
@@ -1202,11 +1217,15 @@ mod win {
                 && row.MediaConnectState == MEDIA_CONNECT_STATE_CONNECTED
             {
                 let wireless = row.Type == IF_TYPE_IEEE80211;
+                // Bluetooth tethering reports itself as an Ethernet adapter.
+                sample.ethernet |=
+                    !wireless && row.PhysicalMediumType != NDIS_PHYSICAL_MEDIUM_BLUETOOTH;
                 // Prefer reporting Wi-Fi when both are connected.
                 if !sample.connected || (wireless && !sample.wireless) {
                     sample = NetworkSample {
                         connected: true,
                         wireless,
+                        ethernet: sample.ethernet,
                         name: wide_to_string(&row.Alias, MAX_LABEL_CHARS),
                     };
                 }

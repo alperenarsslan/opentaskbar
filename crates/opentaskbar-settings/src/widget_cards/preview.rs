@@ -1,6 +1,8 @@
 #![allow(clippy::unreadable_literal)]
 use crate::*;
-use opentaskbar_core::settings::{DockSettings, ScreenTimeChipStyle, WidgetDensityMode};
+use opentaskbar_core::settings::{
+    DockSettings, QuickSettingsModule, ScreenTimeChipStyle, WidgetDensityMode,
+};
 use opentaskbar_ui::chip_spec::{ChipChrome, ChipPaintData};
 use std::{
     cell::{OnceCell, RefCell},
@@ -144,6 +146,11 @@ fn preview_width_for_spec(
             let w = widgets::brightness_width_dips(*show_percent) * density;
             return if *show_percent { w } else { w.max(48.0) };
         }
+        WidgetChipSpec::QuickSettings { modules } => {
+            opentaskbar_ui::chip_spec::quick_settings_width_dips(
+                modules.iter().map(|(module, _)| *module),
+            )
+        }
         WidgetChipSpec::DayProgress { mode, .. } => widgets::period_progress_width_dips(*mode),
         WidgetChipSpec::Media { .. } => {
             return opentaskbar_ui::media_style::media_chip_width_dips(
@@ -238,12 +245,24 @@ fn live_preview_width(
         .max(preview_chip_width(&look, base, settings, height))
 }
 
+/// Turns on some of the connection and light switches when all of them are off.
+fn fill_sample_switches<'a>(modules: impl Iterator<Item = (QuickSettingsModule, &'a mut bool)>) {
+    let switches: Vec<_> = modules
+        .filter(|(module, _)| *module != QuickSettingsModule::Panel)
+        .map(|(_, on)| on)
+        .collect();
+    if switches.iter().all(|on| !**on) {
+        for (on, sample) in switches.into_iter().zip([true, false, true]) {
+            *on = sample;
+        }
+    }
+}
+
 /// Gives the cards of one widget the same telling sample where its own state would leave
 /// them all empty: no switch on, an idle timer or session, a period that has just begun.
 fn fill_card_sample(spec: &mut WidgetChipSpec, id: &str) {
     use opentaskbar_ui::atmosphere::CaffeineMood;
     use opentaskbar_ui::chip_look::{ChipLookData, permille};
-    const SWITCHES: [bool; 3] = [true, false, true];
     const PASSED: f32 = 0.62;
     let telling = 200..=850;
     let (hours_left, days_left) = match widgets::registry::canonical_widget_id(id) {
@@ -255,7 +274,9 @@ fn fill_card_sample(spec: &mut WidgetChipSpec, id: &str) {
     let base = match spec {
         WidgetChipSpec::Styled { base, data, .. } => {
             match data {
-                ChipLookData::Controls { on, .. } if *on == [false; 3] => *on = SWITCHES,
+                ChipLookData::Controls { toggles } => {
+                    fill_sample_switches(toggles.iter_mut().map(|(module, on, _)| (*module, on)));
+                }
                 ChipLookData::Period {
                     percent,
                     left,
@@ -277,10 +298,8 @@ fn fill_card_sample(spec: &mut WidgetChipSpec, id: &str) {
         base => base,
     };
     match base {
-        WidgetChipSpec::QuickSettings { pills, .. } if pills.iter().all(|(_, on)| !on) => {
-            for ((_, on), sample) in pills.iter_mut().zip(SWITCHES) {
-                *on = sample;
-            }
+        WidgetChipSpec::QuickSettings { modules } => {
+            fill_sample_switches(modules.iter_mut().map(|(module, on)| (*module, on)));
         }
         WidgetChipSpec::DayProgress {
             ratio,
@@ -394,26 +413,32 @@ pub(super) enum ResourcePreviewOverride {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct PersonalPreviewKey {
     parts: Option<[(opentaskbar_core::settings::ChipPart, bool); 4]>,
-    buttons: Option<opentaskbar_core::settings::QuickSettingsOrder>,
+    /// Quick Settings buttons in their chosen order.
+    buttons: Vec<QuickSettingsModule>,
     glass: Option<(String, u8)>,
 }
 
 impl PersonalPreviewKey {
     fn for_widget(id: &str, settings: &DockSettings) -> Option<Self> {
-        let personal = settings.widget_personal(id)?;
-        let parts = personal.layout.as_ref().map(|layout| {
-            let mut iter = layout.parts();
-            std::array::from_fn(|_| {
-                iter.next()
-                    .unwrap_or((opentaskbar_core::settings::ChipPart::Icon, true))
-            })
-        });
+        let personal = settings.widget_personal(id);
+        let parts = personal
+            .and_then(|personal| personal.layout.as_ref())
+            .map(|layout| {
+                let mut iter = layout.parts();
+                std::array::from_fn(|_| {
+                    iter.next()
+                        .unwrap_or((opentaskbar_core::settings::ChipPart::Icon, true))
+                })
+            });
         let glass = personal
-            .glass
-            .as_ref()
+            .and_then(|personal| personal.glass.as_ref())
             .map(|glass| (glass.color.clone(), glass.opacity));
-        let buttons = personal.buttons;
-        (parts.is_some() || buttons.is_some() || glass.is_some()).then_some(Self {
+        let buttons = if widgets::registry::canonical_widget_id(id) == "quicksettings" {
+            settings.visible_quick_settings_modules(false)
+        } else {
+            Vec::new()
+        };
+        (parts.is_some() || !buttons.is_empty() || glass.is_some()).then_some(Self {
             parts,
             buttons,
             glass,
@@ -3309,11 +3334,19 @@ mod tests {
             spec
         };
         let controls = |on: [bool; 3]| WidgetChipSpec::QuickSettings {
-            pills: on.map(|on| ("W".to_owned(), on)),
-            order: opentaskbar_core::settings::QuickSettingsGroup::ALL,
+            modules: [
+                QuickSettingsModule::Wifi,
+                QuickSettingsModule::Bluetooth,
+                QuickSettingsModule::NightLight,
+            ]
+            .into_iter()
+            .zip(on)
+            .collect(),
         };
         let states = |spec: &WidgetChipSpec| match spec {
-            WidgetChipSpec::QuickSettings { pills, .. } => pills.clone().map(|(_, on)| on),
+            WidgetChipSpec::QuickSettings { modules } => {
+                modules.iter().map(|(_, on)| *on).collect::<Vec<_>>()
+            }
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(
@@ -3541,17 +3574,15 @@ mod tests {
         assert!(matches!(qs_spec, WidgetChipSpec::QuickSettings { .. }));
 
         // Its button order does reach the card.
-        let mut order = opentaskbar_core::settings::QuickSettingsGroup::ALL;
-        order.reverse();
-        custom.set_quick_settings_order(order);
+        custom.move_quick_settings_module(QuickSettingsModule::Panel, true);
+        let order = custom.visible_quick_settings_modules(false);
         assert_ne!(
             widget_preview_key("quicksettings", &baseline),
             widget_preview_key("quicksettings", &custom)
         );
         let (qs_spec, _) = preview_spec(&runtime, "quicksettings", &custom, true);
-        assert!(
-            matches!(qs_spec, WidgetChipSpec::QuickSettings { order: drawn, .. } if drawn == order)
-        );
+        assert!(matches!(qs_spec, WidgetChipSpec::QuickSettings { modules }
+                if modules.iter().map(|(module, _)| *module).eq(order)));
 
         // A card shows the chip at rest, without the button that opens its details.
         custom.set_widget_expand("screenshot", true);

@@ -151,48 +151,6 @@ impl ChipPartLayout {
     }
 }
 
-/// One group of Quick Settings buttons. A radio keeps its picker arrow beside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum QuickSettingsGroup {
-    WiFi,
-    Bluetooth,
-    NightLight,
-    /// Button that opens the full panel.
-    Panel,
-}
-
-/// The Quick Settings groups from left to right.
-pub type QuickSettingsOrder = [QuickSettingsGroup; 4];
-
-impl QuickSettingsGroup {
-    /// Every group, in the order of the original chip.
-    pub const ALL: QuickSettingsOrder =
-        [Self::WiFi, Self::Bluetooth, Self::NightLight, Self::Panel];
-
-    /// Locale key of the group name.
-    #[must_use]
-    pub const fn label_key(self) -> &'static str {
-        match self {
-            Self::WiFi => "WiFi",
-            Self::Bluetooth => "Bluetooth",
-            Self::NightLight => "NightLight",
-            Self::Panel => "QuickSettingsPanel",
-        }
-    }
-
-    /// Completes a stored order: repeats are dropped and missing groups follow at the end,
-    /// so no button can be lost.
-    fn complete_order(stored: &[Self]) -> QuickSettingsOrder {
-        let mut groups: Vec<Self> = Vec::with_capacity(4);
-        for group in stored.iter().chain(&Self::ALL) {
-            if !groups.contains(group) {
-                groups.push(*group);
-            }
-        }
-        std::array::from_fn(|index| groups[index])
-    }
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct ChipPartLayoutJson {
@@ -521,7 +479,7 @@ impl WidgetPersonalization {
             }
             personal.buttons = personal
                 .buttons
-                .filter(|order| supports_button_order(&key) && *order != QuickSettingsGroup::ALL);
+                .filter(|order| supports_button_order(&key) && *order != QuickSettingsModule::ALL);
             personal.rule = personal
                 .rule
                 .filter(|rule| rule.when.applies_to(&key))
@@ -587,10 +545,10 @@ fn read_widget(value: Value) -> WidgetPersonal {
         }
         _ => None,
     };
-    let buttons: Vec<QuickSettingsGroup> = read_list(fields.remove("Buttons"));
+    let buttons: Vec<QuickSettingsModule> = read_list(fields.remove("Buttons"));
     WidgetPersonal {
         layout,
-        buttons: (!buttons.is_empty()).then(|| QuickSettingsGroup::complete_order(&buttons)),
+        buttons: (!buttons.is_empty()).then(|| QuickSettingsModule::complete_order(&buttons)),
         expand: fields
             .get("Expand")
             .and_then(Value::as_bool)
@@ -643,8 +601,10 @@ pub fn personal_widget_key(id: &str) -> Cow<'_, str> {
     }
 }
 
-/// Whether the parts of a widget's chip can be rearranged. Quick Settings is six fixed
-/// buttons without text, value or graph parts.
+/// Whether the parts of a widget's chip can be rearranged. Quick Settings is a row of
+/// buttons without text, value or graph parts; [`QuickSettingsModule`] orders those.
+///
+/// [`QuickSettingsModule`]: super::QuickSettingsModule
 #[must_use]
 pub fn supports_chip_layout(id: &str) -> bool {
     personal_widget_key(id).as_ref() != "QuickSettings"
@@ -731,17 +691,17 @@ impl DockSettings {
         }
     }
 
-    /// The Quick Settings groups from left to right on the dock.
+    /// The Quick Settings buttons from left to right on the dock.
     #[must_use]
     pub fn quick_settings_order(&self) -> QuickSettingsOrder {
         self.widget_personal("QuickSettings")
             .and_then(|personal| personal.buttons)
-            .unwrap_or(QuickSettingsGroup::ALL)
+            .unwrap_or(QuickSettingsModule::ALL)
     }
 
-    /// Stores the order of the Quick Settings groups; the original order stores nothing.
+    /// Stores the order of the Quick Settings buttons; the original order stores nothing.
     pub fn set_quick_settings_order(&mut self, order: QuickSettingsOrder) {
-        let buttons = Some(order).filter(|order| *order != QuickSettingsGroup::ALL);
+        let buttons = Some(order).filter(|order| *order != QuickSettingsModule::ALL);
         self.edit_widget_personal("QuickSettings", |personal| personal.buttons = buttons);
     }
 

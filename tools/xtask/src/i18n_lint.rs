@@ -584,6 +584,7 @@ fn marker_counts<'a>(
 /// product names and conventional technical terms.
 const SHARED_VALUE_KEYS: &[&str] = &[
     "WiFi",
+    "Ethernet",
     "Bluetooth",
     "WirelessBatteryConnBtFull",
     "Windows",

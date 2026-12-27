@@ -154,7 +154,7 @@ fn normalizing_applies_the_limits_and_keeps_a_widget_in_one_group() {
         WidgetPersonal {
             layout: Some(ChipPartLayout::default()),
             // The original order is not a choice worth storing.
-            buttons: Some(QuickSettingsGroup::ALL),
+            buttons: Some(QuickSettingsModule::ALL),
             expand: true,
             // Quick Settings has no percentage.
             rule: Some(rule(VisibilityTrigger::ValueBelow, 30)),
@@ -437,16 +437,17 @@ fn special_widgets_store_only_supported_personalization_and_round_trip_json() {
 
 /// A Quick Settings order with the panel button at the start.
 const PANEL_FIRST: QuickSettingsOrder = [
-    QuickSettingsGroup::Panel,
-    QuickSettingsGroup::NightLight,
-    QuickSettingsGroup::WiFi,
-    QuickSettingsGroup::Bluetooth,
+    QuickSettingsModule::Panel,
+    QuickSettingsModule::NightLight,
+    QuickSettingsModule::Wifi,
+    QuickSettingsModule::Ethernet,
+    QuickSettingsModule::Bluetooth,
 ];
 
 #[test]
 fn quick_settings_order_is_stored_only_when_changed_and_never_loses_a_button() {
     let mut settings = DockSettings::default();
-    assert_eq!(settings.quick_settings_order(), QuickSettingsGroup::ALL);
+    assert_eq!(settings.quick_settings_order(), QuickSettingsModule::ALL);
     let untouched = serde_json::to_string(&settings).expect("serialize defaults");
 
     settings.set_quick_settings_order(PANEL_FIRST);
@@ -454,14 +455,14 @@ fn quick_settings_order_is_stored_only_when_changed_and_never_loses_a_button() {
     let loaded: DockSettings = serde_json::from_str(&json).expect("load order");
     assert_eq!(loaded.quick_settings_order(), PANEL_FIRST);
 
-    settings.set_quick_settings_order(QuickSettingsGroup::ALL);
+    settings.set_quick_settings_order(QuickSettingsModule::ALL);
     assert!(settings.widget_personal("quicksettings").is_none());
     assert_eq!(
         serde_json::to_string(&settings).expect("serialize reset"),
         untouched
     );
 
-    // Unknown and repeated names are skipped, missing groups follow at the end.
+    // Unknown and repeated names are skipped, missing buttons follow at the end.
     let read = |buttons: &str| {
         let json = format!(
             r#"{{"WidgetPersonalization":{{"Widgets":{{"QuickSettings":{{"Buttons":{buttons}}}}}}}}}"#
@@ -472,13 +473,19 @@ fn quick_settings_order_is_stored_only_when_changed_and_never_loses_a_button() {
         read(r#"["Panel","Panel","Hotspot","NightLight"]"#).quick_settings_order(),
         PANEL_FIRST
     );
+    // An order saved before the Ethernet button existed keeps its shape: a new button takes its place
+    // behind the one it follows by default.
+    assert_eq!(
+        read(r#"["Panel","NightLight","WiFi","Bluetooth"]"#).quick_settings_order(),
+        PANEL_FIRST
+    );
     for ignored in ["[]", "7", r#"["WiFi","Bluetooth"]"#] {
         let settings = read(ignored);
         assert!(
             settings.widget_personal("quicksettings").is_none(),
             "{ignored}"
         );
-        assert_eq!(settings.quick_settings_order(), QuickSettingsGroup::ALL);
+        assert_eq!(settings.quick_settings_order(), QuickSettingsModule::ALL);
     }
 }
 

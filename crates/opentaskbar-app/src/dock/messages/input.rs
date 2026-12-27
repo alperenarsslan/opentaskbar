@@ -543,12 +543,10 @@ impl DockState {
                         widgets::media_button_at(&self.settings, w, h.max(1.0), has_media, rel_x)
                             .map(|(sub, _)| sub)
                     }
-                    // Wi-Fi and Bluetooth (each with a picker chevron), Night light and the
-                    // Control Center chevron (`5`).
                     "quicksettings" => Some(layout::quick_settings_zone(
+                        self.widget_runtime.quick_settings_modules(&self.settings),
                         rel_x,
                         w,
-                        &self.settings.quick_settings_order(),
                     )),
                     "screenshot" => Some(opentaskbar_ui::chip_look::capture_zone(
                         widgets::capture_look(&self.settings),
@@ -1536,10 +1534,6 @@ impl DockState {
                             rel_x,
                             width,
                         )
-                    } else if wid == "quicksettings" && !vertical {
-                        let order = self.settings.quick_settings_order();
-                        let zone = layout::quick_settings_zone(rel_x, width, &order);
-                        layout::quick_settings_click_x(zone, width)
                     } else {
                         layout::widget_direct_click_x(wid.as_str(), rel_x, vertical)
                     };

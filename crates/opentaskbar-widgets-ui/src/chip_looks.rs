@@ -5,7 +5,7 @@
 
 use crate::chips::{crypto_spec, currency_spec, stock_market_spec};
 use crate::*;
-use opentaskbar_core::settings::{ChipLook, ChipLookFamily};
+use opentaskbar_core::settings::{ChipLook, ChipLookFamily, QuickSettingsModule};
 use opentaskbar_ui::atmosphere::CaffeineMood;
 use opentaskbar_ui::chip_look::{
     ChipLookData, QuoteMove, TimerKind, TimerState, permille, trend_points,
@@ -108,14 +108,18 @@ pub fn control_look_data(base: &WidgetChipSpec) -> Option<ChipLookData> {
             },
             battery: false,
         },
-        WidgetChipSpec::QuickSettings { pills, order } => ChipLookData::Controls {
-            on: pills.each_ref().map(|(_, on)| *on),
-            order: *order,
-            labels: [
-                text(loc::Key::WiFi),
-                "BT".to_owned(),
-                text(loc::Key::ChipLookNightShort),
-            ],
+        WidgetChipSpec::QuickSettings { modules } => ChipLookData::Controls {
+            toggles: modules
+                .iter()
+                .map(|&(module, on)| {
+                    let label = match module {
+                        QuickSettingsModule::Bluetooth => "BT".to_owned(),
+                        QuickSettingsModule::NightLight => text(loc::Key::ChipLookNightShort),
+                        _ => loc::t(module.label_key()).to_owned(),
+                    };
+                    (module, on, label)
+                })
+                .collect(),
         },
         WidgetChipSpec::Keyboard { code, display_name } => ChipLookData::Layout {
             code: code.clone(),

@@ -3,6 +3,7 @@
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 use crate::components::DisabledReasons;
 use crate::*;
+use opentaskbar_core::settings::QuickSettingsModule;
 use plainui::components::{
     Button, ButtonSize as PlainButtonSize, ButtonVariant as PlainButtonVariant,
 };
@@ -687,9 +688,7 @@ impl SettingsView {
                 rows.extend(self.render_prayer_picker(t, window, cx));
                 rows
             }
-            "stopwatch" | "battery" | "quicksettings" | "keyboard" | "screenshot" => {
-                self.chip_look_rows(wid, t, cx)
-            }
+            "stopwatch" | "battery" | "keyboard" | "screenshot" => self.chip_look_rows(wid, t, cx),
             "email" => {
                 let mut rows = self.chip_look_rows(wid, t, cx);
                 rows.extend(self.render_email_drawer(t, window, cx));
@@ -1630,6 +1629,11 @@ impl SettingsView {
                     SettingRowLayout::Inline,
                 ),
             ],
+            "quicksettings" => {
+                let mut rows = self.chip_look_rows(wid, t, cx);
+                rows.extend(self.render_quick_settings_modules(t, cx));
+                rows
+            }
             "focus" => {
                 let rows = vec![
                     self.setting_row(
@@ -2793,6 +2797,94 @@ impl SettingsView {
                 .into_any_element()
             },
         )
+    }
+
+    /// One row per Quick Settings button, in chip order, with reorder arrows and a switch for
+    /// those that can be hidden.
+    fn render_quick_settings_modules(
+        &self,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let order = self.settings.quick_settings_order();
+        let reordered = order != QuickSettingsModule::ALL;
+        let count = order.len();
+        let mut rows = Vec::with_capacity(count);
+        for (index, module) in order.into_iter().enumerate() {
+            let name = loc::t(module.label_key());
+            let mut control =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing::SM))
+                    .children(self.move_buttons(
+                        module.id(),
+                        name,
+                        (index, count),
+                        t,
+                        move |settings, later| settings.move_quick_settings_module(module, !later),
+                        cx,
+                    ));
+            if module.can_be_hidden() {
+                control = control.child(self.bool_switch(
+                    SharedString::from(format!("sw-quick-settings-{}", module.id())),
+                    t,
+                    BoolSwitchBinding::Custom {
+                        checked: self.settings.quick_settings_module_enabled(module),
+                        on_toggle: std::rc::Rc::new(move |this, _win, cx| {
+                            let next = !this.settings.quick_settings_module_enabled(module);
+                            this.settings
+                                .set_quick_settings_module_enabled(module, next);
+                            this.auto_save(cx);
+                        }),
+                    },
+                    cx,
+                ));
+            }
+            rows.push(
+                self.setting_row(
+                    // Settings search lands on the top of the list.
+                    (index == 0).then_some("QuickSettingsModules"),
+                    t,
+                    Some(module.glyph()),
+                    name,
+                    (module == QuickSettingsModule::Ethernet)
+                        .then(|| loc::t("QuickSettingsEthernetDescription").into()),
+                    control,
+                    SettingRowLayout::Inline,
+                ),
+            );
+        }
+        if reordered {
+            rows.push(self.order_reset(
+                t,
+                |settings| settings.set_quick_settings_order(QuickSettingsModule::ALL),
+                cx,
+            ));
+        }
+        let radio_click_switch = self.bool_switch(
+            SharedString::from("sw-quick-settings-radio-click"),
+            t,
+            BoolSwitchBinding::Custom {
+                checked: self.settings.quick_settings_radio_click_toggles(),
+                on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                    let next = !this.settings.quick_settings_radio_click_toggles();
+                    this.settings.set_quick_settings_radio_click_toggles(next);
+                    this.auto_save(cx);
+                }),
+            },
+            cx,
+        );
+        rows.push(self.setting_row(
+            Some("QuickSettingsRadioClickToggles"),
+            t,
+            None,
+            loc::t("QuickSettingsRadioClickToggles"),
+            Some(loc::t("QuickSettingsRadioClickTogglesDescription").into()),
+            radio_click_switch,
+            SettingRowLayout::Inline,
+        ));
+        rows
     }
 
     fn render_worldclock_watchlist(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {

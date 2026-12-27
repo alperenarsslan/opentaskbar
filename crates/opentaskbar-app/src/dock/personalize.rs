@@ -642,11 +642,12 @@ impl DockState {
         let body = self.chip_body_dips(index, width);
         match registry::canonical_widget_id(&widget.id) {
             "quicksettings" => {
-                let order = self.settings.quick_settings_order();
-                let zones = layout::quick_settings_layout(body, &order).zones;
-                layout::quick_settings_drawn_zones(&order)
+                let modules = self.widget_runtime.quick_settings_modules(&self.settings);
+                layout::quick_settings_layout(modules, body)
+                    .zones
                     .into_iter()
-                    .map(|zone| (zone, zones[usize::from(zone)]))
+                    .zip(0..)
+                    .map(|(zone, index)| (index, (zone.left, zone.right)))
                     .collect()
             }
             "screenshot" if body < width => {
@@ -990,8 +991,7 @@ mod tests {
 
     #[test]
     fn arrows_walk_the_buttons_of_a_chip_as_they_are_drawn() {
-        use opentaskbar_core::settings::QuickSettingsGroup::{Bluetooth, NightLight, Panel, WiFi};
-        let buttons = layout::quick_settings_drawn_zones(&[Panel, WiFi, NightLight, Bluetooth]);
+        let buttons = [5, 0, 1, 4, 2, 3];
         let step = |focused, vk| button_after_key(&buttons, focused, vk);
 
         // Left and right belong to the dock until Down enters the chip.

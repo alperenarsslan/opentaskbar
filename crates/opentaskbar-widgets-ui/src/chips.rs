@@ -8,9 +8,10 @@
 )]
 use crate::*;
 use opentaskbar_core::i18n::StrTranslationExt as _;
-use opentaskbar_core::settings::QuickSettingsGroup;
+use opentaskbar_core::settings::QuickSettingsModule;
 use opentaskbar_ui::atmosphere::SkyTime;
 use opentaskbar_ui::chip_look::TailAction;
+use opentaskbar_ui::chip_spec::{QuickSettingsTarget, quick_settings_target, quick_settings_zone};
 use opentaskbar_ui::media_style::MediaButtonAction;
 
 pub const STOPWATCH_MIN_WIDTH_DIPS: f32 = 110.0;
@@ -18,6 +19,22 @@ pub const STOPWATCH_TEXT_LEFT_DIPS: f32 = 28.0;
 pub const STOPWATCH_TEXT_GAP_DIPS: f32 = 2.0;
 pub const TIMED_CHIP_BUTTON_MAX_DIPS: f32 = 25.0;
 pub const TIMED_CHIP_BUTTON_INSET_DIPS: f32 = 7.0;
+
+/// Where a click on the Quick Settings chip goes. With radio clicks set not to toggle,
+/// the Wi-Fi and Bluetooth icons open their list, as their chevron does.
+fn radio_click_target(
+    target: Option<QuickSettingsTarget>,
+    settings: &DockSettings,
+) -> Option<QuickSettingsTarget> {
+    match target {
+        Some(QuickSettingsTarget::Toggle(
+            module @ (QuickSettingsModule::Wifi | QuickSettingsModule::Bluetooth),
+        )) if !settings.quick_settings_radio_click_toggles() => {
+            Some(QuickSettingsTarget::Picker(module))
+        }
+        other => other,
+    }
+}
 
 fn weather_tooltip(
     cache: &Mutex<telemetry::WeatherCache>,
@@ -1364,19 +1381,23 @@ impl WidgetRuntime {
                     available: false,
                 }),
             "quicksettings" => {
-                let (wifi, bt) = if self.radio_loading {
-                    (false, false)
-                } else {
-                    (self.wifi_on, self.bluetooth_on)
-                };
-                WidgetChipSpec::QuickSettings {
-                    pills: [
-                        ("\u{E701}".to_owned(), wifi),
-                        ("\u{E702}".to_owned(), bt),
-                        ("\u{E708}".to_owned(), self.night_light_on),
-                    ],
-                    order: QuickSettingsGroup::ALL,
-                }
+                let modules = self
+                    .quick_settings_modules(settings)
+                    .into_iter()
+                    .map(|module| {
+                        let on = match module {
+                            QuickSettingsModule::Wifi => self.wifi_on && !self.radio_loading,
+                            QuickSettingsModule::Ethernet => self.ethernet_connected,
+                            QuickSettingsModule::Bluetooth => {
+                                self.bluetooth_on && !self.radio_loading
+                            }
+                            QuickSettingsModule::NightLight => self.night_light_on,
+                            QuickSettingsModule::Panel => false,
+                        };
+                        (module, on)
+                    })
+                    .collect();
+                WidgetChipSpec::QuickSettings { modules }
             }
             "quicknotes" => {
                 let show_title = setting_bool(settings, "QuickNotesShowTitle", true);
@@ -1719,8 +1740,7 @@ impl WidgetRuntime {
         });
         if !cached {
             let mut text = self.build_hover_tooltip(id, None, settings);
-            let mut spec = self.chip_spec(id, settings, is_dark);
-            spec.order_buttons(settings.quick_settings_order());
+            let spec = self.chip_spec(id, settings, is_dark);
             let lines = personalize::expansion_lines(spec.unstyled(), self.expansion_extra(id));
             append_detail_lines(&mut text, lines);
             self.tooltip_text = Some(TooltipTextCache {
@@ -2044,25 +2064,39 @@ impl WidgetRuntime {
                     }
                 }
             }
-            // Zones follow `quick_settings_zone`: each radio toggle is followed by its
-            // picker chevron, then Night light and the full-flyout chevron.
-            "quicksettings" => match sub {
-                Some(0) => loc::t(
+            "quicksettings" => match radio_click_target(
+                sub.and_then(|zone| {
+                    quick_settings_target(self.quick_settings_modules(settings), zone)
+                }),
+                settings,
+            ) {
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Wifi)) => loc::t(
                     loc::Key::RadioWifiStatus.arg(&radio_label(self.wifi_on, self.radio_loading)),
                 ),
-                Some(1) => loc::t(loc::Key::QuickAvailableNetworks).to_owned(),
-                Some(2) => loc::t(
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Ethernet)) => {
+                    loc::t(loc::Key::EthernetConnected).to_owned()
+                }
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Bluetooth)) => loc::t(
                     loc::Key::RadioBluetoothStatus
                         .arg(&radio_label(self.bluetooth_on, self.radio_loading)),
                 ),
-                Some(3) => loc::t(loc::Key::BluetoothDevices).to_owned(),
-                Some(4) => loc::t(loc::Key::NightLightStatus.arg(if self.night_light_on {
-                    loc::t(loc::Key::QuickOn)
-                } else {
-                    loc::t(loc::Key::QuickOff)
-                })),
-                Some(5) => loc::t(loc::Key::QuickSettingsPanel).to_owned(),
-                _ => loc::t(loc::Key::WidgetQuickSettings).to_owned(),
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::NightLight)) => {
+                    loc::t(loc::Key::NightLightStatus.arg(if self.night_light_on {
+                        loc::t(loc::Key::QuickOn)
+                    } else {
+                        loc::t(loc::Key::QuickOff)
+                    }))
+                }
+                Some(QuickSettingsTarget::Picker(QuickSettingsModule::Bluetooth)) => {
+                    loc::t(loc::Key::BluetoothDevices).to_owned()
+                }
+                Some(QuickSettingsTarget::Picker(_)) => {
+                    loc::t(loc::Key::QuickAvailableNetworks).to_owned()
+                }
+                Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Panel)) => {
+                    loc::t(loc::Key::QuickSettingsPanel).to_owned()
+                }
+                None => loc::t(loc::Key::WidgetQuickSettings).to_owned(),
             },
             "screenshot" => match sub.and_then(TailAction::from_zone) {
                 Some(TailAction::Expand) => loc::t(loc::Key::WidgetOpenDetails),
@@ -2821,25 +2855,22 @@ impl WidgetRuntime {
         match canonical_widget_id(id) {
             "media" => self.handle_media_click(rel_x_dips, width_dips, 40.0, settings),
             "quicksettings" => {
-                // Six independent zones: Wi-Fi toggle/picker, Bluetooth toggle/picker,
-                // Night light, and the full-flyout chevron. A dock whose buttons the user
-                // reordered passes the place of the pressed button on the original chip.
-                match opentaskbar_ui::chip_spec::quick_settings_zone(
-                    rel_x_dips,
-                    width_dips,
-                    &QuickSettingsGroup::ALL,
-                ) {
-                    0 => {
+                let modules = self.quick_settings_modules(settings);
+                let zone = quick_settings_zone(modules.iter().copied(), rel_x_dips, width_dips);
+                match radio_click_target(quick_settings_target(modules, zone), settings) {
+                    Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Wifi)) => {
                         self.toggle_radio("wifi");
                         DirectClickOutcome::Handled
                     }
-                    1 => DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Wifi),
-                    2 => {
+                    Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Ethernet)) => {
+                        launch("ms-settings:network-ethernet");
+                        DirectClickOutcome::Handled
+                    }
+                    Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Bluetooth)) => {
                         self.toggle_radio("bluetooth");
                         DirectClickOutcome::Handled
                     }
-                    3 => DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Bluetooth),
-                    4 => {
+                    Some(QuickSettingsTarget::Toggle(QuickSettingsModule::NightLight)) => {
                         if telemetry::toggle_night_light() {
                             self.night_light_on =
                                 telemetry::read_night_light().unwrap_or(!self.night_light_on);
@@ -2849,7 +2880,15 @@ impl WidgetRuntime {
                         }
                         DirectClickOutcome::Handled
                     }
-                    _ => DirectClickOutcome::OpenFlyout,
+                    Some(QuickSettingsTarget::Picker(QuickSettingsModule::Bluetooth)) => {
+                        DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Bluetooth)
+                    }
+                    Some(QuickSettingsTarget::Picker(_)) => {
+                        DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Wifi)
+                    }
+                    Some(QuickSettingsTarget::Toggle(QuickSettingsModule::Panel)) | None => {
+                        DirectClickOutcome::OpenFlyout
+                    }
                 }
             }
             "screenshot" => {
@@ -3507,6 +3546,27 @@ mod chip_behavior_tests {
         assert_eq!(full_rows.len(), 2);
         assert!(full_rows[0].1.contains(" / "));
         assert!(full_rows[1].1.contains(" / "));
+    }
+
+    #[test]
+    fn radio_icons_open_their_list_when_clicks_must_not_toggle() {
+        use QuickSettingsModule::{Bluetooth, NightLight, Wifi};
+        let mut settings = DockSettings::default();
+        let toggle = |module| Some(QuickSettingsTarget::Toggle(module));
+        // By default a radio icon switches the radio.
+        assert_eq!(radio_click_target(toggle(Wifi), &settings), toggle(Wifi));
+        settings.set_quick_settings_radio_click_toggles(false);
+        for module in [Wifi, Bluetooth] {
+            assert_eq!(
+                radio_click_target(toggle(module), &settings),
+                Some(QuickSettingsTarget::Picker(module))
+            );
+        }
+        assert_eq!(
+            radio_click_target(toggle(NightLight), &settings),
+            toggle(NightLight)
+        );
+        assert_eq!(radio_click_target(None, &settings), None);
     }
 
     #[test]

@@ -1290,7 +1290,7 @@ fn quick_settings_tooltips_follow_the_six_chip_zones() {
         night_light_on: false,
         ..WidgetRuntime::default()
     };
-    let settings = DockSettings::default();
+    let mut settings = DockSettings::default();
     let tip = |zone: u8| runtime.build_hover_tooltip("quicksettings", Some(zone), &settings);
     assert!(tip(0).starts_with(&loc::t(loc::Key::RadioWifiStatus.arg(""))));
     assert_eq!(tip(1), loc::t(loc::Key::QuickAvailableNetworks));
@@ -1298,6 +1298,50 @@ fn quick_settings_tooltips_follow_the_six_chip_zones() {
     assert_eq!(tip(3), loc::t(loc::Key::BluetoothDevices));
     assert!(tip(4).starts_with(&loc::t(loc::Key::NightLightStatus.arg(""))));
     assert_eq!(tip(5), loc::t(loc::Key::QuickSettingsPanel));
+
+    // A radio icon that opens its list is named after it.
+    settings.set_quick_settings_radio_click_toggles(false);
+    for (zone, key) in [
+        (0, loc::Key::QuickAvailableNetworks),
+        (2, loc::Key::BluetoothDevices),
+    ] {
+        assert_eq!(
+            runtime.build_hover_tooltip("quicksettings", Some(zone), &settings),
+            loc::t(key)
+        );
+    }
+}
+
+#[test]
+fn quick_settings_chip_follows_the_cable_and_the_chosen_buttons() {
+    use opentaskbar_core::settings::QuickSettingsModule;
+
+    let mut runtime = WidgetRuntime {
+        ethernet_connected: true,
+        ..WidgetRuntime::default()
+    };
+    let mut settings = DockSettings::default();
+    let width = |runtime: &WidgetRuntime, settings: &DockSettings| {
+        runtime.widget_width_dips_with_settings("quicksettings", settings)
+    };
+    // Ethernet has no picker, so the next zone is already Bluetooth.
+    let tip = |zone: u8| runtime.build_hover_tooltip("quicksettings", Some(zone), &settings);
+    assert!(tip(0).contains(loc::t(loc::Key::Ethernet)));
+    assert!(tip(1).starts_with(&loc::t(loc::Key::RadioBluetoothStatus.arg(""))));
+    assert!(width(&runtime, &settings) < 216.0);
+
+    runtime.ethernet_connected = false;
+    assert_eq!(width(&runtime, &settings), 216.0);
+
+    for module in QuickSettingsModule::ALL {
+        settings.set_quick_settings_module_enabled(module, false);
+    }
+    // Only the panel chevron is left, and the whole chip opens it.
+    let chip = width(&runtime, &settings);
+    assert_eq!(
+        runtime.handle_direct_click("quicksettings", 1.0, chip, &mut settings),
+        DirectClickOutcome::OpenFlyout
+    );
 }
 
 #[test]

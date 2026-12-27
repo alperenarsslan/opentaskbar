@@ -3,14 +3,16 @@
 //! [`ChipLookData`] is what the chip knows at the moment it is drawn. A share that the
 //! widget cannot report stays `None` and draws an empty track, never a made-up value.
 
-use opentaskbar_core::settings::{ChipLook as Look, QuickSettingsOrder};
+use opentaskbar_core::settings::ChipLook as Look;
+use opentaskbar_core::settings::QuickSettingsModule;
 
 use crate::chip_marks::{
     ChipLayout, ChipMark, DAY_COLUMNS, LEAN_GRAPHIC, LEAN_SQUEEZE_MIN, MarkAlign, MarkInk,
     MarkTone, Pen, SQUEEZE_MIN, fit,
 };
 use crate::chip_spec::{
-    IslandDevIcon, WidgetIcon, quick_settings_drawn_zones, quick_settings_layout,
+    IslandDevIcon, QuickSettingsTarget, WidgetIcon, quick_settings_layout,
+    quick_settings_width_dips,
 };
 
 mod composed;
@@ -44,11 +46,9 @@ const GLYPH_UP: char = '\u{E74A}';
 const GLYPH_DOWN: char = '\u{E74B}';
 const GLYPH_FLAT: char = '\u{E738}';
 /// Wi-Fi, Bluetooth and Night light.
-const CONTROL_GLYPHS: [char; 3] = ['\u{E701}', '\u{E702}', GLYPH_MOON];
 /// Region, window and full screen capture.
 const CAPTURE_GLYPHS: [char; 3] = ['\u{E7A8}', '\u{E737}', '\u{E7F4}'];
 /// Natural width of the Quick Settings chip in every look.
-const CONTROLS_WIDTH: f32 = 216.0;
 /// Longest capture mode name in the three-name look before it is trimmed.
 const CAPTURE_NAME_MAX: f32 = 66.0;
 /// Room kept for the inline Keep Awake switch at any chip height.
@@ -114,6 +114,12 @@ pub fn capture_zone(look: Look, x: f32, width: f32) -> u8 {
         .unwrap_or(0) as u8
 }
 
+fn control_modules(
+    toggles: &[(QuickSettingsModule, bool, String)],
+) -> impl Iterator<Item = QuickSettingsModule> + '_ {
+    toggles.iter().map(|(module, ..)| *module)
+}
+
 /// Horizontal bounds of an inline control, for its hover highlight.
 #[must_use]
 pub fn control_bounds(data: &ChipLookData, look: Look, width: f32, zone: u8) -> Option<(f32, f32)> {
@@ -122,8 +128,11 @@ pub fn control_bounds(data: &ChipLookData, look: Look, width: f32, zone: u8) -> 
     }
     let zone = usize::from(zone);
     match data {
-        ChipLookData::Controls { order, .. } => {
-            quick_settings_layout(width, order).zones.get(zone).copied()
+        ChipLookData::Controls { toggles } => {
+            quick_settings_layout(control_modules(toggles), width)
+                .zones
+                .get(zone)
+                .map(|zone| (zone.left, zone.right))
         }
         ChipLookData::Capture(_) => capture_zones(look, width)
             .get(zone)
@@ -307,12 +316,9 @@ pub enum ChipLookData {
         /// The level is a charge, which its capsule shows as the cells of a battery.
         battery: bool,
     },
-    /// Quick Settings: Wi-Fi, Bluetooth and Night light.
+    /// Quick Settings: the visible toggles in order, with their state and short label.
     Controls {
-        on: [bool; 3],
-        labels: [String; 3],
-        /// Button groups from left to right.
-        order: QuickSettingsOrder,
+        toggles: Vec<(QuickSettingsModule, bool, String)>,
     },
     Layout {
         code: String,
@@ -567,9 +573,10 @@ fn layout_beside_switch(
         let mut chip = fit(0.0, available, &[((), 1.0)], measure, |pen, ()| {
             let width = available.map(|(width, _)| width);
             let drawn = match data {
-                ChipLookData::Controls { on, labels, order } => {
-                    let width = width.unwrap_or(CONTROLS_WIDTH);
-                    pen.draw_controls(*on, labels, order, look, width)
+                ChipLookData::Controls { toggles } => {
+                    let width = width
+                        .unwrap_or_else(|| quick_settings_width_dips(control_modules(toggles)));
+                    pen.draw_controls(toggles, look, width)
                 }
                 ChipLookData::Capture(names) => pen.draw_capture(names, look, width),
                 ChipLookData::Composed(chip) => match chip.controls {
@@ -1239,44 +1246,52 @@ impl Pen<'_> {
     /// Draws the Quick Settings controls into their click zones and returns the width.
     fn draw_controls(
         &mut self,
-        on: [bool; 3],
-        labels: &[String; 3],
-        order: &QuickSettingsOrder,
+        toggles: &[(QuickSettingsModule, bool, String)],
         look: Look,
         width: f32,
     ) -> f32 {
-        let layout = quick_settings_layout(width, order);
-        let (zones, scale) = (layout.zones, layout.scale);
-        let drawn = quick_settings_drawn_zones(order).map(usize::from);
+        let layout = quick_settings_layout(control_modules(toggles), width);
+        let (zones, scale) = (&layout.zones, layout.scale);
         let accent = MarkInk::Tone(MarkTone::Accent);
         let muted = MarkInk::Tone(MarkTone::Muted);
-        // Wi-Fi and Bluetooth reach over their picker arrow.
-        let groups = [(zones[0].0, zones[1].1), (zones[2].0, zones[3].1), zones[4]];
-        if look == Look::Joined {
+        // A radio reaches over its picker arrow.
+        let group = |index: usize| match zones.get(index + 1) {
+            Some(next) if matches!(next.target, QuickSettingsTarget::Picker(_)) => {
+                (zones[index].left, next.right)
+            }
+            _ => (zones[index].left, zones[index].right),
+        };
+        let toggle = |target: QuickSettingsTarget| {
+            toggles
+                .iter()
+                .find(|(module, ..)| target == QuickSettingsTarget::Toggle(*module))
+        };
+        if look == Look::Joined
+            && let (Some(first), Some(last)) = (zones.first(), zones.last())
+        {
             self.marks.push(ChipMark::Pill {
-                left: zones[drawn[0]].0 - 4.0 * scale,
-                right: zones[drawn[5]].1 + 4.0 * scale,
+                left: first.left - 4.0 * scale,
+                right: last.right + 4.0 * scale,
                 height: self.graphic.min(26.0),
                 ratio: None,
                 ink: muted,
             });
-            for pair in drawn.windows(2) {
+            for (before, after) in zones.iter().zip(zones.iter().skip(1)) {
                 // A picker arrow belongs to the radio before it.
-                if !matches!(pair[1], 1 | 3) {
+                if !matches!(after.target, QuickSettingsTarget::Picker(_)) {
                     self.marks.push(ChipMark::Divider {
-                        x: (zones[pair[0]].1 + zones[pair[1]].0) * 0.5,
+                        x: (before.right + after.left) * 0.5,
                         height: self.graphic * 0.5,
                     });
                 }
             }
-        }
-        if look == Look::Joined {
             // Filled segments of the shared bar are the switched-on ones.
-            for (index, group) in groups.into_iter().enumerate() {
-                if on[index] {
+            for (index, zone) in zones.iter().enumerate() {
+                if toggle(zone.target).is_some_and(|(_, on, _)| *on) {
+                    let (left, right) = group(index);
                     self.marks.push(ChipMark::Pill {
-                        left: group.0 - 2.0 * scale,
-                        right: group.1 + 2.0 * scale,
+                        left: left - 2.0 * scale,
+                        right: right + 2.0 * scale,
                         height: self.graphic.min(26.0) - 4.0,
                         ratio: Some(1.0),
                         ink: accent,
@@ -1284,8 +1299,30 @@ impl Pen<'_> {
                 }
             }
         }
-        for (index, active) in on.into_iter().enumerate() {
-            let zone = zones[index * 2];
+        for (index, zone) in zones.iter().enumerate() {
+            let (left, right) = (zone.left, zone.right);
+            if matches!(zone.target, QuickSettingsTarget::Picker(_)) {
+                self.zone_glyph(
+                    GLYPH_CHEVRON,
+                    (left, right),
+                    8.0 * scale,
+                    MarkInk::Secondary,
+                );
+                continue;
+            }
+            if zone.target == QuickSettingsTarget::Toggle(QuickSettingsModule::Panel) {
+                if look == Look::Count {
+                    self.draw_control_count(toggles, (left, right));
+                } else {
+                    let size = 11.0 * scale;
+                    self.zone_glyph(GLYPH_CHEVRON, (left, right), size, MarkInk::Secondary);
+                }
+                continue;
+            }
+            let Some((module, active, label)) = toggle(zone.target) else {
+                continue;
+            };
+            let active = *active;
             let ink = match (active, look) {
                 // The switch or segment already carries the accent.
                 (true, Look::Dot | Look::Joined) => MarkInk::Primary,
@@ -1294,9 +1331,10 @@ impl Pen<'_> {
             };
             match look {
                 Look::Labels => {
+                    let (group_left, group_right) = group(index);
                     self.marks.push(ChipMark::Pill {
-                        left: groups[index].0,
-                        right: groups[index].1,
+                        left: group_left,
+                        right: group_right,
                         height: self.graphic.min(26.0),
                         ratio: active.then_some(1.0),
                         ink: accent,
@@ -1306,20 +1344,23 @@ impl Pen<'_> {
                     } else {
                         MarkInk::Secondary
                     };
-                    let inner = (zone.0 + 3.0 * scale, zone.1 - scale);
-                    self.zone_text(&labels[index], inner, 10.0, text);
+                    let inner = (left + 3.0 * scale, right - scale);
+                    self.zone_text(label, inner, 10.0, text);
                 }
                 Look::Active if !active => self.marks.push(ChipMark::Dot {
-                    cx: (zone.0 + zone.1) * 0.5,
+                    cx: (left + right) * 0.5,
                     radius: 2.0,
                     ink,
                 }),
-                _ => self.zone_glyph(CONTROL_GLYPHS[index], zone, 15.0 * scale, ink),
+                _ => {
+                    let glyph = module.glyph().chars().next().unwrap_or(GLYPH_CHEVRON);
+                    self.zone_glyph(glyph, (left, right), 15.0 * scale, ink);
+                }
             }
             if look == Look::Dot {
                 // A small switch: the side of its knob tells the state without a colour.
-                let half = ((zone.1 - zone.0) * 0.5).min(7.0);
-                let cx = (zone.0 + zone.1) * 0.5;
+                let half = ((right - left) * 0.5).min(7.0);
+                let cx = (left + right) * 0.5;
                 let lit = active.then_some(1.0);
                 self.bar(cx - half, cx + half, 12.0, 6.0, lit, accent);
                 let knob = if active {
@@ -1331,29 +1372,37 @@ impl Pen<'_> {
                 self.bar(knob, knob + 4.0, 12.0, SWITCH_KNOB, Some(1.0), ink);
             }
         }
-        for zone in [zones[1], zones[3]] {
-            self.zone_glyph(GLYPH_CHEVRON, zone, 8.0 * scale, MarkInk::Secondary);
-        }
-        if look == Look::Count {
-            let count = on.into_iter().filter(|on| *on).count();
-            let (left, right) = zones[5];
-            let text = format!("{count}/3");
-            let at = self.marks.len();
-            self.zone_text(&text, (left, right), 11.0, MarkInk::Primary);
-            if let Some(ChipMark::Text { dy, .. }) = self.marks.get_mut(at) {
-                *dy = -4.0 * self.font * self.scale;
-            }
-            // One step for every control that is on, whichever it is.
-            let step = ((right - left - 4.0) / 3.0).max(2.0);
-            for index in 0..3 {
-                let left = left + index as f32 * (step + 2.0);
-                let lit = (index < count).then_some(1.0);
-                self.bar(left, left + step, 8.0, 4.0, lit, accent);
-            }
-        } else {
-            self.zone_glyph(GLYPH_CHEVRON, zones[5], 11.0 * scale, MarkInk::Secondary);
-        }
         width
+    }
+
+    /// How many controls are on, above one step for each of them.
+    fn draw_control_count(
+        &mut self,
+        toggles: &[(QuickSettingsModule, bool, String)],
+        (left, right): (f32, f32),
+    ) {
+        const STEP_GAP: f32 = 2.0;
+        let states: Vec<bool> = toggles
+            .iter()
+            .filter(|(module, ..)| *module != QuickSettingsModule::Panel)
+            .map(|(_, on, _)| *on)
+            .collect();
+        let total = states.len();
+        let count = states.into_iter().filter(|on| *on).count();
+        let text = format!("{count}/{total}");
+        let at = self.marks.len();
+        self.zone_text(&text, (left, right), 11.0, MarkInk::Primary);
+        if let Some(ChipMark::Text { dy, .. }) = self.marks.get_mut(at) {
+            *dy = -4.0 * self.font * self.scale;
+        }
+        let steps = total.max(1) as f32;
+        let step = ((right - left - STEP_GAP * (steps - 1.0)) / steps).max(2.0);
+        for index in 0..total {
+            let left = left + index as f32 * (step + STEP_GAP);
+            let lit = (index < count).then_some(1.0);
+            let accent = MarkInk::Tone(MarkTone::Accent);
+            self.bar(left, left + step, 8.0, 4.0, lit, accent);
+        }
     }
 
     /// Draws the capture modes into their click zones and returns the width.
@@ -2070,7 +2119,8 @@ fn whole_seconds(time: &str) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opentaskbar_core::settings::{ChipLookFamily as Family, QuickSettingsGroup};
+    use crate::chip_spec::QuickSettingsZone;
+    use opentaskbar_core::settings::ChipLookFamily as Family;
 
     pub(super) fn measure(text: &str, size: f32, _bold: bool) -> f32 {
         text.chars().count() as f32 * size * 0.56
@@ -2229,11 +2279,18 @@ mod tests {
         }
     }
 
-    fn controls(on: [bool; 3]) -> ChipLookData {
+    fn controls([wifi, bluetooth, night_light]: [bool; 3]) -> ChipLookData {
         ChipLookData::Controls {
-            on,
-            labels: ["Wi-Fi", "BT", "Night"].map(Into::into),
-            order: QuickSettingsGroup::ALL,
+            toggles: vec![
+                (QuickSettingsModule::Wifi, wifi, "Wi-Fi".to_owned()),
+                (QuickSettingsModule::Bluetooth, bluetooth, "BT".to_owned()),
+                (
+                    QuickSettingsModule::NightLight,
+                    night_light,
+                    "Night".to_owned(),
+                ),
+                (QuickSettingsModule::Panel, false, "Panel".to_owned()),
+            ],
         }
     }
 
@@ -2455,15 +2512,18 @@ mod tests {
     fn quick_settings_looks_keep_the_original_width_and_a_mark_in_every_zone() {
         for on in [[true, false, true], [false; 3], [true; 3]] {
             for &look in &Family::QuickSettings.looks()[1..] {
-                assert_eq!(layout(&controls(on), look, None, &measure).width, 216.0);
-                for width in [216.0, 177.12, 80.0] {
-                    let chip = layout(&controls(on), look, Some((width, 40.0)), &measure);
+                let data = controls(on);
+                let ChipLookData::Controls { toggles } = &data else {
+                    unreachable!("controls() builds Quick Settings data");
+                };
+                let full = quick_settings_width_dips(control_modules(toggles));
+                assert_eq!(layout(&data, look, None, &measure).width, full);
+                for width in [full, 177.12, 80.0] {
+                    let chip = layout(&data, look, Some((width, 40.0)), &measure);
                     assert!(!chip.mirrored);
-                    for (zone, (left, right)) in
-                        quick_settings_layout(width, &QuickSettingsGroup::ALL)
-                            .zones
-                            .into_iter()
-                            .enumerate()
+                    let zones = quick_settings_layout(control_modules(toggles), width).zones;
+                    for (zone, QuickSettingsZone { left, right, .. }) in
+                        zones.into_iter().enumerate()
                     {
                         let marked = chip.marks.iter().any(|mark| {
                             let (l, r) = mark.span();
@@ -2480,11 +2540,12 @@ mod tests {
 
     #[test]
     fn reordered_quick_settings_look_the_same_group_by_group() {
-        use QuickSettingsGroup::{Bluetooth, NightLight, Panel, WiFi};
-        let order = [Panel, Bluetooth, NightLight, WiFi];
+        use QuickSettingsModule::{Bluetooth, NightLight, Panel, Wifi};
+        let order = [Panel, Bluetooth, NightLight, Wifi];
         let reorder = |data: ChipLookData| match data {
-            ChipLookData::Controls { on, labels, .. } => {
-                ChipLookData::Controls { on, labels, order }
+            ChipLookData::Controls { mut toggles } => {
+                toggles.sort_by_key(|(module, ..)| order.iter().position(|m| m == module));
+                ChipLookData::Controls { toggles }
             }
             other => other,
         };
@@ -2496,24 +2557,26 @@ mod tests {
                 let moved = layout(&reorder(controls(on)), look, size, &measure);
                 assert_eq!(moved.marks.len(), usual.marks.len(), "{look:?} {width}");
                 // Every glyph and label moves along with its button.
-                let from = quick_settings_layout(width, &QuickSettingsGroup::ALL).zones;
-                let to = quick_settings_layout(width, &order).zones;
-                for (zone, (from, to)) in from.into_iter().zip(to).enumerate() {
-                    let inside = |chip: &ChipLayout, (left, right): (f32, f32)| {
+                let from = quick_settings_layout([Wifi, Bluetooth, NightLight, Panel], width);
+                let to = quick_settings_layout(order, width).zones;
+                for (index, to) in to.iter().enumerate() {
+                    let from = from
+                        .zones
+                        .iter()
+                        .find(|zone| zone.target == to.target)
+                        .expect("the same button");
+                    let inside = |chip: &ChipLayout, zone: &QuickSettingsZone| {
                         let mut found: Vec<String> = chip
                             .marks
                             .iter()
                             .filter(|mark| {
-                                matches!(mark, ChipMark::Glyph { .. } | ChipMark::Text { .. })
-                            })
-                            .filter(|mark| {
                                 let (l, r) = mark.span();
-                                (left..=right).contains(&((l + r) * 0.5))
+                                (zone.left..=zone.right).contains(&((l + r) * 0.5))
                             })
-                            .map(|mark| match mark {
-                                ChipMark::Glyph { glyph, .. } => glyph.to_string(),
-                                ChipMark::Text { text, .. } => text.clone(),
-                                _ => String::new(),
+                            .filter_map(|mark| match mark {
+                                ChipMark::Glyph { glyph, .. } => Some(glyph.to_string()),
+                                ChipMark::Text { text, .. } => Some(text.clone()),
+                                _ => None,
                             })
                             .collect();
                         found.sort();
@@ -2522,14 +2585,15 @@ mod tests {
                     assert_eq!(
                         inside(&usual, from),
                         inside(&moved, to),
-                        "{look:?} zone {zone}"
+                        "{look:?} {:?}",
+                        to.target
+                    );
+                    assert_eq!(
+                        control_bounds(&reorder(controls(on)), look, width, index as u8),
+                        Some((to.left, to.right)),
+                        "the highlight follows the button"
                     );
                 }
-                assert_eq!(
-                    control_bounds(&reorder(controls(on)), look, width, 5),
-                    Some(to[5]),
-                    "the highlight follows the button"
-                );
             }
         }
     }

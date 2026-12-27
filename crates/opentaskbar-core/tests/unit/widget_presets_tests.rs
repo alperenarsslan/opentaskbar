@@ -506,9 +506,9 @@ fn undo_merges_widget_personal_fields_independently() {
     );
 
     // The button order from before the profile returns; one chosen after it stays.
-    let mut before = QuickSettingsGroup::ALL;
+    let mut before = QuickSettingsModule::ALL;
     before.swap(0, 3);
-    let mut after = QuickSettingsGroup::ALL;
+    let mut after = QuickSettingsModule::ALL;
     after.reverse();
     for edited in [None, Some(after)] {
         let mut settings = DockSettings::default();

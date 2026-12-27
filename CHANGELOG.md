@@ -76,6 +76,7 @@ gated against it by `cargo xtask gate version`.
 - Put the quick settings buttons in any order. Clicks, tooltips, looks and the keyboard follow it: Down enters the buttons, Left and Right walk them, Enter presses one and Up leaves.
 - Power mode, keep awake and Bluetooth battery chips keep their animations when their parts are rearranged.
 - Show a widget only while a condition holds, such as the battery below 30%, activity or a time of day.
+- Hide Quick Settings buttons you do not need, show an Ethernet button in place of Wi-Fi while a cable is connected, and choose whether a click on Wi-Fi or Bluetooth switches the radio (default) or opens its list.
 - Give a widget its own glass color and opacity.
 - Try ready-made gaming, work, minimal, streamer and developer profiles with a preview and undo that keeps your later edits. Accounts are never touched.
 - All of these are off by default, and existing settings files keep their look.

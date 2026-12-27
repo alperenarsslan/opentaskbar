@@ -13,6 +13,8 @@ use std::time::SystemTime;
 
 use crate::poll_deadlines::{PollDue, PollSource};
 use crate::*;
+use opentaskbar_core::settings::QuickSettingsModule;
+use opentaskbar_ui::chip_spec::quick_settings_width_dips;
 
 // The process GPU column is only displayed in the open Stats flyout.
 pub(super) fn sample_process_gpu_if_visible(
@@ -2247,6 +2249,12 @@ impl WidgetRuntime {
             self.night_light_on = telemetry::read_night_light().unwrap_or(self.night_light_on);
             // C4: platform::radio::{state,set}, WinRT Radio control.
             self.wifi_on = opentaskbar_platform::radio::state("wifi");
+            if settings.quick_settings_module_enabled(QuickSettingsModule::Ethernet) {
+                // A failed probe keeps the last known state instead of flickering the chip.
+                self.ethernet_connected =
+                    opentaskbar_platform::hud_monitor::poll_ethernet_connected()
+                        .unwrap_or(self.ethernet_connected);
+            }
             self.bluetooth_on = opentaskbar_platform::radio::state("bluetooth");
             // Reconcile a previous toggle: access denied has no refresh at all, a failed write
             // leaves a refresh but the state does not match the requested target (reference ChangeResult).
@@ -2440,6 +2448,11 @@ impl WidgetRuntime {
         }
     }
 
+    /// Modules the Quick Settings chip shows for the current network state.
+    pub fn quick_settings_modules(&self, settings: &DockSettings) -> Vec<QuickSettingsModule> {
+        settings.visible_quick_settings_modules(self.ethernet_connected)
+    }
+
     /// Default width of an island page. The island always paints the original clock and
     /// media chips, so their dock appearance must not size it.
     pub fn island_width_dips(&self, id: &str, settings: &DockSettings) -> f32 {
@@ -2487,6 +2500,7 @@ impl WidgetRuntime {
             }
             "netspeed" => netspeed_width_dips_for_settings(settings),
             "brightness" => brightness_width_dips(settings.brightness_show_percent()),
+            "quicksettings" => quick_settings_width_dips(self.quick_settings_modules(settings)),
             "media" => opentaskbar_ui::media_style::media_chip_width_dips(
                 settings.media_chip_style(),
                 settings.media_title_width(),

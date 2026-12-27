@@ -1282,6 +1282,20 @@ pub fn catalog(
             "audio wheel volume mouse wheel over dock change volume",
         ),
         (
+            "quicksettings",
+            "WidgetQuickSettings",
+            "WidgetQuickSettings",
+            "QuickSettingsModules",
+            "quick settings toggles order wi-fi wifi ethernet cable bluetooth night light",
+        ),
+        (
+            "quicksettings",
+            "QuickSettingsRadioClickToggles",
+            "WidgetQuickSettings",
+            "QuickSettingsRadioClickToggles",
+            "quick settings wi-fi wifi bluetooth click turn off toggle accidental network list",
+        ),
+        (
             "brightness",
             "BrightnessUnison",
             "WidgetBrightness",

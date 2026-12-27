@@ -3306,8 +3306,10 @@ impl DockState {
         let vertical = layout::is_vertical(effective_edge(&self.settings));
         let outcome = if let Some(action) = button.and_then(TailAction::from_zone) {
             self.press_tail_action(&id, action)
-        } else if matches!(id.as_str(), "screenshot" | "awake") {
-            // Keyboard activation selects the whole chip, never an inline control.
+        } else if matches!(id.as_str(), "screenshot" | "awake")
+            || (id == "quicksettings" && button.is_none())
+        {
+            // Activating the chip as a whole never presses an inline control.
             widgets::DirectClickOutcome::OpenFlyout
         } else if vertical && id == "media" {
             self.widget_runtime
@@ -3315,7 +3317,10 @@ impl DockState {
         } else {
             let rel_x = button.map_or_else(
                 || layout::widget_direct_click_x(&id, width * 0.5, vertical),
-                |zone| layout::quick_settings_click_x(zone, width),
+                |zone| {
+                    let modules = self.widget_runtime.quick_settings_modules(&self.settings);
+                    layout::quick_settings_click_x(modules, zone, width)
+                },
             );
             self.widget_runtime
                 .handle_direct_click(&id, rel_x, width, &mut self.settings)

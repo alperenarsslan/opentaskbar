@@ -1,7 +1,7 @@
 #![allow(clippy::unchecked_time_subtraction)]
 #![allow(clippy::manual_string_new, clippy::uninlined_format_args)]
 use super::*;
-use opentaskbar_core::settings::QuickSettingsGroup;
+use opentaskbar_core::settings::QuickSettingsModule;
 use serde_json::json;
 
 fn monitor() -> MonitorInfo {
@@ -2689,48 +2689,72 @@ fn wheel_twins_from_hook_and_window_fire_once() {
     ));
 }
 
-/// Zone under `rel_x` on the original Quick Settings chip.
-fn original_quick_settings_zone(rel_x: f32, width: f32) -> u8 {
-    quick_settings_zone(rel_x, width, &QuickSettingsGroup::ALL)
+fn default_quick_settings_modules() -> Vec<QuickSettingsModule> {
+    DockSettings::default().visible_quick_settings_modules(false)
 }
 
 #[test]
 fn quick_settings_has_six_zones_with_the_chevron_last() {
-    assert_eq!(original_quick_settings_zone(0.0, 216.0), 0);
-    assert_eq!(original_quick_settings_zone(20.0, 216.0), 0);
-    assert_eq!(original_quick_settings_zone(54.0, 216.0), 1);
-    assert_eq!(original_quick_settings_zone(85.0, 216.0), 2);
-    assert_eq!(original_quick_settings_zone(112.0, 216.0), 3);
-    assert_eq!(original_quick_settings_zone(145.0, 216.0), 4);
-    assert_eq!(original_quick_settings_zone(185.0, 216.0), 5);
-    assert_eq!(original_quick_settings_zone(500.0, 216.0), 5);
-    assert_eq!(original_quick_settings_zone(-5.0, 216.0), 0);
+    let zone = |x| quick_settings_zone(default_quick_settings_modules(), x, 216.0);
+    assert_eq!(zone(0.0), 0);
+    assert_eq!(zone(20.0), 0);
+    assert_eq!(zone(54.0), 1);
+    assert_eq!(zone(85.0), 2);
+    assert_eq!(zone(112.0), 3);
+    assert_eq!(zone(145.0), 4);
+    assert_eq!(zone(185.0), 5);
+    assert_eq!(zone(500.0), 5);
+    assert_eq!(zone(-5.0), 0);
 }
 
 #[test]
 fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
-    // Normal, compact, automatic overflow compaction and a narrow island chip.
-    for width in [216.0, 177.12, 181.44, 148.78, 80.0] {
-        let layout = quick_settings_layout(width, &QuickSettingsGroup::ALL);
-        let zones = layout.zones;
-        assert!(zones[0].0 > 0.0);
-        assert!(zones[5].1 < width);
-        for (index, (left, right)) in zones.into_iter().enumerate() {
-            assert!(right > left);
+    use QuickSettingsModule::{Bluetooth, Ethernet, NightLight, Panel, Wifi};
+
+    let defaults = default_quick_settings_modules();
+    let module_lists: [&[QuickSettingsModule]; 5] = [
+        &defaults,
+        &[Ethernet, Bluetooth, NightLight, Panel],
+        &[NightLight, Wifi, Panel],
+        &[Ethernet, Panel],
+        &[Panel],
+    ];
+    for modules in module_lists {
+        // Normal, compact, automatic overflow compaction and a narrow island chip.
+        for width in [216.0, 177.12, 181.44, 148.78, 80.0] {
+            let zones = quick_settings_layout(modules.iter().copied(), width).zones;
+            assert!(zones[0].left > 0.0);
+            let last = zones.last().expect("panel chevron");
             assert_eq!(
-                original_quick_settings_zone((left + right) * 0.5, width),
-                index as u8
+                last.target,
+                QuickSettingsTarget::Toggle(QuickSettingsModule::Panel)
             );
-            if index > 0 {
-                assert!(left >= zones[index - 1].1);
+            assert!(last.right < width);
+            for (index, zone) in zones.iter().enumerate() {
+                assert!(zone.right > zone.left);
+                let center = (zone.left + zone.right) * 0.5;
+                assert_eq!(
+                    quick_settings_zone(modules.iter().copied(), center, width),
+                    index as u8
+                );
+                if index > 0 {
+                    assert!(zone.left >= zones[index - 1].right);
+                }
             }
         }
     }
 
-    let full = quick_settings_layout(216.0, &QuickSettingsGroup::ALL);
+    let full_width = opentaskbar_ui::chip_spec::quick_settings_width_dips(defaults.iter().copied());
+    assert_eq!(full_width, 216.0);
+    let full = quick_settings_layout(defaults, full_width);
     assert_eq!(full.scale, 1.0);
+    let spans: Vec<_> = full
+        .zones
+        .iter()
+        .map(|zone| (zone.left, zone.right))
+        .collect();
     assert_eq!(
-        full.zones,
+        spans,
         [
             (13.0, 45.0),
             (45.0, 63.0),
@@ -2744,35 +2768,53 @@ fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
 
 #[test]
 fn reordered_quick_settings_press_the_button_under_the_pointer() {
-    use QuickSettingsGroup::{Bluetooth, NightLight, Panel, WiFi};
+    use QuickSettingsModule::{Bluetooth, NightLight, Panel, Wifi};
+    use QuickSettingsTarget::{Picker, Toggle};
+    use opentaskbar_ui::chip_spec::quick_settings_target;
+
     let orders = [
-        QuickSettingsGroup::ALL,
-        [Panel, NightLight, Bluetooth, WiFi],
-        [NightLight, WiFi, Panel, Bluetooth],
+        [Wifi, Bluetooth, NightLight, Panel],
+        [Panel, NightLight, Bluetooth, Wifi],
+        [NightLight, Wifi, Panel, Bluetooth],
     ];
     for order in orders {
-        let drawn = quick_settings_drawn_zones(&order);
         for width in [216.0, 177.12, 80.0] {
-            let layout = quick_settings_layout(width, &order);
-            // Drawn left to right without overlap, inside the chip and in the chosen order.
+            let zones = quick_settings_layout(order, width).zones;
+            // Drawn left to right without overlap, inside the chip.
             let mut last = 0.0;
-            for zone in drawn {
-                let (left, right) = layout.zones[usize::from(zone)];
-                assert!(left >= last && right > left, "{order:?} {width} {zone}");
-                last = right;
-                let center = (left + right) * 0.5;
-                assert_eq!(quick_settings_zone(center, width, &order), zone);
+            for (zone, index) in zones.iter().zip(0..) {
+                assert!(
+                    zone.left >= last && zone.right > zone.left,
+                    "{order:?} {width} {zone:?}"
+                );
+                last = zone.right;
+                let center = quick_settings_click_x(order, index, width);
+                assert_eq!(quick_settings_zone(order, center, width), index);
                 // The click runs the action of that button.
-                let click = quick_settings_click_x(zone, width);
-                assert_eq!(original_quick_settings_zone(click, width), zone);
+                assert_eq!(quick_settings_target(order, index), Some(zone.target));
             }
             assert!(last < width);
-            assert_eq!(quick_settings_zone(-5.0, width, &order), drawn[0]);
-            assert_eq!(quick_settings_zone(500.0, width, &order), drawn[5]);
+            assert_eq!(quick_settings_zone(order, -5.0, width), 0);
+            assert_eq!(quick_settings_zone(order, 500.0, width), 5);
         }
     }
     // The arrow that opens a radio's picker stays right behind the radio.
-    assert_eq!(quick_settings_drawn_zones(&orders[1]), [5, 4, 2, 3, 0, 1]);
+    let targets: Vec<_> = quick_settings_layout(orders[1], 216.0)
+        .zones
+        .into_iter()
+        .map(|zone| zone.target)
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            Toggle(Panel),
+            Toggle(NightLight),
+            Toggle(Bluetooth),
+            Picker(Bluetooth),
+            Toggle(Wifi),
+            Picker(Wifi)
+        ]
+    );
 }
 
 #[test]
@@ -2804,7 +2846,10 @@ fn screenshot_looks_capture_the_mode_under_the_pointer() {
 fn portrait_quick_settings_keeps_its_single_wifi_action() {
     for x in [1.0, 19.0, 37.0] {
         let rel_x = widget_direct_click_x("quicksettings", x, true);
-        assert_eq!(original_quick_settings_zone(rel_x, 38.0), 0);
+        assert_eq!(
+            quick_settings_zone(default_quick_settings_modules(), rel_x, 38.0),
+            0
+        );
         assert_eq!(widget_direct_click_x("quicksettings", x, false), x);
         assert_eq!(widget_direct_click_x("weather", x, true), x);
     }
