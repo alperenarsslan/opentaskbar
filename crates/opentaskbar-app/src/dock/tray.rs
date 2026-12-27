@@ -3058,6 +3058,7 @@ fn stop_status_note(status: &StopStatus) -> Option<String> {
 fn build_live_tray_spec(
     state: &Mutex<TrayDiscoveryState>,
     stop_status: &Mutex<StopStatus>,
+    is_dark: bool,
 ) -> FlyoutSpec {
     let state = state
         .lock()
@@ -3066,7 +3067,7 @@ fn build_live_tray_spec(
         TrayDiscoveryState::Ready(snapshot) => Some(snapshot),
         _ => None,
     };
-    let mut spec = build_tray_flyout_spec(snapshot, &state);
+    let mut spec = build_tray_flyout_spec(snapshot, &state, is_dark);
     drop(state);
     let status = stop_status
         .lock()
@@ -3142,6 +3143,24 @@ fn row_icon(
         .or_else(|| snapshot.icons.get(&row.path).cloned())
 }
 
+/// Repaints a single-colour glyph in the text colour when it would vanish into the panel, such
+/// as a black logo on a dark one. Artwork with colours of its own stays as the app drew it.
+fn readable_icon(icon: FlyoutIcon, is_dark: bool) -> FlyoutIcon {
+    let tone = icon_cache::icon_glyph_tone(&icon.bgra, icon.width, icon.height);
+    if super::dcomp::glyph_halo(tone, is_dark).is_none() {
+        return icon;
+    }
+    let (red, green, blue) = crate::design::active_palette(is_dark).text_primary;
+    let mut bgra = icon.bgra.to_vec();
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        pixel[..3].copy_from_slice(&[blue, green, red]);
+    }
+    FlyoutIcon {
+        bgra: bgra.into(),
+        ..icon
+    }
+}
+
 fn row_title(row: &TrayFlyoutRow) -> String {
     row.app
         .as_ref()
@@ -3151,6 +3170,7 @@ fn row_title(row: &TrayFlyoutRow) -> String {
 fn tray_grid_cells(
     snapshot: &TrayFlyoutSnapshot,
     live_icons: &[LiveTrayIcon],
+    is_dark: bool,
 ) -> Vec<TrayIconCell> {
     let titles: Vec<String> = snapshot.rows.iter().map(row_title).collect();
     snapshot
@@ -3171,7 +3191,7 @@ fn tray_grid_cells(
                 id: APP_ICON_ID_BASE + index as u32,
                 identity: Some(row.gesture_identity()),
                 name: tooltip.unwrap_or_else(|| title.clone()),
-                icon: row_icon(row, live_icons, snapshot),
+                icon: row_icon(row, live_icons, snapshot).map(|icon| readable_icon(icon, is_dark)),
             }
         })
         .collect()
@@ -3198,13 +3218,15 @@ pub(super) fn button_tooltip() -> String {
 fn build_tray_flyout_spec(
     snapshot: Option<&TrayFlyoutSnapshot>,
     state: &TrayDiscoveryState,
+    is_dark: bool,
 ) -> FlyoutSpec {
-    let content = match snapshot {
-        Some(snapshot) if !snapshot.rows.is_empty() => {
-            FlyoutBlock::TrayIconGrid(tray_grid_cells(snapshot, &live_tray::cached_snapshot()))
-        }
-        _ => tray_note(snapshot, state),
-    };
+    let content =
+        match snapshot {
+            Some(snapshot) if !snapshot.rows.is_empty() => FlyoutBlock::TrayIconGrid(
+                tray_grid_cells(snapshot, &live_tray::cached_snapshot(), is_dark),
+            ),
+            _ => tray_note(snapshot, state),
+        };
     FlyoutSpec {
         atmosphere: None,
         title: Cow::Borrowed(""),
@@ -3247,7 +3269,8 @@ pub(super) fn open_background_apps_flyout(
             .as_ref()
             .map_or_else(Vec::new, |snap| snap.rows.clone()),
     ));
-    let initial_spec = build_tray_flyout_spec(cached.as_ref(), &TrayDiscoveryState::Loading);
+    let initial_spec =
+        build_tray_flyout_spec(cached.as_ref(), &TrayDiscoveryState::Loading, is_dark);
     let initial_state = cached.map_or(TrayDiscoveryState::Loading, TrayDiscoveryState::Ready);
     let state = Arc::new(Mutex::new(initial_state));
     let stop_status: Arc<Mutex<StopStatus>> = Arc::new(Mutex::new(StopStatus::default()));
@@ -3500,7 +3523,7 @@ pub(super) fn open_background_apps_flyout(
                         .clone_from(&snapshot.rows);
                 }
             }
-            flyout::LiveOutcome::Update(build_live_tray_spec(&live_state, &stop_status))
+            flyout::LiveOutcome::Update(build_live_tray_spec(&live_state, &stop_status, is_dark))
         }
         _ => flyout::LiveOutcome::Close,
     };
