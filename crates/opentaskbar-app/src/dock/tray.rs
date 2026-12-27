@@ -3143,11 +3143,23 @@ fn row_icon(
         .or_else(|| snapshot.icons.get(&row.path).cloned())
 }
 
-/// Repaints a single-colour glyph in the text colour when it would vanish into the panel, such
+/// Channel difference up to which a pixel still looks grey. Leaves room for resampling noise.
+const MAX_GREY_CHROMA: u32 = 32;
+
+/// Whether any pixel shows a colour, such as a status badge on a black logo.
+fn has_colour(bgra: &[u8]) -> bool {
+    bgra.as_chunks::<4>().0.iter().any(|&[b, g, r, alpha]| {
+        let chroma = b.max(g).max(r) - b.min(g).min(r);
+        // A nearly transparent pixel shows little of its colour.
+        u32::from(chroma) * u32::from(alpha) > MAX_GREY_CHROMA * 255
+    })
+}
+
+/// Repaints a black or white glyph in the text colour when it would vanish into the panel, such
 /// as a black logo on a dark one. Artwork with colours of its own stays as the app drew it.
 fn readable_icon(icon: FlyoutIcon, is_dark: bool) -> FlyoutIcon {
     let tone = icon_cache::icon_glyph_tone(&icon.bgra, icon.width, icon.height);
-    if super::dcomp::glyph_halo(tone, is_dark).is_none() {
+    if super::dcomp::glyph_halo(tone, is_dark).is_none() || has_colour(&icon.bgra) {
         return icon;
     }
     let (red, green, blue) = crate::design::active_palette(is_dark).text_primary;

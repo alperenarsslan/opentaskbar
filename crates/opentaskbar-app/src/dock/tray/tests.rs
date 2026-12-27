@@ -1092,6 +1092,28 @@ fn a_glyph_the_panel_would_swallow_takes_the_text_colour_and_keeps_its_shape() {
         assert_eq!(&readable_icon(visible.clone(), is_dark), visible);
         assert_eq!(readable_icon(red.clone(), is_dark), red);
     }
+
+    // Saturated blue and yellow are as dark and as light as black and white glyphs.
+    let (blue, yellow) = (icon([255, 0, 0, 255]), icon([0, 255, 255, 255]));
+    assert_eq!(readable_icon(blue.clone(), true), blue);
+    assert_eq!(readable_icon(yellow.clone(), false), yellow);
+    // A black or white logo keeps its status badge, but noise in a faint edge is no colour.
+    let with_corner = |glyph: [u8; 4], corner: [u8; 4]| {
+        let mut pixels = [glyph; 36];
+        pixels[..12].fill([0; 4]);
+        pixels[35] = corner;
+        FlyoutIcon {
+            width: 6,
+            height: 6,
+            bgra: pixels.concat().into(),
+        }
+    };
+    for (is_dark, glyph) in [(true, [0, 0, 0, 255]), (false, [255; 4])] {
+        let badged = with_corner(glyph, [40, 40, 230, 255]);
+        assert_eq!(readable_icon(badged.clone(), is_dark), badged);
+        let noisy = with_corner(glyph, [40, 40, 230, 8]);
+        assert_ne!(readable_icon(noisy.clone(), is_dark), noisy);
+    }
 }
 
 #[test]
