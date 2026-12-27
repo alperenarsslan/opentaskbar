@@ -49,6 +49,11 @@ gated against it by `cargo xtask gate version`.
 - A network joined while a wired connection is active is shown as connected.
 - An attempt ends after about a minute and stops at once when you pick another network or disconnect. A failed attempt leaves your saved networks as they were.
 
+### Apps that share a process
+
+- Show Control Panel and other apps that run inside `explorer.exe` with their own icon and name instead of under File Explorer, also when File Explorer is pinned or in an app group.
+- Give each management console (Device Manager, Services), `rundll32` applet, and Java or Python app with its own identity a separate dock icon instead of one icon for the shared host.
+
 ### App icon looks
 
 - Choose how app icons are drawn on the dock: Original (default), Monochrome, Frosted glass, Liquid Glass, Neon, Round, Squircle or Minimal line. Any app can have its own look, from Settings or from its right-click menu, and can go back to the shared one.
