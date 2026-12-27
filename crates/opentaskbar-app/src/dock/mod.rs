@@ -108,7 +108,7 @@ use self::dynamic_island::{InputDisposition, IslandInput, IslandState};
 use self::layout::{
     BufferedWinKey, CONTENT_EDGE_PAD_DIPS, MAX_FISHEYE_SCALE, SPRING_HIDE_REVEAL, SPRING_HIDE_TUCK,
     SPRING_INDICATOR_ACTIVE, SPRING_INDICATOR_PRESENCE, SPRING_PRESS_DOWN, SPRING_PRESS_RELEASE,
-    SPRING_SLIDE, SPRING_TRAILING_HOVER, WinTapAction, WinTapContext, WinTapEvent,
+    SPRING_SLIDE, SPRING_TRAILING_HOVER, WinTapAction, WinTapContext, WinTapEvent, WinTapMenu,
     anchor_from_window_rect, bounce_direction, capture_expansion_budget, compute_preview_clearance,
     content_alignment_offset, cubic_ease_out, drop_targets_recycle_bin,
     effective_animations_enabled, effective_edge, escape_cancels_drag, escape_closes_transient,

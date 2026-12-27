@@ -2059,6 +2059,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                         context: WinTapContext {
                             swallow_eligible: false,
                             debounce_allowed: false,
+                            menu: WinTapMenu::Windows,
                             monitor: 0,
                             system_down: false,
                         },
@@ -2134,6 +2135,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     context: WinTapContext {
                         swallow_eligible,
                         debounce_allowed: false,
+                        menu: WinTapMenu::Windows,
                         monitor,
                         system_down: false,
                     },
@@ -2182,6 +2184,11 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     context: WinTapContext {
                         swallow_eligible: false,
                         debounce_allowed,
+                        menu: if DOCK_START_MENU.load(Ordering::Relaxed) {
+                            WinTapMenu::Dock
+                        } else {
+                            WinTapMenu::Windows
+                        },
                         monitor: 0,
                         system_down: win_side_down(info.vk_code),
                     },
@@ -2231,6 +2238,10 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
                     return 1;
                 }
+                WinTapAction::SwallowUp => {
+                    WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
+                    return 1;
+                }
                 WinTapAction::PassUpAfterInject => {
                     // A swallowed physical DOWN cannot be completed by
                     // forwarding a physical UP after a queued synthetic DOWN.
@@ -2269,6 +2280,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     context: WinTapContext {
                         swallow_eligible: false,
                         debounce_allowed: false,
+                        menu: WinTapMenu::Windows,
                         monitor: 0,
                         system_down: false,
                     },

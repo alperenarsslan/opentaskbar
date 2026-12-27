@@ -492,6 +492,7 @@ fn win_tap_buffered_key_decision_table() {
             context: WinTapContext {
                 swallow_eligible,
                 debounce_allowed,
+                menu: WinTapMenu::Windows,
                 monitor: 7,
                 system_down: false,
             },
@@ -643,6 +644,34 @@ fn win_tap_buffered_key_decision_table() {
 }
 
 #[test]
+fn a_fast_second_win_tap_never_reaches_windows_while_the_dock_menu_answers() {
+    for (menu, answer) in [
+        (WinTapMenu::Dock, WinTapAction::SwallowUp),
+        (WinTapMenu::Windows, WinTapAction::InjectWinDownAndPassUp),
+    ] {
+        let mut state = None;
+        for (is_key_down, expected) in [(true, WinTapAction::SwallowDown), (false, answer)] {
+            let event = WinTapEvent {
+                vk_code: 0x5B,
+                is_win: true,
+                is_key_down,
+                injected: false,
+                time: 0,
+                context: WinTapContext {
+                    swallow_eligible: is_key_down,
+                    debounce_allowed: false,
+                    menu,
+                    monitor: 7,
+                    system_down: false,
+                },
+            };
+            assert_eq!(win_tap_decide(&mut state, event), expected);
+        }
+        assert_eq!(state, None);
+    }
+}
+
+#[test]
 fn a_win_keyup_is_never_swallowed_once_the_system_saw_the_keydown() {
     // A hook call past its time limit does not swallow: the system took the
     // down. Swallowing the up as well would leave Win held for every app.
@@ -655,6 +684,7 @@ fn a_win_keyup_is_never_swallowed_once_the_system_saw_the_keydown() {
         context: WinTapContext {
             swallow_eligible: is_key_down,
             debounce_allowed: true,
+            menu: WinTapMenu::Windows,
             monitor: 7,
             system_down,
         },
@@ -707,6 +737,7 @@ fn a_silent_buffered_win_press_counts_as_lost() {
         context: WinTapContext {
             swallow_eligible: false,
             debounce_allowed: false,
+            menu: WinTapMenu::Windows,
             monitor: 0,
             system_down: false,
         },

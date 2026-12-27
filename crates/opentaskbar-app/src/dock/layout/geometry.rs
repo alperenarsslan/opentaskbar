@@ -782,6 +782,9 @@ pub enum WinTapAction {
     InjectWinDown,
     /// Alone tap: swallow the keyup and toggle Start through the dock.
     SwallowUpToggle,
+    /// Alone tap the reveal debounce rejected while the dock's own Start menu
+    /// answers the key: swallow it, a native tap would open the Windows menu.
+    SwallowUp,
     /// Chord keyup: pass it so it pairs with the replayed synthetic down.
     PassUpAfterInject,
     /// Alone tap the reveal debounce rejected: replay the Win down now and
@@ -793,6 +796,13 @@ pub enum WinTapAction {
     RecoverLostKeyUp,
 }
 
+/// The Start menu that an alone Win tap opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WinTapMenu {
+    Windows,
+    Dock,
+}
+
 /// Caller-supplied context for [`win_tap_decide`], consulted only on the
 /// branches that need it (eligibility at an unbuffered Win down, the reveal
 /// debounce at a buffered keyup, plus the monitor snapshot to store).
@@ -800,6 +810,7 @@ pub enum WinTapAction {
 pub struct WinTapContext {
     pub swallow_eligible: bool,
     pub debounce_allowed: bool,
+    pub menu: WinTapMenu,
     pub monitor: usize,
     /// At a buffered keyup: the system already has this side down. Windows
     /// ignores the swallow of a hook call that ran past its time limit.
@@ -851,6 +862,9 @@ pub fn win_tap_decide(state: &mut Option<BufferedWinKey>, event: WinTapEvent) ->
             }
             if event.context.debounce_allowed {
                 return WinTapAction::SwallowUpToggle;
+            }
+            if event.context.menu == WinTapMenu::Dock {
+                return WinTapAction::SwallowUp;
             }
             return WinTapAction::InjectWinDownAndPassUp;
         }
