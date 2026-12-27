@@ -428,6 +428,7 @@ mod tests {
             icon_candidates: vec![icon_source.to_owned()],
             rep_hwnd: None,
             windows: Vec::new(),
+            strip: None,
             is_foreground: false,
             scale: 1.0,
             scale_velocity: 0.0,

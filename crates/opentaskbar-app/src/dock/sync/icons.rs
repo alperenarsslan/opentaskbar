@@ -599,7 +599,7 @@ impl DockState {
             // member 1 is the slot's own icon above. Identical keys (two
             // members sharing an executable) collapse to one load.
             let mut seen: Vec<String> = vec![key.to_owned()];
-            for member in slot.group_members.iter().skip(1).take(3) {
+            for member in drawn_group_members(slot) {
                 let Some(member_key) = group_member_icon_key(member) else {
                     continue;
                 };

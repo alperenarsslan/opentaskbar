@@ -13,6 +13,8 @@ pub(crate) struct RowDrag {
     pub(crate) press_y: i32,
     /// Where the row would land; `None` until the pointer has moved.
     pub(crate) to: Option<usize>,
+    /// A grid tile held outside the flyout; dropping it there takes it out.
+    pub(crate) outside: bool,
 }
 
 pub struct FlyoutState<'a> {

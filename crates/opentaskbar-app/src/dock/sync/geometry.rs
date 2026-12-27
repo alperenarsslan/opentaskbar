@@ -2,7 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or)]
-use super::frame::{FrameGeometry, FrameLayout, strip_widths};
+use super::frame::{FrameGeometry, FrameLayout, SlotExtent, strip_widths};
 use crate::dock::*;
 use std::sync::Arc;
 
@@ -551,8 +551,15 @@ impl DockState {
             } else {
                 None
             };
-            self.slots = next;
+            let previous = std::mem::replace(&mut self.slots, next);
             self.slot_build_signature = Some(signature);
+            self.layout_group_strips();
+            let strips_changed = len_changed
+                || self
+                    .slots
+                    .iter()
+                    .zip(&previous)
+                    .any(|(slot, old)| slot.strip != old.strip);
             if len_changed
                 && let Some(signaled) = self.window_creation_signaled_at.take()
                 && self
@@ -572,6 +579,8 @@ impl DockState {
             }
             if len_changed {
                 self.rebuild_visual_tree();
+            }
+            if strips_changed {
                 self.sync_window_bounds();
             }
             self.finish_reflow(reflow);
@@ -586,7 +595,7 @@ impl DockState {
                 self.update_hovered_index_from_mouse();
                 self.sync_preview_hover();
             }
-            if len_changed
+            if strips_changed
                 || indicator_or_state_changed
                 || self.slots.iter().any(|slot| {
                     slot.close_started.is_some()
@@ -681,7 +690,7 @@ impl DockState {
         let member_keys: Vec<String> = self
             .slots
             .iter()
-            .flat_map(|slot| slot.group_members.iter().skip(1).take(3))
+            .flat_map(drawn_group_members)
             .filter_map(|member| group_member_icon_key(member).map(Cow::into_owned))
             .collect();
         let live_tray_keys: Vec<String> = self
@@ -723,6 +732,7 @@ impl DockState {
 
     pub(crate) fn sync_window_bounds(&mut self) {
         self.invalidate_layout();
+        self.layout_group_strips();
         // Feed the live resting content width (dynamic widget widths, stacks,
         // plus any growing widget width transition reserve) into the window
         // sizing so the HWND always holds the whole resting strip without
@@ -994,9 +1004,10 @@ impl DockState {
                 .any(|slot| slot.layout_fraction(now) > 0.0);
         let mut layout = self.frame_layout(if has_apps { 1.0 } else { 0.0 });
         layout.known_growth = growth;
+        let cell = self.size_profile().cell;
         layout.measure(
             now,
-            self.slots.iter().map(|slot| slot.layout_fraction(now)),
+            self.slots.iter().map(|slot| slot.layout_extent(now, cell)),
             self.icon_scales(),
             self.stack_visuals.len(),
             widths,
@@ -1035,11 +1046,12 @@ impl DockState {
     }
 
     fn strip_widths_at(&self, now: Instant, widths: &[f32]) -> (f32, f32) {
+        let cell = self.size_profile().cell;
         strip_widths(
-            self.slots.iter().map(|slot| slot.layout_fraction(now)),
+            self.slots.iter().map(|slot| slot.layout_extent(now, cell)),
             self.stack_visuals.len(),
             widths,
-            self.size_profile().cell,
+            cell,
             self.slot_gap(),
             self.widget_gap(),
         )
@@ -1199,8 +1211,8 @@ impl DockState {
         );
         let mut cursor = sm.apps_start_x;
         for (index, slot) in self.slots.iter().enumerate() {
-            let width = widths.widths.get(index).copied().unwrap_or(base);
-            let fraction = slot.layout_fraction(now);
+            let SlotExtent { fraction, extra } = slot.layout_extent(now, base);
+            let width = widths.widths.get(index).copied().unwrap_or(base) + extra;
             cells.push(ContentCell {
                 item: ContentItem::App(index),
                 token: slot.key.clone(),
@@ -1360,7 +1372,7 @@ impl DockState {
             widths,
             self.slots
                 .iter()
-                .map(|slot| slot.layout_fraction(frame.now)),
+                .map(|slot| slot.layout_extent(frame.now, base)),
             self.stack_visuals.len(),
             &self.settings,
             self.size_profile(),
@@ -1948,6 +1960,8 @@ impl DockState {
         self.placed_content_cells_into(cells, &sm, top, height, now, true);
         for cell in cells {
             match cell.item {
+                // The tabs of a strip grow on their own (see `step_strip_icons`).
+                layout::ContentItem::App(i) if self.slots[i].strip.is_some() => {}
                 layout::ContentItem::App(i) => {
                     apps[i] = self.target_scale_with(cell.center(), &budget);
                 }
@@ -2367,9 +2381,9 @@ impl DockState {
         })
     }
 
-    /// Cross-axis span of the app icon artwork for `slot`, in client DIPs.
+    /// Cross-axis span of the app icon artwork for slot `index`, in client DIPs.
     /// Pointer hit testing and the accessible bridge share this one band.
-    pub(crate) fn app_icon_hit_band(&self, slot: &DockSlot, pill: DipRect) -> (f32, f32) {
+    pub(crate) fn app_icon_hit_band(&self, index: usize, pill: DipRect) -> (f32, f32) {
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let (cross_start, cross_end) = axis.cross_span(pill);
         let pill_cross_center = (cross_start + cross_end) * 0.5;
@@ -2382,15 +2396,16 @@ impl DockState {
         } else {
             icon_size
         };
-        let dim = artwork_size * slot.scale;
-        let lift = self.slot_lift(slot.scale, pill_top, pill_h);
+        let scale = self.drawn_icon_scale(index);
+        let dim = artwork_size * scale;
+        let lift = self.slot_lift(scale, pill_top, pill_h);
         if axis == layout::DockAxis::Vertical {
             let center =
                 pill_cross_center + bounce_direction(effective_edge(&self.settings)) * lift;
             (center - dim * 0.5, center + dim * 0.5)
         } else {
             (
-                icon_base_bottom - lift - (icon_size * slot.scale + dim) * 0.5,
+                icon_base_bottom - lift - (icon_size * scale + dim) * 0.5,
                 icon_base_bottom,
             )
         }
@@ -2493,7 +2508,7 @@ impl DockState {
             }
             let dim = artwork_size * slot.scale;
             let main_center = cell.center() + slot.slide_x;
-            let (band_start, band_end) = self.app_icon_hit_band(slot, pill);
+            let (band_start, band_end) = self.app_icon_hit_band(idx, pill);
             let cross_hit = if axis == layout::DockAxis::Vertical {
                 cross >= band_start && cross <= band_end
             } else {
@@ -2562,8 +2577,14 @@ impl DockState {
             if slot.is_exiting() {
                 return false;
             }
-            let dim = artwork * slot.scale;
-            let lift = self.slot_lift(slot.scale, pill_top, pill_h);
+            let scale = self.drawn_icon_scale(idx);
+            let dim = artwork * scale;
+            let half_main = slot
+                .strip
+                .as_ref()
+                .map_or(dim, |strip| strip.width().max(dim))
+                * 0.5;
+            let lift = self.slot_lift(scale, pill_top, pill_h);
             let main_center = centers[idx] + slot.slide_x;
             let cross_hit = if axis == layout::DockAxis::Vertical {
                 (cross - (cross_center + bounce_direction(effective_edge(&self.settings)) * lift))
@@ -2571,10 +2592,10 @@ impl DockState {
                     <= dim * 0.5
             } else {
                 let icon_bottom = bottom - lift;
-                let top = icon_bottom - (icon_size * slot.scale + dim) * 0.5;
+                let top = icon_bottom - (icon_size * scale + dim) * 0.5;
                 my >= top && my <= icon_bottom
             };
-            (main - main_center).abs() <= dim * 0.5 && cross_hit
+            (main - main_center).abs() <= half_main && cross_hit
         })
     }
 

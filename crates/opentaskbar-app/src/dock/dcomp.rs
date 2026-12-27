@@ -133,6 +133,7 @@ mod card_paint;
 mod chips;
 pub(crate) mod counters;
 mod glass;
+mod group_strip;
 mod ink;
 mod live_card;
 mod model;
@@ -143,6 +144,7 @@ mod text;
 
 pub use self::chips::*;
 pub use self::glass::*;
+pub(crate) use self::group_strip::*;
 pub use self::model::*;
 pub use self::surfaces::*;
 pub(crate) use self::system_paint::*;

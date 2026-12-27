@@ -235,6 +235,11 @@ impl DockState {
             }
         }
 
+        if self.track_member_drag(mx, my) {
+            self.cancel_widget_hover();
+            return;
+        }
+
         // Item drags only record the pointer here; the next VSync tick applies
         // it once (reorder target, follow spring, visuals), however fast the
         // mouse reports.
@@ -615,12 +620,13 @@ impl DockState {
             {
                 return;
             }
-            let prev_idx = self.hovered_idx;
+            let previous = (self.hovered_idx, self.hovered_strip_part());
             // Freeze the resting layout for this hover session (P0-3/P1-5).
             self.begin_hover_session();
             self.hover_mouse_x = Some(main);
             self.update_hovered_index_from_mouse();
-            if self.hovered_idx != prev_idx {
+            let hover_changed = (self.hovered_idx, self.hovered_strip_part()) != previous;
+            if hover_changed {
                 self.sync_preview_hover();
                 // Start the icon's mouse-over effect now, not at the next frame:
                 // a pointer that crosses several icons between two frames would
@@ -629,7 +635,11 @@ impl DockState {
             }
             if fisheye_enabled(&self.settings) {
                 self.ensure_animation();
-            } else if self.hovered_idx != prev_idx {
+            }
+            // The hovered tab repaints even when no icon has to grow or shrink.
+            if hover_changed
+                && (!fisheye_enabled(&self.settings) || self.hovered_strip_part() != previous.1)
+            {
                 self.update_visuals();
             }
         } else if self.hovered_shell.is_some() || self.hover_mouse_x.is_some() {
@@ -1006,6 +1016,13 @@ impl DockState {
         if let Some(idx) = self.app_slot_at(mx, my) {
             let center = self.live_slot_center_x(idx);
             self.pressed_idx = Some(idx);
+            // A tab drags its own app out of the group; the group name and the
+            // rest of the strip drag the whole group.
+            if self.arm_member_drag(idx, mx, my) {
+                self.ensure_animation();
+                self.update_visuals();
+                return;
+            }
             self.drag = Some(DragState {
                 idx,
                 start_x: main,
@@ -1248,6 +1265,10 @@ impl DockState {
             })
             && self.finish_widget_surface_transfer()
         {
+            return;
+        }
+        if self.finish_member_drag(mx, my) {
+            self.release_capture(CAP_LEFT);
             return;
         }
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
@@ -1658,7 +1679,17 @@ impl DockState {
             self.update_visuals();
 
             if let Some(gidx) = group_index {
-                self.open_group_flyout(gidx, &launch_path);
+                let main =
+                    layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
+                if let Some((hwnd, pid)) = self.strip_window_at(idx, main) {
+                    self.activate_or_toggle_window_with_genie(hwnd, pid, Some(idx));
+                    return;
+                }
+                if self.slots[idx].strip.is_some() {
+                    self.toggle_group_strip(idx);
+                } else {
+                    self.open_group_flyout(gidx, &launch_path);
+                }
                 return;
             }
 
@@ -2336,6 +2367,10 @@ impl DockState {
     pub(crate) fn clear_pointer_press(&mut self) {
         drag_input::cancel(self.hwnd);
         let mut changed = self.cancel_widget_or_stack_drag();
+        if self.member_drag.is_some() {
+            self.cancel_member_drag();
+            changed = true;
+        }
         if self.resize_drag.take().is_some() {
             changed = true;
         }

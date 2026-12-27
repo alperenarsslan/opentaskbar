@@ -164,16 +164,19 @@ pub fn drag_merge_zone_target(
     spans: &[(f32, f32)],
     drag_idx: usize,
     center_x: f32,
+    is_group: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     if spans.get(drag_idx).is_none_or(|&(_, width)| width <= 0.0) {
         return None;
     }
     for (idx, &(left, width)) in spans.iter().enumerate() {
-        if idx == drag_idx || width <= 0.0 {
+        // Groups do not nest, so one group never drops into another.
+        if idx == drag_idx || width <= 0.0 || (is_group(idx) && is_group(drag_idx)) {
             continue;
         }
         let rel = (center_x - left) / width;
-        if (0.30..=0.70).contains(&rel) {
+        let edge = if is_group(idx) { 0.20 } else { 0.30 };
+        if (edge..=1.0 - edge).contains(&rel) {
             return Some(idx);
         }
     }
@@ -881,6 +884,23 @@ pub fn compute_slot_icon_key(slot: &DockSlot) -> Option<Cow<'_, str>> {
             .filter(|&hwnd| hwnd != 0)
             .map(|hwnd| Cow::Owned(format!("hwnd:{hwnd}")))
     }
+}
+
+/// Members after the first whose icons the dock draws: the mosaic's next three
+/// and every app with a window tab.
+pub(crate) fn drawn_group_members(slot: &DockSlot) -> impl Iterator<Item = &GroupMemberIcon> {
+    slot.group_members
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(index, _)| {
+            *index < 4
+                || slot
+                    .strip
+                    .as_ref()
+                    .is_some_and(|strip| strip.tabs.iter().any(|tab| tab.member == *index))
+        })
+        .map(|(_, member)| member)
 }
 
 /// Cache key for one group member's icon surface, mirroring
@@ -1750,6 +1770,7 @@ pub(super) fn build_slot_list(
                     group_index: None,
                     group_id: String::new(),
                     secondary_icon_source: None,
+                    strip: None,
                     icon_key: None,
                     group_members: Vec::new(),
                 });
@@ -1884,6 +1905,7 @@ pub(super) fn build_slot_list(
                     group_index: None,
                     group_id: String::new(),
                     secondary_icon_source: None,
+                    strip: None,
                     icon_key: None,
                     group_members: Vec::new(),
                 });
@@ -1948,6 +1970,7 @@ pub(super) fn build_slot_list(
             group_index: None,
             group_id: String::new(),
             secondary_icon_source: None,
+            strip: None,
             icon_key: None,
             group_members: Vec::new(),
         });
@@ -2019,6 +2042,7 @@ pub(super) fn build_slot_list(
             group_index: None,
             group_id: String::new(),
             secondary_icon_source: None,
+            strip: None,
             icon_key: None,
             group_members: Vec::new(),
         });
@@ -2164,11 +2188,18 @@ pub fn collapse_app_groups(
         let mut combined_windows = Vec::new();
         let mut is_foreground = false;
         let mut badge = 0u32;
+        let mut member_windows = Vec::new();
         for &idx in &member_indices {
             let s = &slots[idx];
             is_foreground |= s.is_foreground;
             badge = badge.saturating_add(s.badge);
             combined_windows.extend(s.windows.iter().cloned());
+            let member = group
+                .executable_paths
+                .iter()
+                .position(|path| group_member_matches_slot(path, s, pins, running))
+                .unwrap_or_default();
+            member_windows.extend(s.windows.iter().cloned().map(|window| (member, window)));
         }
 
         let group_key = format!("group:{}", group.id.to_lowercase());
@@ -2177,6 +2208,16 @@ pub fn collapse_app_groups(
             .find(|s| s.key == group_key)
             .or_else(|| member_indices.first().map(|&i| &slots[i]));
 
+        // A side dock is one icon wide, so its groups stay single icons.
+        let strip = (settings.group_window_tabs
+            && !member_windows.is_empty()
+            && !layout::is_vertical(effective_edge(settings)))
+        .then(|| group_tabs::GroupStrip {
+            tabs: group_tabs::group_tabs(member_windows.into_iter(), running),
+            collapsed: settings.collapsed_app_groups.contains(&group.id),
+            // The shown width decides whether a small change keeps it.
+            ..old.and_then(|o| o.strip.clone()).unwrap_or_default()
+        });
         let running = !combined_windows.is_empty();
         let alert_badge = old
             .filter(|_| running && !is_foreground)
@@ -2225,6 +2266,7 @@ pub fn collapse_app_groups(
             group_index: Some(gidx),
             group_id: group.id.clone(),
             secondary_icon_source: (!sec_icon_source.trim().is_empty()).then_some(sec_icon_source),
+            strip,
             icon_key: None,
             group_members,
         };
@@ -3229,7 +3271,7 @@ impl DockState {
                         Cow::Borrowed(slot.label.as_str())
                     };
                     // Same artwork band the pointer must hit.
-                    let (band_start, band_end) = self.app_icon_hit_band(slot, pill);
+                    let (band_start, band_end) = self.app_icon_hit_band(index, pill);
                     let rect =
                         axis.phys_rect(pill_span, axis.rect(start, band_start, end, band_end));
                     pool.want(

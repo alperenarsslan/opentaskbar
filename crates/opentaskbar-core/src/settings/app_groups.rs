@@ -304,6 +304,59 @@ pub fn remove_member(settings: &mut DockSettings, group_id: &str, member_spec: &
     true
 }
 
+/// Moves one member from group `from_group_id` to group `to_group_id`.
+///
+/// A source group left with no members is removed together with its
+/// `pin_order` token. Returns `false` when either group or the member is not
+/// found, or both ids name the same group.
+#[must_use]
+pub fn move_member(
+    settings: &mut DockSettings,
+    from_group_id: &str,
+    to_group_id: &str,
+    member_spec: &str,
+) -> bool {
+    let position = |id: &str| {
+        let key = ordinal_ignore_case_key(id.trim());
+        settings
+            .app_groups
+            .iter()
+            .position(|group| ordinal_ignore_case_key(&group.id) == key)
+    };
+    let (Some(from), Some(to)) = (position(from_group_id), position(to_group_id)) else {
+        return false;
+    };
+    let member_key = ordinal_ignore_case_key(member_spec.trim());
+    let Some(member_index) = settings.app_groups[from]
+        .executable_paths
+        .iter()
+        .position(|path| ordinal_ignore_case_key(path) == member_key)
+    else {
+        return false;
+    };
+    if from == to {
+        return false;
+    }
+    let member = settings.app_groups[from]
+        .executable_paths
+        .remove(member_index);
+    let target = &mut settings.app_groups[to].executable_paths;
+    if !target
+        .iter()
+        .any(|path| ordinal_ignore_case_key(path) == member_key)
+    {
+        target.push(member);
+    }
+    if settings.app_groups[from].executable_paths.is_empty() {
+        let emptied = settings.app_groups.remove(from);
+        let token_key = ordinal_ignore_case_key(&format!("group:{}", emptied.id));
+        if let Some(order) = settings.pin_order.as_mut() {
+            order.retain(|entry| ordinal_ignore_case_key(entry) != token_key);
+        }
+    }
+    true
+}
+
 /// Index of the group that already contains `spec`, ignoring `except_group_id`.
 ///
 /// Members are compared case-insensitively with the same ordinal rule the

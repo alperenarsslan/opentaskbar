@@ -81,6 +81,14 @@ impl DockState {
                 };
                 slot.indicator_active_vel = 0.0;
             }
+            for icon in self
+                .slot_visuals
+                .iter_mut()
+                .flat_map(|sv| &mut sv.strip_icons)
+            {
+                icon.scale = 1.0;
+                icon.scale_velocity = 0.0;
+            }
             let mut awake_snapped = Vec::new();
             for (idx, widget) in self.widget_visuals.iter_mut().enumerate() {
                 widget.slide_x = 0.0;
@@ -399,6 +407,8 @@ impl DockState {
                 }
             }
         }
+
+        moving |= self.step_strip_icons(dt, (icon_stiffness, icon_damping));
 
         // System shell buttons (Start / Search / Task View) deliberately opt out of app-icon
         // fisheye magnification. Instead, direct hover/press drives a crisp in-place spring
@@ -1090,7 +1100,18 @@ impl DockState {
         };
         let external =
             crate::dock::widget_drag_ghost::track_app(self.hwnd, point, &self.dcomp, || {
-                self.app_ghost_frame(drag.idx, drag.grab_offset_x)
+                // Outside the dock a group is one icon, so it sits under the
+                // pointer even when its wide strip was grabbed off center.
+                let grab = if self
+                    .slots
+                    .get(drag.idx)
+                    .is_some_and(|slot| slot.strip.is_some())
+                {
+                    0.0
+                } else {
+                    drag.grab_offset_x
+                };
+                self.app_ghost_frame(drag.idx, grab)
             });
         if external != drag.ghost_external {
             drag.ghost_external = external;
@@ -1151,10 +1172,14 @@ impl DockState {
             }
             // Center 40% of another app slot enters the merge-to-group hold zone;
             // left/right 30% zones perform normal reorder.
-            if let Some(cand) = drag_merge_zone_target(spans, drag.idx, center_x) {
+            if let Some(cand) = drag_merge_zone_target(spans, drag.idx, center_x, |index| {
+                self.slots[index].group_index.is_some()
+            }) {
                 if drag.merge_candidate != Some(cand) {
                     drag.merge_candidate = Some(cand);
-                    drag.merge_target = None;
+                    // An existing group takes the app at once; only founding a new
+                    // group out of two apps asks for a deliberate hold.
+                    drag.merge_target = self.slots[cand].group_index.is_some().then_some(cand);
                     unsafe {
                         SetTimer(
                             self.hwnd as HWND,
@@ -1199,6 +1224,7 @@ impl DockState {
             || target.launch_path.trim().is_empty()
             || dragged.is_exiting()
             || target.is_exiting()
+            || (dragged.group_index.is_some() && target.group_index.is_some())
         {
             return None;
         }

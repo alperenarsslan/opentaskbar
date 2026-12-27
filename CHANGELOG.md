@@ -91,6 +91,11 @@ gated against it by `cargo xtask gate version`.
 
 - `Win + D` can now minimize and restore only one monitor at a time: keep the native Windows Show Desktop (default), target the monitor under the cursor, or target the active window's monitor. Each monitor keeps its own restore session, already-minimized windows are never touched, and the native behavior stays the default.
 
+### App group tabs
+
+- Show the open windows of an app group as tabs next to the group name: Settings > Dock > **Show open group windows as tabs**. Tabs can show icon and title or the icon only, their size is adjustable, and a click on the group name folds them. Off by default.
+- Drag an app from one group to another or out of its group.
+
 ### Clear glass
 
 - Themes > Dock offers three colourless looks for a glass Dock: Thin Clear, Lens Edge and Light Frost. Original stays the default, and existing settings keep their look.

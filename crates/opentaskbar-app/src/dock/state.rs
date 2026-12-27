@@ -1095,6 +1095,8 @@ pub struct DockSlot {
     /// `collapse_app_groups`; unlike the index it survives group reordering.
     pub(crate) group_id: String,
     pub(crate) secondary_icon_source: Option<String>,
+    /// Window tabs of a group with open windows; `None` draws a single icon.
+    pub(crate) strip: Option<group_tabs::GroupStrip>,
     /// Precomputed [`slots::slot_icon_key`] for this poll. Slots are rebuilt
     /// every poll and these fields never mutate afterwards, so the key cannot go
     /// stale; computing it here removes a `format!` per slot per frame in draw.
@@ -1227,6 +1229,21 @@ pub(crate) struct MosaicCellVisual {
     pub(crate) bound_surface_gen: u64,
 }
 
+/// Icon of one window tab: a transform group above the strip surface, so it
+/// grows under the pointer without repainting the tab.
+pub(crate) struct StripIconVisual {
+    /// Window of the tab.
+    pub(crate) hwnd: usize,
+    pub(crate) icon: VisualNode,
+    pub(crate) glyph: VisualNode,
+    pub(crate) backdrop: VisualNode,
+    /// Icon key and surface generation; `None` until a surface is bound.
+    pub(crate) bound: Option<(String, u64)>,
+    pub(crate) surface_px: f32,
+    pub(crate) scale: f32,
+    pub(crate) scale_velocity: f32,
+}
+
 pub struct SlotVisuals {
     pub bg: Option<VisualNode>,
     pub(crate) active_tile: Option<VisualNode>,
@@ -1250,6 +1267,10 @@ pub struct SlotVisuals {
     pub(crate) badge_count: u32,
     pub(crate) group_overflow_badge: Option<VisualNode>,
     pub(crate) group_overflow_badge_count: usize,
+    pub(crate) strip: Option<VisualNode>,
+    pub(crate) bound_strip: Option<dcomp::StripPaint>,
+    /// Children of `strip`, one per window tab.
+    pub(crate) strip_icons: Vec<StripIconVisual>,
     /// App overlay icon bound to `badge`: `(OverlayIcon::id, surface px)`.
     pub(crate) badge_overlay: Option<(u64, u32)>,
     pub(crate) bound_source: String,
@@ -1260,6 +1281,34 @@ pub struct SlotVisuals {
     pub(crate) bound_secondary_surface_gen: u64,
     pub(crate) bound_dot_state: u8,
     pub(crate) fading: bool,
+}
+
+impl SlotVisuals {
+    /// Hides the icon artwork and everything drawn on or under it.
+    pub(crate) fn hide_icon(&self) {
+        if let Some(sec) = &self.secondary_icon {
+            sec.hide();
+        }
+        for cell_vis in &self.mosaic_cells {
+            if let Some(node) = &cell_vis.icon {
+                node.hide();
+            }
+        }
+        self.icon.hide();
+        for node in [&self.bg, &self.active_tile, &self.attention_tile]
+            .into_iter()
+            .flatten()
+        {
+            node.hide();
+        }
+        self.dot.hide();
+        if let Some(badge) = &self.badge {
+            badge.hide();
+        }
+        if let Some(badge) = &self.group_overflow_badge {
+            badge.hide();
+        }
+    }
 }
 
 pub struct TrayPinVisual {
@@ -1880,6 +1929,8 @@ pub struct DockState {
     pub(crate) ai_reset_alerts: Vec<&'static str>,
     pub(crate) pressed_scroll: Option<bool>,
     pub(crate) drag: Option<DragState>,
+    /// An app being dragged out of its group by a window tab.
+    pub(crate) member_drag: Option<group_tabs::MemberDrag>,
     pub(super) edit: edit_mode::EditMode,
     pub(super) edit_root: VisualNode,
     pub(super) edit_under: VisualNode,
@@ -2744,6 +2795,7 @@ impl DockState {
             ai_reset_alerts: Vec::new(),
             pressed_scroll: None,
             drag: None,
+            member_drag: None,
             edit: edit_mode::EditMode::default(),
             edit_root,
             edit_under,

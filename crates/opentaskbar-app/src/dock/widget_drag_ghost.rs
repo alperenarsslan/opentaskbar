@@ -156,6 +156,20 @@ pub(crate) fn track_app(
     false
 }
 
+/// Shows `snapshot` under the pointer, for a drag whose source is a flyout.
+pub(crate) fn show_app(
+    point: POINT,
+    engine: &DcompEngine,
+    snapshot: impl FnOnce() -> Option<AppGhostFrame>,
+) {
+    if !update(point, Some(engine))
+        && let Some(frame) = snapshot()
+    {
+        begin_frame(point, engine, GhostFrame::App(frame));
+    }
+    set_visible(true);
+}
+
 pub(crate) fn end_app(source: usize) {
     GHOST.with(|slot| {
         if let Ok(mut slot) = slot.try_borrow_mut()

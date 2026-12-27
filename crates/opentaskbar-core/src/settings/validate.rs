@@ -519,6 +519,12 @@ impl DockSettings {
         {
             errors.push("DockIconScaleOutOfRange");
         }
+        if !is_finite(self.group_tab_scale)
+            || !(dock_metrics::MIN_ICON_SCALE..=dock_metrics::MAX_ICON_SCALE)
+                .contains(&self.group_tab_scale)
+        {
+            errors.push("GroupTabScaleOutOfRange");
+        }
 
         // Glass/island/font fields mirror the load-time clamps in
         // `try_load_from`. Without finite checks here a programmatic NaN

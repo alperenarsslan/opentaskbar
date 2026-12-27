@@ -655,6 +655,9 @@ pub fn catalog(
             ),
             ("RecycleBin", "", "trash delete files"),
             ("WidgetShowDesktop", "", "show desktop button"),
+            ("GroupWindowTabs", "", "group tabs open windows sekme grup"),
+            ("GroupTabStyle", "", "group tabs icon only title style"),
+            ("GroupTabScale", "", "group tabs icon size scale percentage"),
             (
                 "SettingShowDesktopAllMonitors",
                 "",

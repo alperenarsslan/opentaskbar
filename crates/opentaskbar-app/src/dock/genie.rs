@@ -2403,7 +2403,7 @@ impl DockState {
         }
     }
 
-    fn genie_target(&self, index: usize) -> Option<((i32, i32), DockEdge)> {
+    fn genie_target(&self, index: usize, hwnd: usize) -> Option<((i32, i32), DockEdge)> {
         let slot = self.slots.get(index)?;
         let (pill_left, pill_top, pill_width, pill_height) = self.live_pill_geometry();
         let pill = (
@@ -2415,7 +2415,9 @@ impl DockState {
         let edge = effective_edge(&self.settings);
         let axis = layout::axis_for_edge(edge);
         let scroll = self.live_scroll_metrics();
-        let center = self.slot_centers(&scroll, false)[index] + slot.slide_x;
+        let center = self.slot_centers(&scroll, false)[index]
+            + slot.slide_x
+            + self.strip_window_offset(index, hwnd);
         if slot.is_exiting() || center < scroll.vp_left || center > scroll.vp_right {
             return None;
         }
@@ -2448,7 +2450,7 @@ impl DockState {
     /// owns only a monitor-local subset of the running applications.
     fn show_desktop_anchor(&self, hwnd: usize) -> ((i32, i32), DockEdge) {
         if let Some(index) = self.find_slot_index_for_hwnd(hwnd)
-            && let Some(anchor) = self.genie_target(index)
+            && let Some(anchor) = self.genie_target(index, hwnd)
         {
             return anchor;
         }
@@ -3219,7 +3221,7 @@ impl DockState {
         }
         if self.genie_enabled()
             && let Some(idx) = slot_index.or_else(|| self.find_slot_index_for_hwnd(hwnd))
-            && let Some((point, edge)) = self.genie_target(idx)
+            && let Some((point, edge)) = self.genie_target(idx, hwnd)
             && self.try_genie(window, point, edge, false, true)
         {
             return true;
@@ -3273,7 +3275,7 @@ impl DockState {
         }
         if self.genie_enabled()
             && let Some(idx) = slot_index.or_else(|| self.find_slot_index_for_hwnd(hwnd))
-            && let Some((point, edge)) = self.genie_target(idx)
+            && let Some((point, edge)) = self.genie_target(idx, hwnd)
             && self.try_genie(window, point, edge, true, false)
         {
             return true;
@@ -3325,7 +3327,7 @@ impl DockState {
             WindowIntent::Minimize { hwnd, pid } => (hwnd, pid, true),
         };
         if self.genie_enabled()
-            && let Some((point, edge)) = self.genie_target(index)
+            && let Some((point, edge)) = self.genie_target(index, hwnd)
             && self.try_genie_intent(
                 Window { hwnd, pid },
                 point,
@@ -3353,7 +3355,7 @@ impl DockState {
         if !self.genie_enabled() {
             return false;
         }
-        let Some((dock_point, edge)) = self.genie_target(index) else {
+        let Some((dock_point, edge)) = self.genie_target(index, hwnd) else {
             return false;
         };
         let window = Window { hwnd, pid };
