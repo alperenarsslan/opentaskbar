@@ -61,7 +61,7 @@ fn search_shortcut_waits_for_modifiers_and_skips_chord_when_still_held() {
     let polls = std::cell::Cell::new(0);
     let verified = try_search_chord(
         || {
-            poll_search_condition(Duration::from_millis(250), || {
+            poll_condition(Duration::from_millis(250), || {
                 polls.set(polls.get() + 1);
                 polls.get() == 2
             })
@@ -72,7 +72,7 @@ fn search_shortcut_waits_for_modifiers_and_skips_chord_when_still_held() {
     assert!(verified);
     assert_eq!(polls.get(), 2);
     assert!(!try_search_chord(
-        || poll_search_condition(Duration::ZERO, || false),
+        || poll_condition(Duration::ZERO, || false),
         || unreachable!("do not inject while modifiers are held"),
         || unreachable!("nothing was injected"),
     ));

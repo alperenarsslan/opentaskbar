@@ -109,3 +109,20 @@ fn display_for_falls_back_to_primary_when_unknown() {
         assert_eq!(resolved.handle, primary.handle);
     }
 }
+
+#[test]
+fn only_the_task_view_hosts_count_as_task_view() {
+    for class in ["MultitaskingViewFrame", "xamlexplorerhostislandwindow"] {
+        assert!(is_task_view_window(class, || false), "{class}");
+    }
+    // Windows 10 with Timeline: the class every UWP app uses, inside Explorer.
+    let core_window = "Windows.UI.Core.CoreWindow";
+    assert!(is_task_view_window(core_window, || true));
+    assert!(!is_task_view_window(core_window, || false));
+    for class in ["Progman", "Shell_TrayWnd", "CabinetWClass", ""] {
+        assert!(
+            !is_task_view_window(class, || true),
+            "not Task View: {class}"
+        );
+    }
+}

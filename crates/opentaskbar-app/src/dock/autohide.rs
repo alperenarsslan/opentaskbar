@@ -872,6 +872,7 @@ impl DockState {
             win_key_grace_active,
             start_menu_open_on_own_monitor,
         );
+        self.win_key_hold = win_key_hold;
         let anchor_pending = opentaskbar_shell::flyout_reposition::anchor_pending();
         if allow_cross_process
             && (anchor_pending != self.last_anchor_pending
@@ -1222,7 +1223,9 @@ impl DockState {
     /// `HWND_NOTOPMOST`. Never raises a hiding/hidden dock, and yields to a
     /// fullscreen foreground app during automatic promotions.
     pub(crate) fn raise_dock_topmost(&self) {
-        self.raise_dock_topmost_with(false);
+        // While a Win-key reveal holds the dock up, it also stays above an app that
+        // raises itself again.
+        self.raise_dock_topmost_with(self.win_key_hold);
     }
 
     /// Same as [`Self::raise_dock_topmost`] for explicit user gestures (`Win`,

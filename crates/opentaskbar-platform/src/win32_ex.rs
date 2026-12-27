@@ -16,7 +16,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowThreadProcessId};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId,
+};
 
 /// Transient shell surfaces that can take the foreground: Alt+Tab / Task View,
 /// the desktop shell plus the Win10/Win11 Start flyout and its light-dismiss
@@ -46,6 +48,38 @@ pub fn is_shell_overlay_class(class: &str) -> bool {
     SHELL_OVERLAY_CLASSES
         .iter()
         .any(|known| class.trim().eq_ignore_ascii_case(known))
+}
+
+/// Hosts of Task View: Windows 11, Windows 10's window switcher, and Windows 10's Task View
+/// with Timeline. Apps use the last class too, but only Task View does so inside Explorer.
+fn is_task_view_window(class: &str, in_explorer: impl FnOnce() -> bool) -> bool {
+    ["XamlExplorerHostIslandWindow", "MultitaskingViewFrame"]
+        .iter()
+        .any(|known| class.trim().eq_ignore_ascii_case(known))
+        || (class_is_core_window(class) && in_explorer())
+}
+
+/// Whether `hwnd` belongs to the Explorer process that runs the desktop.
+fn belongs_to_shell(hwnd: HWND) -> bool {
+    let pid = |window| {
+        let mut pid = 0u32;
+        // SAFETY: a null or destroyed window leaves the PID at 0.
+        unsafe { GetWindowThreadProcessId(window, &mut pid) };
+        pid
+    };
+    // SAFETY: reads the shell's desktop window; null without a shell.
+    let shell = pid(unsafe { GetShellWindow() });
+    shell != 0 && shell == pid(hwnd)
+}
+
+/// Whether Task View (or the native Alt+Tab list, which shares its host) has the
+/// foreground. Windows draws it above every topmost window, the dock included.
+pub fn task_view_is_foreground() -> bool {
+    // SAFETY: reads the current foreground window without changing it.
+    let foreground = unsafe { GetForegroundWindow() };
+    !foreground.is_null()
+        && window_class(foreground)
+            .is_some_and(|class| is_task_view_window(&class, || belongs_to_shell(foreground)))
 }
 
 fn class_is_core_window(class: &str) -> bool {

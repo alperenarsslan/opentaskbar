@@ -18,8 +18,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_CONTROL, VK_LEFT, VK_LWIN,
-    VK_MENU, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_CONTROL, VK_ESCAPE, VK_LEFT,
+    VK_LWIN, VK_MENU, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::Shell::{
     ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABS_AUTOHIDE, SEE_MASK_FLAG_NO_UI, SEE_MASK_HMONITOR,
@@ -1324,7 +1324,7 @@ fn release_held_keys_locked() {
 
 const SEARCH_CHORD: [u16; 2] = [VK_LWIN, b'S' as u16];
 const SEARCH_MODIFIER_WAIT: Duration = Duration::from_millis(250);
-const SEARCH_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
 static SEARCH_OPEN: Mutex<()> = Mutex::new(());
 static SEARCH_REQUEST: AtomicUsize = AtomicUsize::new(0);
 
@@ -1332,7 +1332,7 @@ pub fn cancel_search_open() {
     SEARCH_REQUEST.fetch_add(1, Ordering::AcqRel);
 }
 
-fn poll_search_condition(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+fn poll_condition(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         if condition() {
@@ -1342,7 +1342,7 @@ fn poll_search_condition(timeout: Duration, mut condition: impl FnMut() -> bool)
         if remaining.is_zero() {
             return false;
         }
-        std::thread::sleep(SEARCH_POLL_INTERVAL.min(remaining));
+        std::thread::sleep(POLL_INTERVAL.min(remaining));
     }
 }
 
@@ -1430,7 +1430,7 @@ pub fn open_search_with_owner(owner_hwnd: usize) {
         let mut sent = false;
         let verified = try_search_chord(
             || {
-                poll_search_condition(SEARCH_MODIFIER_WAIT, || {
+                poll_condition(SEARCH_MODIFIER_WAIT, || {
                     !current() || search_modifiers_released()
                 })
             },
@@ -1438,7 +1438,7 @@ pub fn open_search_with_owner(owner_hwnd: usize) {
                 sent = current() && send_chord(&SEARCH_CHORD);
                 sent
             },
-            || poll_search_condition(Duration::from_millis(500), finished),
+            || poll_condition(Duration::from_millis(500), finished),
         );
         if sent {
             if !verified {
@@ -1447,7 +1447,7 @@ pub fn open_search_with_owner(owner_hwnd: usize) {
         } else if current() {
             if !launch_search_protocol(owner_hwnd) {
                 log::warn("Windows Search launch failed.");
-            } else if !poll_search_condition(Duration::from_millis(900), finished) {
+            } else if !poll_condition(Duration::from_millis(900), finished) {
                 log::warn(
                     "Windows Search launch was accepted but the target monitor was not verified.",
                 );
@@ -1458,6 +1458,31 @@ pub fn open_search_with_owner(owner_hwnd: usize) {
 
 pub fn open_task_view() {
     schedule_chord([VK_LWIN, VK_TAB]);
+}
+
+/// Its closing animation takes about a quarter of a second.
+const TASK_VIEW_CLOSE_TIMEOUT: Duration = Duration::from_millis(1000);
+/// Windows then activates the window behind it, which would close a menu opened any sooner.
+const TASK_VIEW_FOCUS_SETTLE: Duration = Duration::from_millis(120);
+
+/// Dismisses the foreground Task View with Escape and runs `closed` once
+/// `is_open` reports it gone. `false` when the worker could not start.
+pub fn close_task_view(
+    is_open: impl Fn() -> bool + Send + 'static,
+    closed: impl FnOnce() + Send + 'static,
+) -> bool {
+    spawn_shortcut(move || {
+        // Never send Escape to the app behind a Task View that just closed.
+        if is_open() && !send_chord(&[VK_ESCAPE]) {
+            log::warn("Could not send the key that closes Task View.");
+        }
+        if poll_condition(TASK_VIEW_CLOSE_TIMEOUT, || !is_open()) {
+            std::thread::sleep(TASK_VIEW_FOCUS_SETTLE);
+            closed();
+        } else {
+            log::warn("Task View stayed open; the dock cannot show above it.");
+        }
+    })
 }
 
 pub fn show_desktop() {
