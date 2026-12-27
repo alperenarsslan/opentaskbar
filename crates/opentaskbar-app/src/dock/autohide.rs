@@ -1272,6 +1272,7 @@ impl DockState {
         if !topmost_promotion_allowed(
             self.target_hidden,
             foreground_fullscreen,
+            crate::ui::flyout::external_context_menu_active(),
             explicit_user_reveal,
         ) {
             return;
@@ -1497,12 +1498,15 @@ fn covers_monitor(window: (i32, i32, i32, i32), monitor: (i32, i32, i32, i32)) -
 /// unless an explicit user gesture (`Win`, `Win+B`, dock hotkey, `ShowDock`)
 /// revealed the dock. A launching fullscreen game keeps the top of the band
 /// against automatic promotions so it is not minimized without activation.
+/// The menu an app opened for its icon in Background Apps activates that app and
+/// may reach over the dock, which would then cover its last items.
 fn topmost_promotion_allowed(
     target_hidden: bool,
     foreground_fullscreen: bool,
+    app_menu_open: bool,
     explicit_user_reveal: bool,
 ) -> bool {
-    !target_hidden && (!foreground_fullscreen || explicit_user_reveal)
+    !target_hidden && (explicit_user_reveal || !(foreground_fullscreen || app_menu_open))
 }
 
 /// Updates the set of monitor-covering windows and reports whether any window
@@ -1606,13 +1610,16 @@ mod tests {
 
     #[test]
     fn topmost_promotion_yields_to_a_foreground_fullscreen_app() {
-        assert!(topmost_promotion_allowed(false, false, false));
-        assert!(!topmost_promotion_allowed(false, true, false));
-        assert!(topmost_promotion_allowed(false, true, true));
-        assert!(!topmost_promotion_allowed(true, false, false));
-        assert!(!topmost_promotion_allowed(true, false, true));
-        assert!(!topmost_promotion_allowed(true, true, false));
-        assert!(!topmost_promotion_allowed(true, true, true));
+        assert!(topmost_promotion_allowed(false, false, false, false));
+        assert!(!topmost_promotion_allowed(false, true, false, false));
+        assert!(topmost_promotion_allowed(false, true, false, true));
+        assert!(!topmost_promotion_allowed(true, false, false, false));
+        assert!(!topmost_promotion_allowed(true, false, false, true));
+        assert!(!topmost_promotion_allowed(true, true, false, false));
+        assert!(!topmost_promotion_allowed(true, true, false, true));
+        // The dock stays behind the menu of a background app, unless the user asks for it.
+        assert!(!topmost_promotion_allowed(false, false, true, false));
+        assert!(topmost_promotion_allowed(false, false, true, true));
     }
 
     #[test]
