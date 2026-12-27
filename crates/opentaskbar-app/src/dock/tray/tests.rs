@@ -1109,11 +1109,27 @@ fn a_glyph_the_panel_would_swallow_takes_the_text_colour_and_keeps_its_shape() {
         }
     };
     for (is_dark, glyph) in [(true, [0, 0, 0, 255]), (false, [255; 4])] {
-        let badged = with_corner(glyph, [40, 40, 230, 255]);
-        assert_eq!(readable_icon(badged.clone(), is_dark), badged);
+        for badge in [[40, 40, 230, 255], [128, 128, 128, 255]] {
+            let badged = with_corner(glyph, badge);
+            assert_eq!(readable_icon(badged.clone(), is_dark), badged);
+        }
         let noisy = with_corner(glyph, [40, 40, 230, 8]);
         assert_ne!(readable_icon(noisy.clone(), is_dark), noisy);
     }
+
+    // A glyph may fill nearly the whole icon. The colours of the panel decide, not the theme.
+    let mut pixels = [[0, 0, 0, 255]; 256];
+    pixels[..16].fill([0; 4]);
+    let full = FlyoutIcon {
+        width: 16,
+        height: 16,
+        bgra: pixels.concat().into(),
+    };
+    let (yellow, black, white) = ((255, 255, 0), (0, 0, 0), (255, 255, 255));
+    let shown = readable_on(full.clone(), yellow, black);
+    assert_eq!(shown.bgra[1020..], [0, 255, 255, 255]);
+    assert_eq!(readable_on(full.clone(), black, white), full);
+    assert_eq!(single_grey_tone(&[0; 16]), None);
 }
 
 #[test]

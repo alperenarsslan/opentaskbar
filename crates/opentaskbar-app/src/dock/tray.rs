@@ -39,6 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CONTEXTMENU, WM_USER, WS_EX_TOOLWINDOW,
 };
 
+use crate::design::{Rgb, tokens::Rgba};
 use crate::platform::explorer_tray::{self, ExplorerTrayTarget};
 use crate::platform::live_tray::{self, LiveTrayIcon, TrayContextMenuResult};
 use crate::platform::tray_host::{self, TrayIconInfo};
@@ -3143,29 +3144,52 @@ fn row_icon(
         .or_else(|| snapshot.icons.get(&row.path).cloned())
 }
 
-/// Channel difference up to which a pixel still looks grey. Leaves room for resampling noise.
-const MAX_GREY_CHROMA: u32 = 32;
+/// Largest channel difference within a glyph of a single grey tone. Leaves room for
+/// resampling noise.
+const MAX_TONE_SPREAD: u8 = 32;
+/// Pixels with less alpha show too little of their colour to count.
+const MIN_TONE_ALPHA: u8 = 32;
+/// A glyph with less contrast than this is hard to find on the panel.
+const MIN_GLYPH_CONTRAST: f64 = 2.0;
 
-/// Whether any pixel shows a colour, such as a status badge on a black logo.
-fn has_colour(bgra: &[u8]) -> bool {
-    bgra.as_chunks::<4>().0.iter().any(|&[b, g, r, alpha]| {
-        let chroma = b.max(g).max(r) - b.min(g).min(r);
-        // A nearly transparent pixel shows little of its colour.
-        u32::from(chroma) * u32::from(alpha) > MAX_GREY_CHROMA * 255
-    })
+/// The grey tone all visible pixels share. `None` for artwork with colours or several tones,
+/// such as a logo with a status badge.
+fn single_grey_tone(bgra: &[u8]) -> Option<u8> {
+    let (darkest, lightest) = bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] >= MIN_TONE_ALPHA)
+        .flat_map(|pixel| &pixel[..3])
+        .fold((u8::MAX, u8::MIN), |(darkest, lightest), channel| {
+            (darkest.min(*channel), lightest.max(*channel))
+        });
+    let spread = lightest.checked_sub(darkest)?;
+    (spread <= MAX_TONE_SPREAD).then(|| darkest.midpoint(lightest))
 }
 
-/// Repaints a black or white glyph in the text colour when it would vanish into the panel, such
-/// as a black logo on a dark one. Artwork with colours of its own stays as the app drew it.
+/// Repaints a glyph of a single grey tone in the text colour when it would vanish into the
+/// panel, such as a black logo on a dark one. Other artwork stays as the app drew it.
 fn readable_icon(icon: FlyoutIcon, is_dark: bool) -> FlyoutIcon {
-    let tone = icon_cache::icon_glyph_tone(&icon.bgra, icon.width, icon.height);
-    if super::dcomp::glyph_halo(tone, is_dark).is_none() || has_colour(&icon.bgra) {
+    // A contrast theme sets the colours of the panel whatever the app theme is.
+    let (ink, panel) = crate::platform::win32::forced_window_colors().unwrap_or_else(|| {
+        let palette = crate::design::active_palette(is_dark);
+        (palette.text_primary, palette.surface)
+    });
+    readable_on(icon, ink, panel)
+}
+
+fn readable_on(icon: FlyoutIcon, ink: Rgb, panel: Rgb) -> FlyoutIcon {
+    let vanishes = single_grey_tone(&icon.bgra).is_some_and(|tone| {
+        Rgba::from_rgb(tone, tone, tone).contrast_ratio(Rgba::from_rgb(panel.0, panel.1, panel.2))
+            < MIN_GLYPH_CONTRAST
+    });
+    if !vanishes {
         return icon;
     }
-    let (red, green, blue) = crate::design::active_palette(is_dark).text_primary;
     let mut bgra = icon.bgra.to_vec();
     for pixel in bgra.as_chunks_mut::<4>().0 {
-        pixel[..3].copy_from_slice(&[blue, green, red]);
+        pixel[..3].copy_from_slice(&[ink.2, ink.1, ink.0]);
     }
     FlyoutIcon {
         bgra: bgra.into(),
