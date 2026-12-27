@@ -384,6 +384,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("clipboard_history.rs"),
         include_str!("stacks.rs"),
         include_str!("start_panel.rs"),
+        include_str!("start_panel/files.rs"),
         include_str!("monitors.rs"),
         include_str!("shell_buttons.rs"),
         include_str!("state.rs"),

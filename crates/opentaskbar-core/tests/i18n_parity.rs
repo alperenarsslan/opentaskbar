@@ -387,6 +387,9 @@ const C3_NEW_KEYS: &[&str] = &[
     "StartupElevatedDescription",
     // Command Palette / external launcher integration.
     "CommandPaletteCompat",
+    "StartMenuSearchesFiles",
+    "SettingDescStartMenuSearchesFiles",
+    "StartMenuFiles",
     "SettingDescCommandPaletteCompat",
     "UriProtocolRegistration",
     "SettingDescUriProtocolRegistration",

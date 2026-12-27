@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::text::fold_search_text;
-use opentaskbar_platform::{icon_cache, installed_apps};
+use opentaskbar_platform::{icon_cache, installed_apps, pins};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_KEYUP, keybd_event};
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -19,6 +19,10 @@ use crate::ui::flyout::{
     self, AppTile, FlyoutBlock, FlyoutButton, FlyoutIcon, FlyoutOptions, FlyoutSpec, LiveEvent,
     LiveOutcome, LiveUpdateHandle,
 };
+
+mod files;
+
+use self::files::Files;
 
 const TAG: &str = "start-menu";
 const PANEL_WIDTH_DIPS: f32 = 420.0;
@@ -30,6 +34,7 @@ const RESTART_ID: u32 = 5;
 const SHUT_DOWN_ID: u32 = 6;
 const FIRST_PIN_ID: u32 = 100;
 const FIRST_APP_ID: u32 = 10_000;
+const FIRST_FILE_ID: u32 = 1_000_000;
 /// Icons arrive in groups, so the first ones show while the rest still load.
 const ICON_BATCH: usize = 32;
 /// How many apps keep a launch count; the least launched one makes room for a new one.
@@ -245,7 +250,8 @@ fn publish(apps: &[StartApp]) {
 }
 
 /// Indexes of the apps that match `query`, most launched first, then best match. A name
-/// matches when it holds every word of `query`, or when the letters of `query` begin its words in order
+/// matches when it holds
+/// every word of `query`, or when the letters of `query` begin its words in order
 /// (`vs code` and `vsc` find "Visual Studio Code"). An app also matches by the start of its
 /// executable's name (`msedge`).
 fn matching_apps(apps: &[StartApp], query: &str, launches: &LaunchCounts) -> Vec<usize> {
@@ -325,6 +331,7 @@ struct PanelView {
     pins: Vec<Pin>,
     /// The list the row ids refer to; a background refresh replaces it with the next spec.
     apps: Option<Apps>,
+    files: Files,
     query: String,
     launches: LaunchCounts,
     power_open: bool,
@@ -332,27 +339,42 @@ struct PanelView {
 
 enum Choice {
     Launch(String),
+    OpenFile(String),
     Power(ContextAction),
 }
 
 impl PanelView {
     fn on_event(&mut self, event: LiveEvent) -> Result<LiveOutcome, Choice> {
         match event {
-            LiveEvent::Update => self.apps.clone_from(&catalog().apps),
+            LiveEvent::Update => {
+                self.apps.clone_from(&catalog().apps);
+                self.files = files::current();
+            }
             LiveEvent::TextChange {
                 id: SEARCH_ID,
                 text,
-            } => self.query = text,
+            } => {
+                files::request(&text);
+                self.query = text;
+            }
             LiveEvent::TextCommit {
                 id: SEARCH_ID,
                 text,
             } => {
                 let apps = self.apps.as_deref().map_or(&[][..], Vec::as_slice);
-                return matching_apps(apps, &text, &self.launches)
-                    .first()
-                    .map_or(Ok(LiveOutcome::Unchanged), |&best| {
-                        Err(Choice::Launch(apps[best].launch_spec.clone()))
-                    });
+                if let Some(&best) = matching_apps(apps, &text, &self.launches).first() {
+                    return Err(Choice::Launch(apps[best].launch_spec.clone()));
+                }
+                return match &self.files {
+                    // Hits of an earlier query must not open.
+                    Files::Ready(found) if found.query == text.trim() => found
+                        .hits
+                        .first()
+                        .map_or(Ok(LiveOutcome::Unchanged), |hit| {
+                            Err(Choice::OpenFile(hit.path.clone()))
+                        }),
+                    _ => Ok(LiveOutcome::Unchanged),
+                };
             }
             LiveEvent::Click(POWER_ID) => self.power_open = !self.power_open,
             LiveEvent::Click(id) => {
@@ -374,6 +396,13 @@ impl PanelView {
         if let Some(action) = power {
             return Some(Choice::Power(action));
         }
+        if let Some(index) = id.checked_sub(FIRST_FILE_ID) {
+            let Files::Ready(found) = &self.files else {
+                return None;
+            };
+            let hit = found.hits.get(index as usize)?;
+            return Some(Choice::OpenFile(hit.path.clone()));
+        }
         let launch = if let Some(index) = id.checked_sub(FIRST_APP_ID) {
             &self.apps.as_ref()?.get(index as usize)?.launch_spec
         } else {
@@ -381,6 +410,32 @@ impl PanelView {
             &self.pins.get(index as usize)?.launch_path
         };
         Some(Choice::Launch(launch.clone()))
+    }
+
+    fn has_file_rows(&self) -> bool {
+        match &self.files {
+            Files::Off => false,
+            Files::Indexing => true,
+            Files::Ready(found) => !found.hits.is_empty(),
+        }
+    }
+
+    fn file_rows(&self) -> Vec<FlyoutBlock> {
+        match &self.files {
+            Files::Off => Vec::new(),
+            Files::Indexing => vec![FlyoutBlock::Note(loc::t("AppGroupEditorLoading").into())],
+            Files::Ready(found) => (FIRST_FILE_ID..)
+                .zip(&found.hits)
+                .map(|(id, hit)| FlyoutBlock::ActionRow {
+                    id,
+                    title: hit.name.clone(),
+                    subtitle: Some(hit.folder.clone()),
+                    badge: None,
+                    icon: hit.icon.clone(),
+                    destructive: false,
+                })
+                .collect(),
+        }
     }
 
     fn spec(&self) -> FlyoutSpec {
@@ -427,7 +482,7 @@ impl PanelView {
                 } else {
                     (0..apps.len()).collect()
                 };
-                if shown.is_empty() {
+                if shown.is_empty() && !(searching && self.has_file_rows()) {
                     blocks.push(FlyoutBlock::Note(loc::t("AppGroupEditorNoResults").into()));
                 }
                 blocks.extend(shown.into_iter().map(|index| FlyoutBlock::ActionRow {
@@ -439,6 +494,10 @@ impl PanelView {
                     destructive: false,
                 }));
             }
+        }
+        if searching && self.has_file_rows() {
+            blocks.push(FlyoutBlock::SectionHeading(loc::t("StartMenuFiles").into()));
+            blocks.extend(self.file_rows());
         }
         blocks.push(FlyoutBlock::ListEnd);
         blocks.push(FlyoutBlock::Spacer(8.0));
@@ -498,6 +557,7 @@ impl DockState {
         }
         let update = LiveUpdateHandle::new();
         refresh_catalog(update.clone());
+        files::open(self.settings.start_menu_searches_files, update.clone());
         let mut view = PanelView {
             pins: self
                 .pins
@@ -511,6 +571,7 @@ impl DockState {
                 })
                 .collect(),
             apps: catalog().apps.clone(),
+            files: files::current(),
             query: String::new(),
             launches: launch_counts(),
             power_open: false,
@@ -546,6 +607,7 @@ impl DockState {
                 },
             );
         }
+        files::close();
         self.hover_flyout_open = false;
         self.start_panel_open = false;
         match choice {
@@ -553,6 +615,7 @@ impl DockState {
                 record_launch(&spec);
                 self.launch_app_on_dock(spec, None, false);
             }
+            Some(Choice::OpenFile(path)) => pins::launch(path),
             Some(Choice::Power(action)) => self.execute_context_action(action),
             None => {}
         }
@@ -596,6 +659,7 @@ mod tests {
                 })
                 .collect(),
             apps: Some(Arc::new(apps.iter().map(|name| app(name)).collect())),
+            files: Files::Off,
             query: String::new(),
             launches: LaunchCounts::new(),
             power_open: false,
@@ -740,6 +804,50 @@ mod tests {
         // Enter in an empty field must not start whatever happens to be first.
         assert_eq!(enter(&mut view, " "), None);
         assert_eq!(enter(&mut view, "steam"), None);
+    }
+
+    #[test]
+    fn files_follow_the_apps_and_enter_opens_only_an_answer_to_the_typed_text() {
+        let mut view = view(&APPS, &[]);
+        let commit = |text: &str| LiveEvent::TextCommit {
+            id: SEARCH_ID,
+            text: text.to_owned(),
+        };
+        view.query = "reader".to_owned();
+        view.files = Files::Indexing;
+        assert_eq!(row_titles(&view.spec()), ["Reader", "Adobe Reader"]);
+
+        view.files = Files::Ready(Arc::new(files::FileHits {
+            query: "reader".to_owned(),
+            hits: vec![files::FileHit {
+                name: "reader.txt".to_owned(),
+                folder: r"C:\Notes".to_owned(),
+                path: r"C:\Notes\reader.txt".to_owned(),
+                icon: None,
+            }],
+        }));
+        assert_eq!(
+            row_titles(&view.spec()),
+            ["Reader", "Adobe Reader", "reader.txt"]
+        );
+        assert!(matches!(
+            view.on_event(LiveEvent::Click(FIRST_FILE_ID)),
+            Err(Choice::OpenFile(path)) if path == r"C:\Notes\reader.txt"
+        ));
+        // An installed app goes first.
+        assert_eq!(
+            launched(view.on_event(commit("reader"))).as_deref(),
+            Some("run:Reader")
+        );
+        view.apps = Some(Apps::default());
+        assert!(matches!(
+            view.on_event(commit(" reader ")),
+            Err(Choice::OpenFile(_))
+        ));
+        assert!(view.on_event(commit("read")).is_ok());
+
+        view.query.clear();
+        assert!(!row_titles(&view.spec()).contains(&"reader.txt"));
     }
 
     #[test]

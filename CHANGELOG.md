@@ -44,6 +44,10 @@ gated against it by `cargo xtask gate version`.
 - Icons, badges and tray images are scaled several times faster with an identical result, and scaling no longer needs a temporary copy of the whole image.
 - The new effects and controls are off by default, and existing settings files keep their look.
 
+### File search
+
+- Add **Find files in the Start menu** (off by default): the OpenTaskbar menu also finds files and folders on fixed drives by name. The index lives in memory only and is refreshed when the menu opens.
+
 ### Wi-Fi connections
 
 - Connecting to a Wi-Fi network from the dock now works for networks with a password, networks already saved on this PC, encrypted networks without a password and hidden networks.

@@ -636,6 +636,11 @@ pub fn catalog(
                 "",
                 "start button windows key menu launcher search baslat tusu",
             ),
+            (
+                "StartMenuSearchesFiles",
+                "",
+                "start menu file folder document search find dosya klasor ara",
+            ),
             ("ShowSearchButton", "", "search button show hide ara gizle"),
             (
                 "ShowTaskViewButton",

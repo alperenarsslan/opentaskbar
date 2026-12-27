@@ -765,6 +765,23 @@ impl SettingsView {
                         SettingRowLayout::Inline,
                     ),
                     self.setting_row(
+                        Some("StartMenuSearchesFiles"),
+                        t,
+                        Some("\u{E8E5}"),
+                        loc::t("StartMenuSearchesFiles"),
+                        None,
+                        self.bool_switch(
+                            "sw-start-files",
+                            t,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.start_menu_searches_files,
+                                field: |s| &mut s.start_menu_searches_files,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
                         Some("ShowSearchButton"),
                         t,
                         Some("\u{E721}"),
