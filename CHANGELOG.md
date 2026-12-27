@@ -31,6 +31,7 @@ gated against it by `cargo xtask gate version`.
 - Notes now opens both text notes and checklists. Existing sticky note pins and files remain available without migration.
 - The live badge of a stream stays on the media widget instead of appearing and disappearing.
 - Brightness and power controls use simpler layouts. The battery preview respects missing hardware and network history starts with real samples.
+- Click the cover or title of the media widget to bring the playing app to the front, including the right browser tab.
 - Profiles can be removed from the profile menu after confirmation. The active profile is excluded. Empty app groups open the creation dialog directly.
 
 ### Motion, app volume, look files and smart glass

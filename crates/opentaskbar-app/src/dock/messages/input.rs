@@ -1565,6 +1565,9 @@ impl DockState {
                     widgets::DirectClickOutcome::Failed => {
                         self.update_visuals();
                     }
+                    widgets::DirectClickOutcome::OpenMediaSource => {
+                        crate::media_source::open(&self.widget_runtime.media_snapshot());
+                    }
                     widgets::DirectClickOutcome::OpenFlyout
                     | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
                         crate::ui::flyout::set_next_hover_anchor(None);

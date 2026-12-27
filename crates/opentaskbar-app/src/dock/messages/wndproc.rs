@@ -2297,6 +2297,7 @@ impl DockState {
                                 self.reload_settings_live();
                             }
                             widgets::DirectClickOutcome::Handled
+                            | widgets::DirectClickOutcome::OpenMediaSource
                             | widgets::DirectClickOutcome::Failed
                             | widgets::DirectClickOutcome::OpenFlyout
                             | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
@@ -3333,6 +3334,9 @@ impl DockState {
                 self.update_visuals();
             }
             widgets::DirectClickOutcome::Failed => self.update_visuals(),
+            widgets::DirectClickOutcome::OpenMediaSource => {
+                crate::media_source::open(&self.widget_runtime.media_snapshot());
+            }
             widgets::DirectClickOutcome::OpenFlyout
             | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
                 crate::ui::flyout::set_next_hover_anchor(None);

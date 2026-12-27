@@ -23,6 +23,8 @@ pub enum DirectClickOutcome {
     SettingsChanged,
     OpenFlyout,
     OpenNetworkFlyout(NetworkPickerFocus),
+    /// Bring the app that plays the current media to the front.
+    OpenMediaSource,
 }
 
 #[derive(Debug, Clone, PartialEq)]

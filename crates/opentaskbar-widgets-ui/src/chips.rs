@@ -2768,12 +2768,15 @@ impl WidgetRuntime {
         settings: &DockSettings,
     ) -> DirectClickOutcome {
         let has_media = self.has_media_title();
-        if let Some((_, action)) =
-            media_button_at(settings, width_dips, height_dips, has_media, rel_x_dips)
-        {
-            self.dispatch_media_command(media_key(action));
+        match media_button_at(settings, width_dips, height_dips, has_media, rel_x_dips) {
+            Some((_, action)) => {
+                self.dispatch_media_command(media_key(action));
+                DirectClickOutcome::Handled
+            }
+            // A click beside the transport buttons brings the playing app forward.
+            None if has_media => DirectClickOutcome::OpenMediaSource,
+            None => DirectClickOutcome::Handled,
         }
-        DirectClickOutcome::Handled
     }
 
     /// Handles a click on the Media cell of a vertical dock.
@@ -2783,10 +2786,15 @@ impl WidgetRuntime {
         width_dips: f32,
     ) -> DirectClickOutcome {
         let has_media = self.has_media_title();
-        if let Some(vk) = vertical_media_command(width_dips, has_media, rel_x_dips) {
-            self.dispatch_media_command(vk);
+        match vertical_media_command(width_dips, has_media, rel_x_dips) {
+            Some(vk) => {
+                self.dispatch_media_command(vk);
+                DirectClickOutcome::Handled
+            }
+            // A click beside the transport buttons brings the playing app forward.
+            None if has_media => DirectClickOutcome::OpenMediaSource,
+            None => DirectClickOutcome::Handled,
         }
-        DirectClickOutcome::Handled
     }
 
     pub fn handle_direct_click_with_launcher(

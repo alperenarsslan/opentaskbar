@@ -48,6 +48,8 @@ use opentaskbar_design as design;
 #[cfg(windows)]
 mod dock;
 #[cfg(windows)]
+mod media_source;
+#[cfg(windows)]
 mod platform;
 #[cfg(windows)]
 mod preview_renderer;
