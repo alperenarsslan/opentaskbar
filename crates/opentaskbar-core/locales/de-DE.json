@@ -17,6 +17,8 @@
     "SettingDescAltTabStyle": "Wählen Sie das Layout und die Animation für den Alt+Tab-Fensterwechsler.",
     "SettingsAltTabScope": "Bildschirme des Fensterwechslers",
     "SettingDescAltTabScope": "Wählen Sie, ob Alt+Tab Fenster von allen Bildschirmen oder nur vom aktiven Bildschirm auflistet.",
+    "SettingsWinTabSwitcher": "Fensterumschalter mit Win+Tab öffnen",
+    "SettingDescWinTabSwitcher": "Win+Tab zeigt diesen Umschalter statt der Aufgabenansicht, damit das Dock sichtbar bleibt. Win gedrückt halten und mit Tab weiterblättern, zum Wechseln Win loslassen. Virtuelle Desktops bleiben über die Schaltfläche für die Aufgabenansicht erreichbar.",
     "SettingsTitle": "OpenTaskbar-Einstellungen",
     "ClockFormat24Hour": "24 Stunden (14:32)",
     "ClockShowSeconds": "Sekunden anzeigen",

@@ -17,6 +17,8 @@
         "SettingDescAltTabStyle": "Välj layout och övergångsstil för Alt+Tab-fönsterväxlaren.",
         "SettingsAltTabScope": "Skärmar för fönsterväxlaren",
         "SettingDescAltTabScope": "Välj om Alt+Tab visar fönster från alla skärmar eller bara den aktiva skärmen.",
+        "SettingsWinTabSwitcher": "Öppna fönsterväxlaren med Win+Tab",
+        "SettingDescWinTabSwitcher": "Win+Tab visar den här växlaren i stället för Aktivitetsvyn, så att dockan förblir synlig. Håll ned Win och tryck på Tab för att flytta, släpp Win för att växla. Virtuella skrivbord är fortfarande tillgängliga via knappen Aktivitetsvy.",
         "SettingsTitle": "OpenTaskbar-inställningar",
         "ClockFormat24Hour": "24 timmar (14:32)",
         "ClockShowSeconds": "Visa sekunder",

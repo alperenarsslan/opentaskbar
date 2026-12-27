@@ -17,6 +17,8 @@
         "SettingDescAltTabStyle": "Alt+Tab කවුළු මාරුව භාවිත කරන වින්‍යාසය සහ සංක්‍රාමණ විලාසය තෝරන්න.",
         "SettingsAltTabScope": "කවුළු මාරු කිරීමේ තිර",
         "SettingDescAltTabScope": "Alt+Tab සියලුම තිරවල කවුළු ලැයිස්තුගත කරනවාද නැතහොත් ක්‍රියාකාරී තිරයේ පමණක් ද යන්න තෝරන්න.",
+        "SettingsWinTabSwitcher": "Win+Tab මගින් කවුළු මාරුකරණය විවෘත කරන්න",
+        "SettingDescWinTabSwitcher": "Win+Tab කාර්ය දසුන වෙනුවට මෙම මාරුකරණය පෙන්වයි, එබැවින් ඩොක් එක පෙනෙන ලෙස පවතී. ගමන් කිරීමට Win අල්ලාගෙන Tab ඔබන්න, මාරු වීමට Win මුදාහරින්න. අතථ්‍ය ඩෙස්ක්ටොප් කාර්ය දසුන බොත්තමෙන් තවමත් ලබා ගත හැක.",
         "SettingsTitle": "OpenTaskbar සැකසීම්",
         "ClockFormat24Hour": "පැය 24 (14:32)",
         "ClockShowSeconds": "තත්පර පෙන්වන්න",

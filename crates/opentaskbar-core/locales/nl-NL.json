@@ -17,6 +17,8 @@
     "SettingDescAltTabStyle": "Kies de indeling en animatie van de Alt+Tab-vensterwisselaar.",
     "SettingsAltTabScope": "Schermen van vensterwisselaar",
     "SettingDescAltTabScope": "Kies of Alt+Tab vensters van alle schermen of alleen van het actieve scherm toont.",
+    "SettingsWinTabSwitcher": "Vensterwisselaar openen met Win+Tab",
+    "SettingDescWinTabSwitcher": "Win+Tab toont deze wisselaar in plaats van Taakweergave, zodat het dock zichtbaar blijft. Houd Win ingedrukt en druk op Tab om te bladeren, laat Win los om te wisselen. Virtuele bureaubladen blijven bereikbaar via de knop Taakweergave.",
     "SettingsTitle": "OpenTaskbar-instellingen",
     "ClockFormat24Hour": "24-uurs (14:32)",
     "ClockShowSeconds": "Seconden weergeven",

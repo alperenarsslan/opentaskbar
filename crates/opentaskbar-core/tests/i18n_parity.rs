@@ -404,6 +404,8 @@ const C3_NEW_KEYS: &[&str] = &[
     "ClockDateLayoutDateFirst",
     "Settings3dAltTab",
     "SettingDescEnable3dAltTab",
+    "SettingsWinTabSwitcher",
+    "SettingDescWinTabSwitcher",
     "SettingsAltTabStyle",
     "SettingDescAltTabStyle",
     // Dock edit mode.

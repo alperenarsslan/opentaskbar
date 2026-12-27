@@ -17,6 +17,8 @@
         "SettingDescAltTabStyle": "Alt+Tab विंडो स्विचर द्वारा उपयोग किया जाने वाला लेआउट और ट्रांज़िशन शैली चुनें।",
         "SettingsAltTabScope": "विंडो स्विचर स्क्रीन",
         "SettingDescAltTabScope": "चुनें कि Alt+Tab सभी स्क्रीन की विंडो दिखाए या केवल सक्रिय स्क्रीन की।",
+        "SettingsWinTabSwitcher": "Win+Tab से विंडो स्विचर खोलें",
+        "SettingDescWinTabSwitcher": "Win+Tab टास्क व्यू के बजाय यह स्विचर दिखाता है, ताकि डॉक दिखाई देता रहे। आगे बढ़ने के लिए Win दबाए रखें और Tab दबाएँ, स्विच करने के लिए Win छोड़ें। वर्चुअल डेस्कटॉप टास्क व्यू बटन से उपलब्ध रहते हैं।",
         "SettingsTitle": "OpenTaskbar सेटिंग्स",
         "ClockFormat24Hour": "24 घंटे (14:32)",
         "ClockShowSeconds": "सेकंड दिखाएं",

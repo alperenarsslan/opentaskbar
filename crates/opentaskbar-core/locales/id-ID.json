@@ -17,6 +17,8 @@
         "SettingDescAltTabStyle": "Pilih tata letak dan gaya transisi yang digunakan pengalih jendela Alt+Tab.",
         "SettingsAltTabScope": "Layar pengalih jendela",
         "SettingDescAltTabScope": "Pilih apakah Alt+Tab menampilkan jendela dari semua layar atau hanya layar aktif.",
+        "SettingsWinTabSwitcher": "Buka pengalih jendela dengan Win+Tab",
+        "SettingDescWinTabSwitcher": "Win+Tab menampilkan pengalih ini, bukan Tampilan Tugas, sehingga dock tetap terlihat. Tahan Win dan tekan Tab untuk berpindah, lepaskan Win untuk beralih. Desktop virtual tetap tersedia dari tombol Tampilan Tugas.",
         "SettingsTitle": "Pengaturan OpenTaskbar",
         "ClockFormat24Hour": "24 jam (14:32)",
         "ClockShowSeconds": "Tampilkan detik",

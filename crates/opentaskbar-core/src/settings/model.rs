@@ -2137,6 +2137,10 @@ pub struct DockSettings {
     /// Window monitor scope of the Alt+Tab switcher (default `AllMonitors`).
     #[serde(default)]
     pub alt_tab_window_scope: AltTabWindowScope,
+    /// Win+Tab opens the Alt+Tab switcher instead of Task View, which covers
+    /// the dock. Needs `enable_3d_alt_tab`.
+    #[serde(default)]
+    pub win_tab_opens_switcher: bool,
 
     // ---- WIP settings kept from the pre-integration port ----
     /// BCP 47 UI culture. `AppLanguageConverter` values are normalized on load.
@@ -2660,6 +2664,7 @@ impl Default for DockSettings {
             enable_3d_alt_tab: false,
             alt_tab_style: AltTabStyle::CoverFlow,
             alt_tab_window_scope: AltTabWindowScope::AllMonitors,
+            win_tab_opens_switcher: false,
 
             language: default_language(),
             ui_font_family: String::new(),

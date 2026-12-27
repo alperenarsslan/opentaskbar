@@ -17,6 +17,8 @@
     "SettingDescAltTabStyle": "Choisissez la disposition et l'animation du sélecteur de fenêtres Alt+Tab.",
     "SettingsAltTabScope": "Écrans du sélecteur de fenêtres",
     "SettingDescAltTabScope": "Choisissez si Alt+Tab affiche les fenêtres de tous les écrans ou seulement de l’écran actif.",
+    "SettingsWinTabSwitcher": "Ouvrir le sélecteur de fenêtres avec Win+Tab",
+    "SettingDescWinTabSwitcher": "Win+Tab affiche ce sélecteur à la place de la Vue des tâches, pour que le dock reste visible. Maintenez Win et appuyez sur Tab pour avancer, relâchez Win pour changer de fenêtre. Les bureaux virtuels restent accessibles depuis le bouton Vue des tâches.",
     "SettingsTitle": "Paramètres d'OpenTaskbar",
     "ClockFormat24Hour": "24 heures (14:32)",
     "ClockShowSeconds": "Afficher les secondes",

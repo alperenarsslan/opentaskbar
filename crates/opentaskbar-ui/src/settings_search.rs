@@ -272,6 +272,11 @@ pub fn catalog(
         &[
             ("Settings3dAltTab", "", "alt+tab alt tab 3d window switcher"),
             (
+                "SettingsWinTabSwitcher",
+                "",
+                "win+tab win tab task view window switcher gorev gorunumu",
+            ),
+            (
                 "SettingsAltTabStyle",
                 "",
                 "alt+tab alt tab style layout switcher cover flow reflective deck overview grid icon strip radial wheel",

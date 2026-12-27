@@ -66,6 +66,14 @@ static TARGET_HWND: AtomicUsize = AtomicUsize::new(0);
 // drops the old scene. Only the matching gesture may retire the hook owner.
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static NEXT_GESTURE: AtomicUsize = AtomicUsize::new(1);
+/// Win+Tab opens the switcher instead of Task View. Task View sits in a shell
+/// Z-order band above every app window, so the dock cannot stay visible over it.
+static WIN_TAB_ENABLED: AtomicBool = AtomicBool::new(false);
+/// The active gesture is held by Win instead of Alt.
+static WIN_GESTURE: AtomicBool = AtomicBool::new(false);
+/// Unassigned virtual key injected while Win is held, so releasing Win after a
+/// consumed Tab does not also open the Start menu.
+const VK_START_MASK: u16 = 0xE8;
 // The hook tracks physical modifiers; the input window or relay confirms release.
 static PHYSICAL_ALT: AtomicU8 = AtomicU8::new(0);
 static DELIVERED_ALT_UP: AtomicUsize = AtomicUsize::new(0);
@@ -137,6 +145,7 @@ fn retire(gesture: usize) {
         .compare_exchange(gesture, 0, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
+        WIN_GESTURE.store(false, Ordering::Release);
         trace::end_gesture();
     }
 }
@@ -377,6 +386,10 @@ pub(super) fn apply_settings(settings: &DockSettings) {
     }
     STYLE.set(settings.alt_tab_style);
     WINDOW_SCOPE.set(settings.alt_tab_window_scope);
+    WIN_TAB_ENABLED.store(
+        settings.enable_3d_alt_tab && settings.win_tab_opens_switcher,
+        Ordering::Release,
+    );
     if !settings.enable_3d_alt_tab {
         disable();
         return;
@@ -438,6 +451,8 @@ fn unhook(handle: HHOOK) {
 pub(super) fn disable() {
     TARGET_HWND.store(0, Ordering::Release);
     ACTIVE.store(0, Ordering::Release);
+    WIN_TAB_ENABLED.store(false, Ordering::Release);
+    WIN_GESTURE.store(false, Ordering::Release);
     trace::end_gesture();
     clear_pending_activation();
     FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
@@ -472,6 +487,50 @@ fn down(key: u16) -> bool {
     unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
 }
 
+fn win_down() -> bool {
+    down(VK_LWIN) || down(VK_RWIN) || super::run::win_press_buffered()
+}
+
+/// Whether the key that holds the current gesture (Alt, or Win for Win+Tab)
+/// is still down.
+fn gesture_modifier_down() -> bool {
+    if WIN_GESTURE.load(Ordering::Acquire) {
+        win_down()
+    } else {
+        down(VK_MENU)
+    }
+}
+
+/// Injects a press of an unassigned key while Win is held. Windows opens Start
+/// only when Win is released with no other key in between, and the Tab that
+/// opened the switcher was swallowed.
+fn mask_start_menu() {
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_START_MASK,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [key(0), key(KEYEVENTF_KEYUP)];
+    // SAFETY: a fixed, fully initialised local array of keyboard inputs.
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            size_of::<INPUT>() as i32,
+        )
+    };
+    if sent != inputs.len() as u32 {
+        log::warn("Win+Tab: could not mask the Start menu key release.");
+    }
+}
+
 fn post(message: u32, value: usize) -> bool {
     post_owned(message, value, ACTIVE.load(Ordering::Acquire))
 }
@@ -485,8 +544,9 @@ fn post_owned(message: u32, value: usize, gesture: usize) -> bool {
         && unsafe { PostMessageW(hwnd, message, value, gesture as LPARAM) } != 0
 }
 
-fn navigation(key: u16, active: bool, flags: u32, shift: bool, blocked: bool) -> Option<u16> {
-    if blocked || flags & LLKHF_ALTDOWN == 0 {
+/// `blocked` also covers a gesture modifier (Alt, or Win for Win+Tab) that is up.
+fn navigation(key: u16, active: bool, shift: bool, blocked: bool) -> Option<u16> {
+    if blocked {
         return None;
     }
     match key {
@@ -518,6 +578,7 @@ fn update_physical_alt(held: u8, key: u16, flags: u32, up: bool) -> (u8, bool) {
 
 fn begin_gesture() -> usize {
     let id = NEXT_GESTURE.fetch_add(1, Ordering::Relaxed).max(1);
+    WIN_GESTURE.store(false, Ordering::Release);
     trace::begin_gesture(id);
     id
 }
@@ -724,7 +785,11 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
         };
         let alt = event.flags & LLKHF_ALTDOWN != 0;
         let up = event.flags & LLKHF_UP != 0;
+        let injected = event.flags & LLKHF_INJECTED != 0;
         let is_menu = matches!(key, VK_LMENU | VK_RMENU | VK_MENU);
+        let win_gesture = active && WIN_GESTURE.load(Ordering::Acquire);
+        // The modifier that owns this gesture: Win for Win+Tab, Alt otherwise.
+        let held = if win_gesture { win_down() } else { alt };
         if is_menu
             && up
             && event.flags & LLKHF_INJECTED != 0
@@ -795,7 +860,18 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                 // not see an unmatched Tab UP after the gesture finishes.
                 return 1;
             }
-            if alt_released {
+            if win_gesture && matches!(key, VK_LWIN | VK_RWIN) {
+                // Releasing Win commits like releasing Alt. The release itself
+                // passes through; the injected mask key keeps Start closed.
+                // A selection deferred to the Alt release commits here instead.
+                DEFERRED_SELECTION.set(0);
+                let finished = post(FINISH, FINISH_SELECT);
+                retire(gesture);
+                if !finished {
+                    log::warn("Win+Tab could not queue the release command.");
+                    release_keyboard(gesture);
+                }
+            } else if alt_released && !win_gesture {
                 let native_gesture = NATIVE_GESTURE.replace(0);
                 DEFERRED_SELECTION.set(0);
                 let relayed = if active {
@@ -856,7 +932,36 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                 }
                 return next;
             }
-        } else if active && alt && key == VK_TAB {
+        } else if !injected
+            && !active
+            && !alt
+            && key == VK_TAB
+            && WIN_TAB_ENABLED.load(Ordering::Acquire)
+            && win_down()
+            && !down(VK_CONTROL)
+        {
+            let owner = begin_gesture();
+            if claim_keyboard(owner)
+                && NEXT_GESTURE.load(Ordering::Acquire) == owner.wrapping_add(1)
+            {
+                // Publish the gesture only after its input snapshot is available.
+                ACTIVE.store(owner, Ordering::Release);
+                WIN_GESTURE.store(true, Ordering::Release);
+                let direction = if down(VK_SHIFT) { VK_LEFT } else { VK_RIGHT };
+                if post(NAVIGATE, usize::from(direction)) {
+                    CONSUMED_TAB_DOWN.with(|slot| slot.set(slot.get() | tab_source));
+                    mask_start_menu();
+                    super::run::claim_buffered_win_press();
+                    return 1;
+                }
+                retire(owner);
+            } else {
+                log::warn("Win+Tab could not initialize the keyboard gesture.");
+                trace::end_gesture();
+            }
+            // Task View still opens when the switcher cannot be queued.
+            clear_keyboard(INPUT_WINDOW.get(), owner);
+        } else if active && held && key == VK_TAB {
             // Ownership starts at the first accepted Tab, before scene creation.
             // Never let a modified repeat open the native switcher on top.
             let direction = if down(VK_SHIFT) { VK_LEFT } else { VK_RIGHT };
@@ -884,16 +989,12 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
             }
             CONSUMED_TAB_DOWN.with(|slot| slot.set(slot.get() | tab_source));
             return 1;
-        } else if event.flags & LLKHF_INJECTED == 0
-            && alt
-            && (active || key == VK_TAB)
-            && NATIVE_GESTURE.get() == 0
-        {
-            let blocked = down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN);
+        } else if !injected && held && (active || key == VK_TAB) && NATIVE_GESTURE.get() == 0 {
+            let blocked = down(VK_CONTROL) || if win_gesture { alt } else { win_down() };
             let action = if active && key == VK_F4 && !blocked {
                 Some(VK_F4)
             } else {
-                navigation(key, active, event.flags, down(VK_SHIFT), blocked)
+                navigation(key, active, down(VK_SHIFT), blocked || !held)
             };
             if let Some(action) = action {
                 let (cmd, param) = match action {
@@ -971,6 +1072,9 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                     key,
                     VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_MENU | VK_LMENU | VK_RMENU
                 )
+                // Holding Win auto-repeats its key-down; that must not cancel
+                // the gesture Win itself holds.
+                && !(win_gesture && matches!(key, VK_LWIN | VK_RWIN))
                 && post(FINISH, FINISH_CANCEL)
             {
                 trace::event(gesture, "finish-posted", &[("commit", "0".to_owned())]);
@@ -1918,7 +2022,7 @@ fn handle(
         // A release may arrive between PeekMessage and dispatch. Let the
         // queued FINISH choose commit vs. cancel before tearing down the session.
         WM_TIMER if ACTIVE.load(Ordering::Acquire) != session.gesture => return Ok(None),
-        WM_TIMER if down(VK_MENU) => {
+        WM_TIMER if gesture_modifier_down() => {
             // An app may close while the switcher is open: drop only its entry
             // and end the session safely once nothing real is left.
             if session.prune_closed()? {
@@ -2340,28 +2444,18 @@ mod tests {
 
     #[test]
     fn switcher_only_claims_its_own_shortcuts() {
-        assert_eq!(
-            navigation(VK_TAB, false, LLKHF_ALTDOWN, false, false),
-            Some(VK_RIGHT)
-        );
-        assert_eq!(
-            navigation(VK_TAB, false, LLKHF_ALTDOWN, true, false),
-            Some(VK_LEFT)
-        );
+        assert_eq!(navigation(VK_TAB, false, false, false), Some(VK_RIGHT));
+        assert_eq!(navigation(VK_TAB, false, true, false), Some(VK_LEFT));
         for key in [
             VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END, VK_RETURN, VK_SPACE,
             VK_DELETE,
         ] {
-            assert_eq!(navigation(key, false, LLKHF_ALTDOWN, false, false), None);
-            assert_eq!(
-                navigation(key, true, LLKHF_ALTDOWN, false, false),
-                Some(key)
-            );
+            assert_eq!(navigation(key, false, false, false), None);
+            assert_eq!(navigation(key, true, false, false), Some(key));
         }
         for key in [VK_TAB, VK_F4, VK_DELETE, VK_MENU, VK_ESCAPE, VK_RETURN] {
-            assert_eq!(navigation(key, true, LLKHF_ALTDOWN, false, true), None);
-            assert_eq!(navigation(key, true, 0, false, false), None);
+            assert_eq!(navigation(key, true, false, true), None);
         }
-        assert_eq!(navigation(VK_F4, true, LLKHF_ALTDOWN, false, false), None);
+        assert_eq!(navigation(VK_F4, true, false, false), None);
     }
 }

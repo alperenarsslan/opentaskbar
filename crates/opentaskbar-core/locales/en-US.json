@@ -17,6 +17,8 @@
     "SettingDescAltTabStyle": "Choose the layout and transition style used by the Alt+Tab window switcher.",
     "SettingsAltTabScope": "Window switcher screens",
     "SettingDescAltTabScope": "Choose whether Alt+Tab lists windows from all screens or only the active screen.",
+    "SettingsWinTabSwitcher": "Open the window switcher with Win+Tab",
+    "SettingDescWinTabSwitcher": "Win+Tab shows this switcher instead of Task View, so the dock stays visible. Hold Win and press Tab to move, release Win to switch. Virtual desktops stay available from the Task View button.",
     "SettingsTitle": "OpenTaskbar settings",
     "ClockFormat24Hour": "24-hour (14:32)",
     "ClockShowSeconds": "Show seconds",

@@ -17,6 +17,8 @@
     "SettingDescAltTabStyle": "Alt+Tab pencere değiştirici için düzen ve geçiş stilini seçin.",
     "SettingsAltTabScope": "Pencere değiştirici ekranları",
     "SettingDescAltTabScope": "Alt+Tab panelinde tüm ekranlardaki veya yalnızca etkin ekrandaki pencereleri listelemeyi seçin.",
+    "SettingsWinTabSwitcher": "Win+Tab ile pencere değiştiriciyi aç",
+    "SettingDescWinTabSwitcher": "Win+Tab, Görev Görünümü yerine bu pencere değiştiriciyi açar; böylece dock görünür kalır. Win tuşunu basılı tutup Tab ile ilerleyin, geçmek için Win tuşunu bırakın. Sanal masaüstlerine Görev Görünümü düğmesinden ulaşabilirsiniz.",
     "SettingsTitle": "OpenTaskbar ayarları",
     "ClockFormat24Hour": "24 saat (14:32)",
     "ClockShowSeconds": "Saniyeyi göster",

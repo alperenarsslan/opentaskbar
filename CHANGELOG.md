@@ -134,6 +134,7 @@ gated against it by `cargo xtask gate version`.
 ### Multi-monitor behavior
 
 - Keep the custom Alt+Tab selection available when foreground focus is declined, forward the final Alt release through its input owner, and verify the selected target before starting Genie.
+- Let `Win + Tab` open the dock's window switcher instead of Task View, which covers the dock: Settings > Themes, below **3D window switcher**. Off by default.
 - Preview incoming widgets in the destination Dock and save the selected position in its combined item order.
 - Keep running-window indicators and previews on their owning monitor when the Dock is mirrored.
 - Support moving windows between Docks and dragging widgets between Docks and Dynamic Islands, while preserving independent widget placements.

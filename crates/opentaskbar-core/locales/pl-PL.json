@@ -17,6 +17,8 @@
     "SettingDescAltTabStyle": "Wybierz układ i animację przełącznika okien Alt+Tab.",
     "SettingsAltTabScope": "Ekrany przełącznika okien",
     "SettingDescAltTabScope": "Wybierz, czy Alt+Tab ma wyświetlać okna ze wszystkich ekranów, czy tylko z aktywnego ekranu.",
+    "SettingsWinTabSwitcher": "Otwieraj przełącznik okien skrótem Win+Tab",
+    "SettingDescWinTabSwitcher": "Win+Tab pokazuje ten przełącznik zamiast Widoku zadań, dzięki czemu dock pozostaje widoczny. Przytrzymaj Win i naciskaj Tab, aby się przesuwać, a zwolnij Win, aby przełączyć. Pulpity wirtualne są nadal dostępne z przycisku Widok zadań.",
     "SettingsTitle": "Ustawienia OpenTaskbar",
     "ClockFormat24Hour": "24-godzinny (14:32)",
     "ClockShowSeconds": "Pokaż sekundy",

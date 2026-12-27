@@ -829,7 +829,7 @@ const LLKHF_ALTDOWN_FLAG: u32 = 0x20;
 const KEYEVENTF_KEYUP_FLAG: u32 = 0x0002;
 /// Unassigned virtual-key code injected as a harmless mask key when swallowing a
 /// `Win+1..9` chord so Windows does not pop open the Start menu on `Win` release.
-const VK_WIN_COMBO_MASK: u8 = 0xE8;
+pub(crate) const VK_WIN_COMBO_MASK: u8 = 0xE8;
 const WIN_KEY_REVEAL_DEBOUNCE_MS: u64 = 120;
 /// Auto-repeat gap between repeated key-downs of one held key.
 const ESCAPE_REPEAT_GAP_MS: u32 = 100;
@@ -1859,6 +1859,68 @@ fn drain_replayed_win_down() {
     release_replayed_win_down(VK_RWIN);
 }
 
+/// A Win press swallowed by `win_key_hook`, as seen by the switcher's hook thread:
+/// Windows itself reports the key as up until the press is replayed.
+static WIN_PRESS: WinPress = WinPress::new();
+
+struct WinPress(AtomicU32);
+
+impl WinPress {
+    const NONE: u32 = 0;
+    const BUFFERED: u32 = 1;
+    const CLAIMED: u32 = 2;
+
+    const fn new() -> Self {
+        Self(AtomicU32::new(Self::NONE))
+    }
+
+    /// Follows the hook's buffer; an existing claim lasts until the press ends.
+    fn set_buffered(&self, buffered: bool) {
+        if buffered {
+            let _ = self.0.compare_exchange(
+                Self::NONE,
+                Self::BUFFERED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        } else {
+            self.0.store(Self::NONE, Ordering::Release);
+        }
+    }
+
+    fn is_held(&self) -> bool {
+        self.0.load(Ordering::Acquire) != Self::NONE
+    }
+
+    fn claim(&self) {
+        let _ = self.0.compare_exchange(
+            Self::BUFFERED,
+            Self::CLAIMED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    fn is_claimed(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::CLAIMED
+    }
+}
+
+fn store_buffered_win_key(buffered: Option<BufferedWinKey>) {
+    BUFFERED_WIN_KEY.with(|slot| slot.set(buffered));
+    WIN_PRESS.set_buffered(buffered.is_some());
+}
+
+/// Whether Win is physically held but its press is still swallowed.
+pub(super) fn win_press_buffered() -> bool {
+    WIN_PRESS.is_held()
+}
+
+/// Win+Tab used the swallowed press, so its release must not open Start.
+pub(super) fn claim_buffered_win_press() {
+    WIN_PRESS.claim();
+}
+
 /// The system's own view of one Win key. Inside the hook this is the state
 /// before the current event.
 fn win_side_down(vk_code: u32) -> bool {
@@ -1875,7 +1937,7 @@ fn buffered_win_press(time: u32, system_down: impl Fn(u32) -> bool) -> Option<Bu
     if !layout::win_press_lost(buffered, system_down(buffered.vk_code), time) {
         return Some(buffered);
     }
-    BUFFERED_WIN_KEY.with(|slot| slot.set(None));
+    store_buffered_win_key(None);
     if buffered.combo_seen {
         let bit = replayed_win_bit(buffered.vk_code as u16);
         REPLAYED_WIN_DOWN.with(|held| held.set(held.get() & !bit));
@@ -1901,7 +1963,7 @@ fn reset_win_key_hook_state() {
     SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.set(false));
     // A buffered press whose keyup will now pass unanswered must not leak into
     // the next press after the hook is reinstalled.
-    BUFFERED_WIN_KEY.with(|slot| slot.set(None));
+    store_buffered_win_key(None);
 }
 
 /// Injects a complete Win tap in one `SendInput` batch, so the down and up stay
@@ -2026,7 +2088,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                         },
                     },
                 );
-                BUFFERED_WIN_KEY.with(|slot| slot.set(buffered_state));
+                store_buffered_win_key(buffered_state);
                 return 1;
             }
             // A real keyboard gesture must not inherit a previous mouse press.
@@ -2090,7 +2152,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     },
                 },
             );
-            BUFFERED_WIN_KEY.with(|slot| slot.set(buffered_state));
+            store_buffered_win_key(buffered_state);
             match action {
                 WinTapAction::SwallowDown => return 1,
                 WinTapAction::InjectWinDown => {
@@ -2108,6 +2170,12 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
             && let Some(buffered) = buffered_state
             && buffered.vk_code == info.vk_code
         {
+            if WIN_PRESS.is_claimed() && !buffered.combo_seen {
+                // The switcher consumed the Tab before this hook saw it. Windows
+                // never received the press, so its release stays swallowed too.
+                store_buffered_win_key(None);
+                return 1;
+            }
             let now = Instant::now();
             let debounce_allowed = !buffered.combo_seen
                 && LAST_WIN_TOGGLE_POST.with(|slot| {
@@ -2132,7 +2200,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     },
                 },
             );
-            BUFFERED_WIN_KEY.with(|slot| slot.set(buffered_state));
+            store_buffered_win_key(buffered_state);
             match action {
                 WinTapAction::SwallowUpToggle => {
                     // The original physical DOWN was swallowed. If the
@@ -2219,7 +2287,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     },
                 },
             );
-            BUFFERED_WIN_KEY.with(|slot| slot.set(buffered_state));
+            store_buffered_win_key(buffered_state);
             if action == WinTapAction::InjectWinDown
                 && let Some(buffered) = buffered_state
             {
@@ -4213,5 +4281,27 @@ mod run_fix_tests {
         assert!(source.contains(
             "sync_keyboard_hook(runtime.hooks && keyboard_hook_required_for(&settings));"
         ));
+    }
+}
+
+#[cfg(test)]
+mod win_press_tests {
+    use super::WinPress;
+
+    #[test]
+    fn a_claim_needs_a_buffered_press_and_ends_with_it() {
+        let press = WinPress::new();
+        press.claim();
+        assert!(!press.is_held() && !press.is_claimed());
+
+        press.set_buffered(true);
+        assert!(press.is_held() && !press.is_claimed());
+        press.claim();
+        // Auto-repeat of the held key stores the buffer again.
+        press.set_buffered(true);
+        assert!(press.is_claimed());
+
+        press.set_buffered(false);
+        assert!(!press.is_held() && !press.is_claimed());
     }
 }

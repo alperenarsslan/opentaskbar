@@ -17,6 +17,8 @@
     "SettingDescAltTabStyle": "Виберіть макет і анімацію перемикача вікон Alt+Tab.",
     "SettingsAltTabScope": "Екрани перемикача вікон",
     "SettingDescAltTabScope": "Виберіть, чи показувати в Alt+Tab вікна з усіх екранів, чи лише з активного екрана.",
+    "SettingsWinTabSwitcher": "Відкривати перемикач вікон за Win+Tab",
+    "SettingDescWinTabSwitcher": "Win+Tab показує цей перемикач замість «Подання завдань», щоб док залишався видимим. Утримуйте Win і натискайте Tab для переходу, відпустіть Win, щоб перемкнутися. Віртуальні робочі столи й надалі доступні з кнопки «Подання завдань».",
     "SettingsTitle": "Налаштування OpenTaskbar",
     "ClockFormat24Hour": "24-годинний (14:32)",
     "ClockShowSeconds": "Показувати секунди",

@@ -17,6 +17,8 @@
         "SettingDescAltTabStyle": "Izaberite raspored i stil prelaza koji koristi Alt+Tab prebacivač prozora.",
         "SettingsAltTabScope": "Ekrani prebacivača prozora",
         "SettingDescAltTabScope": "Izaberite da li Alt+Tab prikazuje prozore sa svih ekrana ili samo sa aktivnog ekrana.",
+        "SettingsWinTabSwitcher": "Otvori preklopnik prozora pomoću Win+Tab",
+        "SettingDescWinTabSwitcher": "Win+Tab prikazuje ovaj preklopnik umesto prikaza zadataka, pa dok ostaje vidljiv. Držite Win i pritiskajte Tab za kretanje, pustite Win za prebacivanje. Virtuelne radne površine ostaju dostupne preko dugmeta za prikaz zadataka.",
         "SettingsTitle": "Podešavanja OpenTaskbar-a",
         "ClockFormat24Hour": "24-časovni (14:32)",
         "ClockShowSeconds": "Prikaži sekunde",

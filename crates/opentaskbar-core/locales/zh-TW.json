@@ -17,6 +17,8 @@
     "SettingDescAltTabStyle": "選擇 Alt+Tab 視窗切換器使用的版面與轉場動畫樣式。",
     "SettingsAltTabScope": "視窗切換器螢幕",
     "SettingDescAltTabScope": "選擇 Alt+Tab 顯示所有螢幕的視窗，或只顯示使用中螢幕的視窗。",
+    "SettingsWinTabSwitcher": "使用 Win+Tab 開啟視窗切換器",
+    "SettingDescWinTabSwitcher": "按下 Win+Tab 時顯示此切換器而非任務檢視，讓 Dock 保持可見。按住 Win 並按 Tab 移動，放開 Win 即可切換。虛擬桌面仍可透過任務檢視按鈕使用。",
     "SettingsTitle": "OpenTaskbar 設定",
     "ClockFormat24Hour": "24 小時制 (14:32)",
     "ClockShowSeconds": "顯示秒數",

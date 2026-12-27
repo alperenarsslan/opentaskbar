@@ -17,6 +17,8 @@
     "SettingDescAltTabStyle": "Elige el diseño y la transición del selector de ventanas Alt+Tab.",
     "SettingsAltTabScope": "Pantallas del selector de ventanas",
     "SettingDescAltTabScope": "Elige si Alt+Tab muestra ventanas de todas las pantallas o solo de la pantalla activa.",
+    "SettingsWinTabSwitcher": "Abrir el selector de ventanas con Win+Tab",
+    "SettingDescWinTabSwitcher": "Win+Tab muestra este selector en lugar de la Vista de tareas, para que el dock siga visible. Mantén pulsada Win y pulsa Tab para avanzar; suelta Win para cambiar. Los escritorios virtuales siguen disponibles desde el botón Vista de tareas.",
     "SettingsTitle": "Configuración de OpenTaskbar",
     "ClockFormat24Hour": "24 horas (14:32)",
     "ClockShowSeconds": "Mostrar segundos",

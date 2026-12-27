@@ -17,6 +17,8 @@
     "SettingDescAltTabStyle": "Alt+Tabウィンドウ切替のレイアウトとアニメーションを選択します。",
     "SettingsAltTabScope": "ウィンドウ切替の画面",
     "SettingDescAltTabScope": "Alt+Tab にすべての画面のウィンドウを表示するか、アクティブな画面だけを表示するかを選択します。",
+    "SettingsWinTabSwitcher": "Win+Tab でウィンドウ切り替えを開く",
+    "SettingDescWinTabSwitcher": "Win+Tab でタスクビューの代わりにこの切り替え画面を表示し、ドックを表示したままにします。Win を押したまま Tab で移動し、Win を離すと切り替わります。仮想デスクトップはタスクビューボタンから使えます。",
     "SettingsTitle": "OpenTaskbar の設定",
     "ClockFormat24Hour": "24 時間制 (14:32)",
     "ClockShowSeconds": "秒を表示",

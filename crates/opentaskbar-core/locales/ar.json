@@ -17,6 +17,8 @@
         "SettingDescAltTabStyle": "اختر التخطيط ونمط الانتقال المستخدمين في مبدّل نوافذ Alt+Tab.",
         "SettingsAltTabScope": "شاشات مبدّل النوافذ",
         "SettingDescAltTabScope": "اختر ما إذا كان Alt+Tab يعرض نوافذ كل الشاشات أو الشاشة النشطة فقط.",
+        "SettingsWinTabSwitcher": "فتح مبدّل النوافذ باستخدام Win+Tab",
+        "SettingDescWinTabSwitcher": "يعرض Win+Tab هذا المبدّل بدلاً من «عرض المهام»، فيبقى الشريط ظاهرًا. اضغط مع الاستمرار على Win واضغط Tab للتنقل، ثم حرّر Win للتبديل. تبقى أسطح المكتب الافتراضية متاحة من زر «عرض المهام».",
         "SettingsTitle": "إعدادات OpenTaskbar",
         "ClockFormat24Hour": "تنسيق 24 ساعة (14:32)",
         "ClockShowSeconds": "إظهار الثواني",

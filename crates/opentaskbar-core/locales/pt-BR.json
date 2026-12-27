@@ -17,6 +17,8 @@
     "SettingDescAltTabStyle": "Escolha o layout e a animação do alternador de janelas Alt+Tab.",
     "SettingsAltTabScope": "Telas do alternador de janelas",
     "SettingDescAltTabScope": "Escolha se o Alt+Tab lista janelas de todas as telas ou apenas da tela ativa.",
+    "SettingsWinTabSwitcher": "Abrir o alternador de janelas com Win+Tab",
+    "SettingDescWinTabSwitcher": "Com Win+Tab, o alternador do dock aparece no lugar da Visão de Tarefas e o dock continua visível. Segure Win e pressione Tab para avançar; solte Win para trocar de janela. As áreas de trabalho virtuais continuam no botão Visão de Tarefas.",
     "SettingsTitle": "Configurações do OpenTaskbar",
     "ClockFormat24Hour": "24 horas (14:32)",
     "ClockShowSeconds": "Mostrar segundos",
