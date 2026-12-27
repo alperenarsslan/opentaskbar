@@ -21,6 +21,7 @@ fn event(message: u32) -> ParsedTrayEvent {
         flags: 0,
         callback_message: (message == NIM_ADD).then_some(0x8001),
         version: (message == NIM_SETVERSION).then_some(4),
+        implied_version: None,
         icon_handle: None,
         image: None,
         tooltip: None,
@@ -57,6 +58,20 @@ fn restart_preserves_exact_protocol_and_atomic_replacement() {
     fs::write(&path, vec![b' '; MAX_BYTES as usize + 1]).unwrap();
     assert!(load(&path).is_none());
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn only_a_protocol_the_app_declared_is_reported_for_an_update() {
+    let mut cache = Cache::default();
+    let mut update = event(NIM_MODIFY);
+    update.callback_message = Some(0x8001);
+    apply(&mut cache, &update, true);
+    assert_eq!(cache.declared_version(&update, 501, PATH), None);
+    apply(&mut cache, &event(NIM_ADD), true);
+    assert_eq!(cache.declared_version(&update, 501, PATH), Some(0));
+    apply(&mut cache, &event(NIM_SETVERSION), true);
+    assert_eq!(cache.declared_version(&update, 501, PATH), Some(4));
+    assert_eq!(cache.declared_version(&update, 502, PATH), None);
 }
 
 #[test]
