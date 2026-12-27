@@ -100,6 +100,10 @@ gated against it by `cargo xtask gate version`.
 
 - Read the battery of more wireless mice, keyboards and headsets. Receivers that push their state are only listened to, and a device is queried only when its exact ID and collection have a documented protocol.
 
+### Game search
+
+- Find installed Steam games, and games from other launchers that have a Start menu link, in the search of the OpenTaskbar menu.
+
 ### Windows taskbar recovery
 
 - Sequence the live-tray spy and taskbar reconciliation behind Explorer's taskbar content, and never broadcast `TaskbarCreated` without a real relay target.

@@ -26,6 +26,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{GUID, Interface};
 
+mod games;
+
 use super::com::ComApartment;
 use super::icon_cache;
 use super::pins::{
@@ -184,6 +186,30 @@ pub fn enumerate_installed_apps() -> Vec<InstalledApp> {
         None => fallback_programs_apps(),
     };
     finalize_installed_apps(apps)
+}
+
+/// Everything the Start menu search can start: the installed apps plus games that
+/// only their launcher can start. Games stay out of the group editor because a
+/// launcher link cannot be matched to the game's window. Blocking, like
+/// [`enumerate_installed_apps`].
+pub fn enumerate_searchable_apps() -> Vec<InstalledApp> {
+    let mut apps = enumerate_installed_apps();
+    add_games(&mut apps, games::installed_games());
+    apps
+}
+
+/// Adds the games that are not listed yet, by name or link, and keeps the order.
+fn add_games(apps: &mut Vec<InstalledApp>, games: Vec<InstalledApp>) {
+    for game in games {
+        let name = fold_search_text(&game.name);
+        if !apps.iter().any(|app| {
+            app.launch_spec.eq_ignore_ascii_case(&game.launch_spec)
+                || fold_search_text(&app.name) == name
+        }) {
+            apps.push(game);
+        }
+    }
+    sort_by_name(apps);
 }
 
 /// One enumerated shell app-list item, with the shell properties and resolved
@@ -422,76 +448,82 @@ fn installed_app_from_apps_folder_entry(entry: &AppsFolderEntry) -> Option<Insta
 fn fallback_programs_apps() -> Vec<InstalledApp> {
     let _com = ComApartment::sta();
     let mut apps = Vec::new();
-    for folder in [FOLDERID_Programs, FOLDERID_CommonPrograms] {
-        // SAFETY: the shell allocates the known-folder string with the COM
-        // task allocator.
-        let root = unsafe {
-            SHGetKnownFolderPath(&raw const folder, KF_FLAG_DEFAULT, None)
-                .ok()
-                .and_then(|path| {
-                    let value = path.to_string().ok();
-                    CoTaskMemFree(Some(path.0.cast()));
-                    value
-                })
-        };
-        if let Some(root) = root {
-            collect_shortcut_apps(Path::new(&root), &mut apps, 0);
-        }
+    for root in programs_folders() {
+        visit_start_menu_files(Path::new(&root), "lnk", &mut |path| {
+            apps.extend(shortcut_app(path));
+        });
     }
     apps
+}
+
+/// The per-user and common Start-menu program folders.
+fn programs_folders() -> Vec<String> {
+    [FOLDERID_Programs, FOLDERID_CommonPrograms]
+        .iter()
+        .filter_map(|folder| {
+            // SAFETY: the shell allocates the known-folder string with the COM
+            // task allocator.
+            unsafe {
+                let path = SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None).ok()?;
+                let value = path.to_string().ok();
+                CoTaskMemFree(Some(path.0.cast()));
+                value
+            }
+        })
+        .collect()
 }
 
 /// Maximum Start-menu recursion depth for the fallback scan.
 const MAX_START_MENU_DEPTH: usize = 5;
 
-/// Recursive shortcut collector with a depth bound (Start-menu trees are shallow).
-fn collect_shortcut_apps(directory: &Path, out: &mut Vec<InstalledApp>, depth: usize) {
-    if depth > MAX_START_MENU_DEPTH {
-        return;
+/// Visits every file with `extension` below a Start-menu folder, with a depth
+/// bound (Start-menu trees are shallow).
+fn visit_start_menu_files(directory: &Path, extension: &str, visit: &mut impl FnMut(&Path)) {
+    fn walk(directory: &Path, extension: &str, visit: &mut impl FnMut(&Path), depth: usize) {
+        if depth > MAX_START_MENU_DEPTH {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if file_type.is_dir() {
+                walk(&path, extension, visit, depth + 1);
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+            {
+                visit(&path);
+            }
+        }
     }
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let path = entry.path();
-        if file_type.is_dir() {
-            collect_shortcut_apps(&path, out, depth + 1);
-            continue;
-        }
-        if !path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
-        {
-            continue;
-        }
-        let Some(shortcut) = path.to_str() else {
-            continue;
-        };
-        if is_excluded_item_path(shortcut) {
-            continue;
-        }
-        let Some(pin) = pins::pin_from_path(shortcut) else {
-            continue;
-        };
-        if pin.target_exe.as_deref().is_some_and(is_excluded_item_path) {
-            continue;
-        }
-        out.push(InstalledApp {
-            name: pin.name.clone(),
-            launch_spec: shortcut.to_owned(),
-            icon_source: pin.icon_source,
-            identity: AppIdentityKeys {
-                aumid: pin.aumid.as_deref().map(str::to_lowercase),
-                exe_path: pin.target_exe.as_deref().map(str::to_lowercase),
-                shortcut_path: Some(shortcut.to_lowercase()),
-                apps_folder_parsing_name: None,
-            },
-        });
+    walk(directory, extension, visit, 0);
+}
+
+fn shortcut_app(path: &Path) -> Option<InstalledApp> {
+    let shortcut = path.to_str()?;
+    if is_excluded_item_path(shortcut) {
+        return None;
     }
+    let pin = pins::pin_from_path(shortcut)?;
+    if pin.target_exe.as_deref().is_some_and(is_excluded_item_path) {
+        return None;
+    }
+    Some(InstalledApp {
+        name: pin.name.clone(),
+        launch_spec: shortcut.to_owned(),
+        icon_source: pin.icon_source,
+        identity: AppIdentityKeys {
+            aumid: pin.aumid.as_deref().map(str::to_lowercase),
+            exe_path: pin.target_exe.as_deref().map(str::to_lowercase),
+            shortcut_path: Some(shortcut.to_lowercase()),
+            apps_folder_parsing_name: None,
+        },
+    })
 }
 
 // ============================================================================================
@@ -687,12 +719,16 @@ fn finalize_installed_apps(apps: Vec<InstalledApp>) -> Vec<InstalledApp> {
             None => deduped.push(app),
         }
     }
-    deduped.sort_by(|a, b| {
+    sort_by_name(&mut deduped);
+    deduped
+}
+
+fn sort_by_name(apps: &mut [InstalledApp]) {
+    apps.sort_by(|a, b| {
         fold_search_text(&a.name)
             .cmp(&fold_search_text(&b.name))
             .then_with(|| a.launch_spec.cmp(&b.launch_spec))
     });
-    deduped
 }
 
 // ============================================================================================

@@ -31,6 +31,25 @@ fn app(name: &str, launch_spec: &str, aumid: Option<&str>, exe_path: Option<&str
 }
 
 #[test]
+fn games_join_the_search_list_once_and_in_order() {
+    let mut apps = vec![
+        app("Adobe Reader", r"C:\Apps\reader.exe", None, None),
+        app("Zoom", r"C:\Apps\zoom.exe", None, None),
+    ];
+    add_games(
+        &mut apps,
+        vec![
+            app("Apex Legends", "steam://rungameid/1172470", None, None),
+            // The same game from the other source, and one the app list already has.
+            app("Apex", "Steam://rungameid/1172470", None, None),
+            app("ZOOM", "steam://rungameid/1", None, None),
+        ],
+    );
+    let names: Vec<_> = apps.iter().map(|app| app.name.as_str()).collect();
+    assert_eq!(names, ["Adobe Reader", "Apex Legends", "Zoom"]);
+}
+
+#[test]
 fn classify_parsing_name_covers_every_apps_folder_shape() {
     // Packaged / explicit AUMIDs.
     assert_eq!(
