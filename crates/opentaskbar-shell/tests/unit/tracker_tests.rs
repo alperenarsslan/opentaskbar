@@ -787,6 +787,31 @@ fn aumid_memo_survives_a_transient_property_store_failure() {
 }
 
 #[test]
+fn a_versioned_squirrel_process_is_known_by_its_launcher() {
+    let installed = |path: &std::path::Path| {
+        path == std::path::Path::new(r"C:\Apps\GitHubDesktop\GitHubDesktop.exe")
+    };
+    assert_eq!(
+        squirrel_launcher(
+            r"C:\Apps\GitHubDesktop\app-3.7.2\GitHubDesktop.exe",
+            installed
+        )
+        .as_deref(),
+        Some(r"C:\Apps\GitHubDesktop\GitHubDesktop.exe")
+    );
+    for other in [
+        // No launcher of that name beside the version folder.
+        r"C:\Apps\GitHubDesktop\app-3.7.2\Helper.exe",
+        r"C:\Apps\GitHubDesktop\app-data\GitHubDesktop.exe",
+        r"C:\Apps\GitHubDesktop\GitHubDesktop.exe",
+        "",
+    ] {
+        assert_eq!(squirrel_launcher(other, installed), None, "{other}");
+        assert_eq!(app_executable(other.to_owned()), other);
+    }
+}
+
+#[test]
 fn property_store_read_is_skipped_only_while_owner_title_and_age_match() {
     let title = title_digest("Document - App");
     let other_title = title_digest("Other - App");
