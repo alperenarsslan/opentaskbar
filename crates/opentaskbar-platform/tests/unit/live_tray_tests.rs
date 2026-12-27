@@ -366,6 +366,79 @@ fn registration_version_is_preserved_on_modify_and_reset_on_add() {
 }
 
 #[test]
+fn a_repeated_add_lists_the_icon_and_keeps_its_protocol() {
+    let mut store = LiveTrayStore::default();
+    let mut send = |message, version| {
+        let event = parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            hwnd: 0x1000,
+            uid: 1,
+            flags: NIF_MESSAGE | NIF_TIP,
+            callback_message: 0x8001,
+            tooltip: Some("Running before the dock"),
+            version,
+            ..Default::default()
+        }))
+        .unwrap();
+        // What the observer makes of an add that Explorer refused.
+        store.apply(event, 1234, "example.exe".into());
+        store.visible_icons()[0].clone()
+    };
+    let icon = send(NIM_MODIFY, None);
+    assert_eq!(icon.tooltip, "Running before the dock");
+    assert_eq!((icon.callback_message, icon.version), (0x8001, None));
+    assert_eq!(send(NIM_SETVERSION, Some(4)).version, Some(4));
+    assert_eq!(send(NIM_MODIFY, None).version, Some(4));
+}
+
+#[test]
+fn an_icon_older_than_the_observer_reveals_its_protocol_in_an_update() {
+    let first_update = |flags, version| {
+        let mut store = LiveTrayStore::default();
+        let event = parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message: NIM_MODIFY,
+            hwnd: 0x1000,
+            uid: 1,
+            flags: NIF_MESSAGE | flags,
+            callback_message: 0x8001,
+            version,
+            ..Default::default()
+        }))
+        .unwrap();
+        store.apply(event, 1234, "example.exe".into());
+        store
+    };
+    let version = |flags, version| first_update(flags, version).visible_icons()[0].version;
+    assert_eq!(version(0, Some(4)), Some(4));
+    assert_eq!(version(0, Some(3)), Some(3));
+    assert_eq!(version(NIF_SHOWTIP, None), Some(4));
+    // Zero is what an app leaves behind that never fills the field in.
+    assert_eq!(version(0, Some(0)), None);
+    // With a balloon the field is its timeout.
+    assert_eq!(version(NIF_INFO, Some(4)), None);
+
+    // What the app declares itself wins over the hint.
+    let mut store = first_update(0, Some(4));
+    for (message, declared, expected) in [
+        (NIM_SETVERSION, Some(3), 3),
+        (NIM_MODIFY, Some(4), 3),
+        (NIM_ADD, Some(4), 0),
+        (NIM_MODIFY, Some(4), 0),
+    ] {
+        let event = parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            hwnd: 0x1000,
+            uid: 1,
+            version: declared,
+            ..Default::default()
+        }))
+        .unwrap();
+        store.apply(event, 1234, "example.exe".into());
+        assert_eq!(store.visible_icons()[0].version, Some(expected));
+    }
+}
+
+#[test]
 fn primary_activation_uses_registered_icon_id_and_protocol() {
     let point = POINT { x: -120, y: 840 };
     assert_eq!(
@@ -375,6 +448,14 @@ fn primary_activation_uses_registered_icon_id_and_protocol() {
     assert_eq!(
         primary_activation_messages(42, 0, point, true),
         vec![(42, WM_LBUTTONDBLCLK as isize), (42, WM_LBUTTONUP as isize)],
+    );
+    assert_eq!(
+        primary_activation_messages(42, NOTIFYICON_VERSION_3, point, false),
+        vec![
+            (42, WM_LBUTTONDOWN as isize),
+            (42, WM_LBUTTONUP as isize),
+            (42, WM_USER as isize),
+        ],
     );
     let packed = pack_point_wparam(point);
     assert_eq!(
@@ -404,6 +485,14 @@ fn context_menu_messages_follow_legacy_and_v4_protocols() {
         legacy,
         vec![(42, WM_RBUTTONDOWN as isize), (42, WM_RBUTTONUP as isize),]
     );
+    assert_eq!(
+        context_menu_messages(42, NOTIFYICON_VERSION_3, pt),
+        vec![
+            (42, WM_RBUTTONDOWN as isize),
+            (42, WM_RBUTTONUP as isize),
+            (42, WM_CONTEXTMENU as isize),
+        ]
+    );
 
     let v4 = context_menu_messages(42, NOTIFYICON_VERSION_4, pt);
     let expected_wp = pack_point_wparam(pt);
@@ -415,6 +504,27 @@ fn context_menu_messages_follow_legacy_and_v4_protocols() {
             (expected_wp, pack_v4_lparam(WM_CONTEXTMENU, 42)),
         ]
     );
+}
+
+#[test]
+fn an_icon_with_an_unknown_protocol_gets_the_messages_of_both_kinds() {
+    let pt = POINT { x: -120, y: 840 };
+    let menu =
+        |version| messages_for_version(version, |version| context_menu_messages(42, version, pt));
+    // Every add starts at version 0, so 0 does not tell that the app wants legacy messages.
+    for unknown in [None, Some(0)] {
+        assert_eq!(
+            menu(unknown),
+            vec![
+                (42, WM_RBUTTONDOWN as isize),
+                (42, WM_RBUTTONUP as isize),
+                (pack_point_wparam(pt), pack_v4_lparam(WM_CONTEXTMENU, 42)),
+            ]
+        );
+    }
+    for version in [NOTIFYICON_VERSION_3, NOTIFYICON_VERSION_4] {
+        assert_eq!(menu(Some(version)), context_menu_messages(42, version, pt));
+    }
 }
 
 #[cfg(not(feature = "store"))]
