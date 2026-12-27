@@ -1733,6 +1733,12 @@ impl DockState {
     /// Reconciles `widget_visuals` with the enabled widgets. Returns `true` when
     /// the set changed (the visual tree was rebuilt), so callers re-size the window.
     pub(crate) fn sync_widget_visuals(&mut self) -> bool {
+        self.sync_widget_visuals_after(|_| ())
+    }
+
+    /// [`Self::sync_widget_visuals`] that runs `before_change` on the old strip,
+    /// only when the widget set is about to change.
+    fn sync_widget_visuals_after(&mut self, before_change: impl FnOnce(&mut Self)) -> bool {
         let active = self.ordered_dock_widgets();
         let places = self.rotation_places(&active);
         let same = self.widget_visuals.len() == active.len()
@@ -1745,6 +1751,7 @@ impl DockState {
             self.adopt_rotation_places(&places);
             return false;
         }
+        before_change(self);
         // Chips that stay keep their nodes, painted surface and motion: a reload
         // under an open menu cannot repaint, so a rebuilt chip would show blank.
         let ids: Vec<&str> = active.iter().map(|wd| wd.id.as_ref()).collect();
@@ -2430,7 +2437,11 @@ impl DockState {
         if !ordering {
             self.update_widget_overflow();
         }
-        let structure_changed = !ordering && self.sync_widget_visuals();
+        // A widget that appears, leaves or resizes reflows the strip: its
+        // neighbours and the pill glide from where they show.
+        let mut reflow = None;
+        let structure_changed =
+            !ordering && self.sync_widget_visuals_after(|dock| reflow = dock.hold_reflow());
         // A dock without widgets leaves telemetry polling to the main dock, and an
         // interaction repaint leaves it to the `TIMER_WIDGETS` timer.
         if poll && self.polls_widget_telemetry() {
@@ -2469,11 +2480,10 @@ impl DockState {
         let mut changed = false;
         let mut width_changed = false;
         let mut awake_animating = false;
-        // A resizing widget reflows the strip: its neighbours and the pill
-        // glide from where they show (captured only when a width jumps; the
-        // Keep Awake and Power Mode chips animate their own width smoothly so they skip FLIP,
-        // except for the details that open and close after them).
-        let reflow = if live_widths
+        // Captured only when a width jumps; the Keep Awake and Power Mode chips
+        // animate their own width smoothly so they skip FLIP, except for the
+        // details that open and close after them.
+        let width_jumps = live_widths
             .iter()
             .zip(&self.widget_visuals)
             .zip(&specs)
@@ -2484,11 +2494,10 @@ impl DockState {
                 } else {
                     (live_w - wv.width_dips).abs() > 0.5
                 }
-            }) {
-            self.reflow_snapshot()
-        } else {
-            None
-        };
+            });
+        if width_jumps && reflow.is_none() {
+            reflow = self.hold_reflow();
+        }
         for (index, live_w) in live_widths.into_iter().enumerate() {
             let spec = specs.get(index);
             let id = self.widget_visuals[index].id.as_str();
