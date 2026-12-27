@@ -114,44 +114,34 @@ pub fn show_flyout_impl<'a>(
     let slide_px = if animate { s(SLIDE_OFFSET_DIPS) } else { 0 };
     let (dx, dy) = slide_offset(options.edge, slide_px);
     let use_glass_backdrop = border.glass_config.enabled;
-    let ex_style = WS_EX_TOOLWINDOW
-        | WS_EX_TOPMOST
-        | if use_glass_backdrop {
-            WS_EX_NOREDIRECTIONBITMAP
+    let window_name = wide(
+        &if let Some(FlyoutBlock::ScreenTimePanel(panel)) = spec.blocks.first() {
+            std::borrow::Cow::Owned(format!(
+                "{} · {}",
+                panel.header_title, panel.today_total_text
+            ))
+        } else if let Some(panel) = power_mode_panel(&spec) {
+            std::borrow::Cow::Owned(panel.title.clone())
+        } else if let Some(FlyoutBlock::WirelessBatteryPanel(panel)) = spec.blocks.first() {
+            if panel.header_pill.is_empty() {
+                std::borrow::Cow::Owned(panel.header_title.clone())
+            } else {
+                std::borrow::Cow::Owned(format!("{} · {}", panel.header_title, panel.header_pill))
+            }
+        } else if !is_tray {
+            std::borrow::Cow::Borrowed("")
+        } else if spec.title.is_empty() {
+            // The icon grid has no heading; the window keeps its name.
+            std::borrow::Cow::Borrowed(loc::t(loc::Key::TrayApps))
         } else {
-            WS_EX_LAYERED
-        };
-    let hwnd = unsafe {
+            std::borrow::Cow::Borrowed(spec.title.as_ref())
+        },
+    );
+    let create_hwnd = |presentation| unsafe {
         CreateWindowExW(
-            ex_style,
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | presentation,
             class_name.as_ptr(),
-            wide(
-                &if let Some(FlyoutBlock::ScreenTimePanel(panel)) = spec.blocks.first() {
-                    std::borrow::Cow::Owned(format!(
-                        "{} · {}",
-                        panel.header_title, panel.today_total_text
-                    ))
-                } else if let Some(panel) = power_mode_panel(&spec) {
-                    std::borrow::Cow::Owned(panel.title.clone())
-                } else if let Some(FlyoutBlock::WirelessBatteryPanel(panel)) = spec.blocks.first() {
-                    if panel.header_pill.is_empty() {
-                        std::borrow::Cow::Owned(panel.header_title.clone())
-                    } else {
-                        std::borrow::Cow::Owned(format!(
-                            "{} · {}",
-                            panel.header_title, panel.header_pill
-                        ))
-                    }
-                } else if !is_tray {
-                    std::borrow::Cow::Borrowed("")
-                } else if spec.title.is_empty() {
-                    // The icon grid has no heading; the window keeps its name.
-                    std::borrow::Cow::Borrowed(loc::t(loc::Key::TrayApps))
-                } else {
-                    std::borrow::Cow::Borrowed(spec.title.as_ref())
-                },
-            )
-            .as_ptr(),
+            window_name.as_ptr(),
             WS_POPUP,
             x + dx,
             top_y + dy,
@@ -163,6 +153,45 @@ pub fn show_flyout_impl<'a>(
             std::ptr::null(),
         )
     };
+    let mut hwnd = create_hwnd(if use_glass_backdrop {
+        WS_EX_NOREDIRECTIONBITMAP
+    } else {
+        WS_EX_LAYERED
+    });
+    let mut glass = None;
+    if use_glass_backdrop && !hwnd.is_null() {
+        configure_host_backdrop_window(hwnd as usize, is_dark, true);
+        // Apply Windows 11 native rounded corners (with DWM border disabled so only
+        // SpatialGlassHost's crisp rim renders) to get clean OS drop shadow elevation
+        // and match the 8 DIP glass capsule cleanly with zero exposed corner gap.
+        set_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+        set_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+        // Active theme packs tint the glass body and rim; stock themes stay neutral.
+        let (tint, rim) =
+            opentaskbar_design::theme::theme_surface_tint("MenuMaterial", "MenuStroke");
+        let glass_config = border.glass_config.with_theme_tint(tint, rim);
+        glass =
+            SpatialGlassHost::attach(hwnd as usize, false, glass_config).and_then(|mut host| {
+                host.sync_rect(
+                    0.0,
+                    0.0,
+                    width_px as f32,
+                    height_px as f32,
+                    (8.0 * dpi).round(),
+                    dpi,
+                    0.0,
+                    0.0,
+                );
+                Some((host, DCompForeground::new(hwnd as usize)?))
+            });
+        if glass.is_none() {
+            // Live glass can be paused or unavailable. Only DirectComposition can present a
+            // window with WS_EX_NOREDIRECTIONBITMAP, so the plain panel needs a window without
+            // it: otherwise the flyout takes the focus but stays invisible.
+            unsafe { DestroyWindow(hwnd) };
+            hwnd = create_hwnd(WS_EX_LAYERED);
+        }
+    }
     if hwnd.is_null() {
         if let Some(handle) = live_update {
             handle.detach();
@@ -183,56 +212,13 @@ pub fn show_flyout_impl<'a>(
         // SAFETY: `hwnd` is the live native flyout window created above.
         unsafe { DragAcceptFiles(hwnd, 1) };
     }
-
-    let (spatial_glass, dcomp_fg) = if use_glass_backdrop {
-        configure_host_backdrop_window(hwnd as usize, is_dark, true);
-        // Apply Windows 11 native rounded corners (with DWM border disabled so only
-        // SpatialGlassHost's crisp rim renders) to get clean OS drop shadow elevation
-        // and match the 8 DIP glass capsule cleanly with zero exposed corner gap.
-        set_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-        set_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-        // Active theme packs tint the glass body and rim; stock themes stay neutral.
-        let (tint, rim) =
-            opentaskbar_design::theme::theme_surface_tint("MenuMaterial", "MenuStroke");
-        let glass_config = border.glass_config.with_theme_tint(tint, rim);
-        let mut host = SpatialGlassHost::attach(hwnd as usize, false, glass_config);
-        if let Some(ref mut g) = host {
-            g.sync_rect(
-                0.0,
-                0.0,
-                width_px as f32,
-                height_px as f32,
-                (8.0 * dpi).round(),
-                dpi,
-                0.0,
-                0.0,
-            );
-        }
-        let fg = DCompForeground::new(hwnd as usize);
-        if host.is_some() && fg.is_some() {
-            (host, fg)
-        } else {
-            // Explicitly release any partial DComp/WinRT bindings before falling back
-            // to the DWM-only presentation path.
-            drop(fg);
-            drop(host);
-            set_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-            set_dwm_u32(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                opentaskbar_design::DWMSBT_TRANSIENTWINDOW,
-            );
-            (None, None)
-        }
-    } else {
+    let (spatial_glass, dcomp_fg) = glass.unzip();
+    if dcomp_fg.is_none() {
         unsafe {
             let _ = SetLayeredWindowAttributes(hwnd, 0, if animate { 0 } else { 255 }, LWA_ALPHA);
         }
         set_dwm_u32(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(is_dark));
         set_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-        (None, None)
-    };
-    if dcomp_fg.is_none() {
         // Without the DComp glass host `paint` draws one crisp rounded border that
         // follows the `DWMWCP_ROUND` corners; suppress DWM's own frame so the
         // popup never shows a doubled outline.

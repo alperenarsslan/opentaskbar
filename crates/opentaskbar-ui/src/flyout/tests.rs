@@ -3411,3 +3411,57 @@ mod password_field {
         assert_eq!(state.revealed_password, None);
     }
 }
+
+#[test]
+fn paused_glass_opens_the_flyout_in_a_window_plain_painting_can_reach() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, KillTimer, PostMessageW, SetTimer, WS_EX_LAYERED,
+        WS_EX_NOREDIRECTIONBITMAP,
+    };
+    thread_local! {
+        static OPENED_STYLE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    }
+    // Runs inside the flyout's own message loop: notes how the window can present, then closes it.
+    unsafe extern "system" fn inspect(_: super::HWND, _: u32, id: usize, _: u32) {
+        let hwnd = super::ACTIVE_FLYOUT_HWND.get();
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            KillTimer(std::ptr::null_mut(), id);
+            OPENED_STYLE.set(Some(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32));
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+    let mut border = crate::menu::BorderStyle::from_widget_settings(
+        true,
+        &opentaskbar_core::settings::DockSettings::default(),
+    );
+    border.glass_config.enabled = true;
+    let spec = FlyoutSpec {
+        width_dips: 320.0,
+        title: "".into(),
+        subtitle: None,
+        atmosphere: None,
+        blocks: vec![FlyoutBlock::Note("Reading".into())],
+    };
+    opentaskbar_design::spatial_glass::set_glass_disabled(true);
+    unsafe { SetTimer(std::ptr::null_mut(), 0, 20, Some(inspect)) };
+    super::show_flyout_impl(
+        "paused-glass-test",
+        0,
+        true,
+        400,
+        400,
+        spec,
+        None,
+        None,
+        border,
+        FlyoutOptions::default().with_edge(FlyoutEdge::Bottom),
+    );
+    opentaskbar_design::spatial_glass::set_glass_disabled(false);
+
+    let style = OPENED_STYLE.get().expect("the flyout opened");
+    assert_eq!(style & WS_EX_NOREDIRECTIONBITMAP, 0);
+    assert_ne!(style & WS_EX_LAYERED, 0);
+}
