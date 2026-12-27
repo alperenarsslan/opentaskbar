@@ -120,6 +120,7 @@ gated against it by `cargo xtask gate version`.
 - Hover over a running app while dragging to activate its window. For apps with multiple windows, hover over a thumbnail to activate the selected window.
 - Store apps that Windows starts in the background, such as Calculator, no longer show as running before they are opened.
 - Dragging a widget from a Dock onto the Dynamic Island now works while the island rests hidden: it reveals on approach, stays open until the drop, and the drag activates on either axis.
+- Pins of Edge, Brave, Vivaldi and other Chromium browser profiles and web apps open the profile or app they were made from and keep its icon while it is closed. Until now this worked in Chrome only.
 - Keep a loaded icon while a better source is still resolving, publish each icon as soon as it is ready and stop reloading failed icons on every poll.
 - App search and the app picker list every Start menu item when several of them start through the same program, such as Vivado and its license manager.
 - Pick sharper window and file icons before falling back to a scaled one.
