@@ -29,6 +29,7 @@ gated against it by `cargo xtask gate version`.
 - Network panels omit unavailable totals and empty graphs. Market panels wait for usable history before drawing a line. Twitch and Kick distinguish setup, loading, unavailable counts and real zeros.
 - The clipboard chip shows a count without copied text. Task checkboxes reflect pending work, and period percentages use the same rounding on the dock and in details.
 - Notes now opens both text notes and checklists. Existing sticky note pins and files remain available without migration.
+- The live badge of a stream stays on the media widget instead of appearing and disappearing.
 - Brightness and power controls use simpler layouts. The battery preview respects missing hardware and network history starts with real samples.
 - Profiles can be removed from the profile menu after confirmation. The active profile is excluded. Empty app groups open the creation dialog directly.
 
