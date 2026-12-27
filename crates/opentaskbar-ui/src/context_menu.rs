@@ -1103,7 +1103,7 @@ pub fn show_app_jump_list_menu_at(
         JUMP_MENU_CLOSE => outcome.close_window = true,
         id if id != 0 => {
             if let Some((_, command)) = commands.iter().find(|(cmd, _)| *cmd == id) {
-                jumplist::invoke_command(list.list.session_id, *command, owner_hwnd);
+                jumplist::invoke_command(list.list.session_id, *command);
             }
         }
         _ => {}
@@ -1551,7 +1551,7 @@ pub fn show_app_context_menu(
         APP_MENU_TERMINATE => AppContextAction::Terminate,
         id if (JUMPLIST_ID_BASE..=JUMPLIST_ID_MAX).contains(&id) => {
             if let (Some(session), Some(command)) = (jump_session, jump_commands.remove(&id)) {
-                opentaskbar_platform::jumplist::invoke_command(session, command, hwnd);
+                opentaskbar_platform::jumplist::invoke_command(session, command);
             }
             AppContextAction::None
         }

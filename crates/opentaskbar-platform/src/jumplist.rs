@@ -124,6 +124,8 @@ const VT_BOOL: u16 = 11;
 const VT_LPWSTR: u16 = 31;
 const SLGP_RAWPATH: u32 = 4;
 const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
+/// The launching worker has no message loop to finish an asynchronous launch.
+const SEE_MASK_NOASYNC: u32 = 0x0000_0100;
 const SW_SHOWNORMAL: i32 = 1;
 
 const MAX_CATEGORIES: u32 = 32;
@@ -384,10 +386,11 @@ pub fn read_jump_list(
 
 /// Invokes a command previously returned by [`read_jump_list`].
 ///
-/// Uses the target application's window (captured at read time, falling back to
-/// `owner_hwnd`) as the ShellExecute activation-context owner. Returns `false`
-/// for unknown/expired sessions and for launch failures.
-pub fn invoke_command(session_id: i64, command_id: i32, owner_hwnd: usize) -> bool {
+/// Uses the target application's window (captured at read time) as the ShellExecute
+/// activation-context owner. The launch runs on a worker, because it blocks while an
+/// elevation prompt is open. Returns `false` for unknown/expired sessions and when no
+/// worker could start.
+pub fn invoke_command(session_id: i64, command_id: i32) -> bool {
     let (launch, activation_hwnd) = {
         let sessions = lock_sessions();
         let Some(session) = sessions.get(&session_id) else {
@@ -404,7 +407,15 @@ pub fn invoke_command(session_id: i64, command_id: i32, owner_hwnd: usize) -> bo
     if launch.target.trim().is_empty() {
         return false;
     }
+    opentaskbar_core::threads::spawn_shared(move || {
+        if !execute_launch(&launch, activation_hwnd) {
+            opentaskbar_core::log::warn("Windows Shell could not run the jump list command");
+        }
+    })
+    .is_ok()
+}
 
+fn execute_launch(launch: &Launch, activation_hwnd: usize) -> bool {
     // ShellExecuteExW does not require COM, but a valid apartment makes shell
     // extensions and activation contexts behave consistently.
     let _sta = super::com::ComApartment::sta();
@@ -420,19 +431,13 @@ pub fn invoke_command(session_id: i64, command_id: i32, owner_hwnd: usize) -> bo
     } else {
         wide(&launch.working_dir)
     };
-    let hwnd = if activation_hwnd != 0 {
-        activation_hwnd
-    } else {
-        owner_hwnd
-    };
-
     // SAFETY: all buffers outlive the synchronous ShellExecuteExW call and the
     // structure's field order matches SHELLEXECUTEINFOW on Windows.
     unsafe {
         let mut info: ShellExecuteInfoW = zeroed();
         info.cb_size = size_of::<ShellExecuteInfoW>() as u32;
-        info.f_mask = SEE_MASK_FLAG_NO_UI;
-        info.hwnd = hwnd as *mut c_void;
+        info.f_mask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+        info.hwnd = activation_hwnd as *mut c_void;
         info.lp_file = target.as_ptr();
         info.lp_parameters = if arguments.is_empty() {
             null()

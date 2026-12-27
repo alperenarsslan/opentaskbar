@@ -110,13 +110,12 @@ pub fn launch_app_on_monitor(
     source: String,
     window: Option<usize>,
     elevated: bool,
-    dock: usize,
     monitor: crate::monitors::MonitorInfo,
 ) {
     if let Some(explorer) = explorer_launch_target(&source) {
-        launch_app_on_monitor_via_shell(explorer, None, elevated, dock, monitor);
+        launch_app_on_monitor_via_shell(explorer, None, elevated, monitor);
     } else {
-        launch_app_on_monitor_via_shell(source, window, elevated, dock, monitor);
+        launch_app_on_monitor_via_shell(source, window, elevated, monitor);
     }
 }
 

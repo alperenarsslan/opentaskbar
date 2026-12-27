@@ -1016,3 +1016,12 @@ fn frame_host_cache_entries_expire_with_the_pass() {
     cache.end_pass();
     assert!(cache.frames.is_empty());
 }
+
+#[test]
+fn only_a_pending_uac_prompt_counts_as_an_elevation_prompt() {
+    assert!(super::is_elevation_prompt(
+        "$$$Secure UAP Dummy Window Class For Interim Dialog"
+    ));
+    assert!(!super::is_elevation_prompt("Chrome_WidgetWin_1"));
+    assert!(!super::is_elevation_prompt(""));
+}

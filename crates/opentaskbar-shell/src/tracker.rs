@@ -32,8 +32,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, PostMessageW, SC_MINIMIZE, SC_RESTORE, SMTO_ABORTIFHUNG, SMTO_BLOCK,
     SMTO_ERRORONEXIT, SW_MINIMIZE, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow,
-    ShowWindowAsync, WM_CLOSE, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_SYSMENU,
+    ShowWindowAsync, SwitchToThisWindow, WM_CLOSE, WM_SYSCOMMAND, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
 };
 use windows_sys::core::BOOL;
 
@@ -1463,6 +1463,12 @@ fn restore_minimized(
     Ok(sent)
 }
 
+/// Placeholder window of a UAC prompt that waits for the user to open it. A click must
+/// always open it: it runs elevated, so the dock could not minimize it anyway.
+fn is_elevation_prompt(class: &str) -> bool {
+    class.starts_with("$$$Secure UAP")
+}
+
 fn request_activation(hwnd: HWND, pid: u32) -> Activation {
     // SAFETY: HWNDs are opaque. Never join foreign input queues or replace
     // the focused child selected by the target application's message loop.
@@ -1483,6 +1489,10 @@ fn request_activation(hwnd: HWND, pid: u32) -> Activation {
                 Ok(requested) => requested,
                 Err(outcome) => return outcome,
             };
+        if !restoring && is_elevation_prompt(&crate::window_rules::window_class(hwnd as usize)) {
+            // Same path as Alt+Tab, which opens a prompt that waits in the background.
+            SwitchToThisWindow(hwnd, 1);
+        }
         let accepted = SetForegroundWindow(hwnd) != 0;
         let foreground = GetForegroundWindow();
         if foreground == hwnd
@@ -1659,7 +1669,10 @@ pub fn resolve_window_intent(
     if candidates.next().is_none() {
         let (hwnd, pid) = first;
         return Some(
-            if matches_fg(hwnd) && unsafe { IsIconic(hwnd as HWND) == 0 } {
+            if matches_fg(hwnd)
+                && unsafe { IsIconic(hwnd as HWND) == 0 }
+                && !is_elevation_prompt(&crate::window_rules::window_class(hwnd))
+            {
                 WindowIntent::Minimize { hwnd, pid }
             } else {
                 WindowIntent::Activate { hwnd, pid }

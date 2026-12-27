@@ -94,6 +94,7 @@ gated against it by `cargo xtask gate version`.
 - Re-assert the recorded taskbar state after the final restore reveal and invalidate the taskbar and its children, so a verified restore cannot leave a stale, unrendered bar.
 - Retain recovery state through failed shell operations and recheck it after final process exit.
 - Recover a dock whose UI remains unresponsive, and preserve newer dock sessions during recovery.
+- The dock no longer freezes while an app it started waits for administrator approval, and a click on the waiting prompt's icon opens it.
 - Place the Dock beside a native taskbar that stays visible instead of drawing over it, and move it back once the replacement is active.
 - Restoring the taskbar from Settings asks a running Dock to close first, so the taskbar is not hidden again at once.
 
