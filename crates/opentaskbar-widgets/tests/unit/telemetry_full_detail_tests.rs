@@ -27,6 +27,53 @@ fn claude_top_level_usage_defaults_to_the_five_hour_window() {
 }
 
 #[test]
+fn claude_top_level_usage_keeps_the_five_hour_reset() {
+    let detail = parse_full_detail(
+        r#"{"used_percent":"0.5","resets_at":"2030-05-01T17:30:00+05:30"}"#,
+        "claude",
+    )
+    .unwrap();
+    assert_eq!(detail.label, "5h");
+    assert_eq!(detail.used, 0.005);
+    assert_eq!(detail.reset_unix_ms, Some(1_903_867_200_000));
+    assert_eq!(detail.reset_text, "05-01 12:00");
+}
+
+#[test]
+fn claude_chip_falls_back_only_without_a_usable_nested_window() {
+    let mut root = serde_json::json!({
+        "utilization": 0, "resets_at": "2030-05-01T12:00:00Z",
+        "five_hour": {"utilization": "NaN"}, "seven_day": null
+    });
+    let windows: Vec<_> = ai::claude_windows(&root).collect();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].label, "5h");
+    assert_eq!(windows[0].used, 0.0);
+    assert_eq!(windows[0].reset_unix_ms, Some(1_903_867_200_000));
+
+    root["seven_day"] = serde_json::json!({"used_percent": "1"});
+    let windows: Vec<_> = ai::claude_windows(&root).collect();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].label, "7d");
+    assert_eq!(windows[0].used, 0.01);
+    assert_eq!(windows[0].reset_unix_ms, None);
+
+    root["five_hour"] = serde_json::json!({"used": 1, "resets_at": "2030-05-02"});
+    let windows: Vec<_> = ai::claude_windows(&root).collect();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0].label, "5h");
+    assert_eq!(windows[1].label, "7d");
+    let detail = parse_full_detail(&root.to_string(), "claude").unwrap();
+    assert_eq!(detail.label, "7d");
+    assert_eq!(detail.reset_unix_ms, None);
+
+    root["five_hour"]["used"] = serde_json::json!(0);
+    root["seven_day"]["used_percent"] = serde_json::json!("-0.0");
+    let detail = parse_full_detail(&root.to_string(), "claude").unwrap();
+    assert_eq!(detail.label, "7d");
+}
+
+#[test]
 fn claude_and_codex_low_usage_is_not_read_as_a_ratio() {
     let claude = r#"{"five_hour":{"utilization":1.0},"seven_day":{"utilization":0.0}}"#;
     let d = parse_full_detail(claude, "aiusage_claude").unwrap();
@@ -217,6 +264,33 @@ fn opencode_skips_a_partial_timestamp_before_the_next_reset_field() {
 }
 
 #[test]
+fn opencode_skips_nonpositive_resets_and_keeps_the_next_valid_time() {
+    let root = serde_json::json!({"usage": {
+        "rolling": {"percent": 14, "resetsAt": "1970-01-01T05:30:00+05:30",
+                    "reset_at": "2030-05-01T12:00:00Z"},
+        "weekly": {"percent": 89, "resetsAt": "1969-12-31T23:59:59Z",
+                   "resetTime": "2030-05-02"},
+        "monthly": {"percent": 0, "resetsAt": "1970-01-01"}
+    }});
+    let detail = parse_full_detail(&root.to_string(), "opencode").unwrap();
+    assert_eq!(detail.windows[0].reset_unix_ms, Some(1_903_867_200_000));
+    assert_eq!(detail.reset_unix_ms, Some(1_903_910_400_000));
+    assert_eq!(detail.windows[2].reset_unix_ms, None);
+    assert_eq!(detail.windows[2].used, 0.0);
+}
+
+#[test]
+fn opencode_skips_numeric_resets_that_truncate_to_zero_milliseconds() {
+    let root = serde_json::json!({
+        "rolling": {"percent": 14, "resetsAt": 0.0001, "reset_at": 1_903_867_200},
+        "weekly": {"percent": 89, "resetsAt": 0.001}
+    });
+    let windows: Vec<_> = ai::opencode_windows(&root).collect();
+    assert_eq!(windows[0].reset_unix_ms, Some(1_903_867_200_000));
+    assert_eq!(windows[1].reset_unix_ms, Some(1));
+}
+
+#[test]
 fn reset_timestamps_require_digits_and_a_complete_offset() {
     for stamp in [
         "1970-01-01T00:00:00Z",
@@ -261,6 +335,38 @@ fn copilot_stale_usage_expires_at_the_reported_utc_reset() {
     assert_eq!(before.windows.len(), 1);
     let after = merge_ai_snapshot(Some(&previous), failed, reset);
     assert!(after.windows.is_empty());
+}
+
+#[test]
+fn codex_chip_and_detail_read_the_same_windows_and_percent_fields() {
+    let mut root = serde_json::json!({
+        "primary_window": {"used_percent": "0.5", "reset_at": "2030-05-01T12:00:00Z"},
+        "secondary_window": {"used_percent": "NaN", "utilization": 1}
+    });
+    let windows: Vec<_> = ai::codex_windows(&root).collect();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0].label, "5h");
+    assert_eq!(windows[0].used, 0.005);
+    assert_eq!(windows[0].reset_unix_ms, Some(1_903_867_200_000));
+    assert_eq!(windows[1].label, "7d");
+    assert_eq!(windows[1].used, 0.01);
+    let detail = parse_full_detail(&root.to_string(), "codex").unwrap();
+    assert_eq!(detail.label, windows[1].label);
+    assert_eq!(detail.used, windows[1].used);
+
+    root["rate_limit"] = serde_json::json!({
+        "primary_window": {"used_percent": 0, "used": 100},
+        "secondary_window": {"used": "0", "reset_at": 1_903_867_200},
+        "allowed": false
+    });
+    let windows: Vec<_> = ai::codex_windows(&root).collect();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(windows[0].used, 0.0);
+    assert_eq!(windows[1].used, 0.0);
+    let detail = parse_full_detail(&root.to_string(), "aiusage_codex").unwrap();
+    assert_eq!(detail.label, "7d");
+    assert_eq!(detail.reset_unix_ms, windows[1].reset_unix_ms);
+    assert!(detail.limit_reached);
 }
 
 #[test]
