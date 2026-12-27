@@ -430,6 +430,7 @@
         "QuickWiFiConnectFailed": "Det gick inte att ansluta. Försök igen.",
         "QuickWiFiWrongPassword": "Fel lösenord.",
         "QuickWiFiPasswordRequired": "Ange lösenordet.",
+        "PasswordCapsLockOn": "Caps Lock är på",
         "QuickWiFiNameRequired": "Ange nätverksnamnet.",
         "QuickWiFiNotInRange": "Nätverket är utom räckhåll.",
         "QuickWiFiTimedOut": "Nätverket svarade inte.",

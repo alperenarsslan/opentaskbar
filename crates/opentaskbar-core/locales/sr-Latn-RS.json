@@ -430,6 +430,7 @@
         "QuickWiFiConnectFailed": "Nije moguće povezati. Pokušajte ponovo.",
         "QuickWiFiWrongPassword": "Pogrešna lozinka.",
         "QuickWiFiPasswordRequired": "Unesite lozinku.",
+        "PasswordCapsLockOn": "Caps Lock je uključen",
         "QuickWiFiNameRequired": "Unesite naziv mreže.",
         "QuickWiFiNotInRange": "Mreža je van dometa.",
         "QuickWiFiTimedOut": "Mreža nije odgovorila.",

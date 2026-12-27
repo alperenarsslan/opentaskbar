@@ -430,6 +430,7 @@
         "QuickWiFiConnectFailed": "Няма връзка. Опитайте отново.",
         "QuickWiFiWrongPassword": "Грешна парола.",
         "QuickWiFiPasswordRequired": "Въведете паролата.",
+        "PasswordCapsLockOn": "Caps Lock е включен",
         "QuickWiFiNameRequired": "Въведете името на мрежата.",
         "QuickWiFiNotInRange": "Мрежата е извън обхват.",
         "QuickWiFiTimedOut": "Мрежата не отговори.",

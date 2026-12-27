@@ -430,6 +430,7 @@
         "QuickWiFiConnectFailed": "සම්බන්ධ විය නොහැකි විය. නැවත උත්සාහ කරන්න.",
         "QuickWiFiWrongPassword": "මුරපදය වැරදියි.",
         "QuickWiFiPasswordRequired": "මුරපදය ඇතුළත් කරන්න.",
+        "PasswordCapsLockOn": "Caps Lock සක්‍රියයි",
         "QuickWiFiNameRequired": "ජාල නම ඇතුළත් කරන්න.",
         "QuickWiFiNotInRange": "ජාලය පරාසයෙන් පිටතයි.",
         "QuickWiFiTimedOut": "ජාලය ප්‍රතිචාර නොදැක්වීය.",

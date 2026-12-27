@@ -430,6 +430,7 @@
     "QuickWiFiConnectFailed": "Connexion impossible. Réessayez.",
     "QuickWiFiWrongPassword": "Mot de passe incorrect.",
     "QuickWiFiPasswordRequired": "Saisissez le mot de passe.",
+    "PasswordCapsLockOn": "Verr. Maj est activé",
     "QuickWiFiNameRequired": "Saisissez le nom du réseau.",
     "QuickWiFiNotInRange": "Réseau hors de portée.",
     "QuickWiFiTimedOut": "Le réseau n’a pas répondu.",

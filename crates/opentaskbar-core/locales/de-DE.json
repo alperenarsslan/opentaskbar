@@ -430,6 +430,7 @@
     "QuickWiFiConnectFailed": "Verbindung fehlgeschlagen. Erneut versuchen.",
     "QuickWiFiWrongPassword": "Falsches Passwort.",
     "QuickWiFiPasswordRequired": "Geben Sie das Passwort ein.",
+    "PasswordCapsLockOn": "Feststelltaste ist aktiviert",
     "QuickWiFiNameRequired": "Geben Sie den Netzwerknamen ein.",
     "QuickWiFiNotInRange": "Netzwerk außer Reichweite.",
     "QuickWiFiTimedOut": "Das Netzwerk hat nicht geantwortet.",

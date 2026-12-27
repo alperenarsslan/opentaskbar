@@ -430,6 +430,7 @@
         "QuickWiFiConnectFailed": "இணைக்க முடியவில்லை. மீண்டும் முயலவும்.",
         "QuickWiFiWrongPassword": "தவறான கடவுச்சொல்.",
         "QuickWiFiPasswordRequired": "கடவுச்சொல்லை உள்ளிடவும்.",
+        "PasswordCapsLockOn": "Caps Lock இயக்கத்தில் உள்ளது",
         "QuickWiFiNameRequired": "நெட்வொர்க் பெயரை உள்ளிடவும்.",
         "QuickWiFiNotInRange": "நெட்வொர்க் வரம்பிற்கு வெளியே உள்ளது.",
         "QuickWiFiTimedOut": "நெட்வொர்க் பதிலளிக்கவில்லை.",

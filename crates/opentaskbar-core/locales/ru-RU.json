@@ -430,6 +430,7 @@
     "QuickWiFiConnectFailed": "Не удалось подключиться. Попробуйте снова.",
     "QuickWiFiWrongPassword": "Неверный пароль.",
     "QuickWiFiPasswordRequired": "Введите пароль.",
+    "PasswordCapsLockOn": "Включён Caps Lock",
     "QuickWiFiNameRequired": "Введите имя сети.",
     "QuickWiFiNotInRange": "Сеть вне зоны действия.",
     "QuickWiFiTimedOut": "Сеть не ответила.",

@@ -430,6 +430,7 @@
         "QuickWiFiConnectFailed": "कनेक्ट नहीं हो सका। पुन: प्रयास करें।",
         "QuickWiFiWrongPassword": "गलत पासवर्ड।",
         "QuickWiFiPasswordRequired": "पासवर्ड दर्ज करें।",
+        "PasswordCapsLockOn": "Caps Lock चालू है",
         "QuickWiFiNameRequired": "नेटवर्क का नाम दर्ज करें।",
         "QuickWiFiNotInRange": "नेटवर्क सीमा में नहीं है।",
         "QuickWiFiTimedOut": "नेटवर्क ने जवाब नहीं दिया।",

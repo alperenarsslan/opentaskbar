@@ -430,6 +430,7 @@
     "QuickWiFiConnectFailed": "Verbinden mislukt. Probeer het opnieuw.",
     "QuickWiFiWrongPassword": "Onjuist wachtwoord.",
     "QuickWiFiPasswordRequired": "Voer het wachtwoord in.",
+    "PasswordCapsLockOn": "Caps Lock staat aan",
     "QuickWiFiNameRequired": "Voer de netwerknaam in.",
     "QuickWiFiNotInRange": "Netwerk buiten bereik.",
     "QuickWiFiTimedOut": "Het netwerk reageerde niet.",

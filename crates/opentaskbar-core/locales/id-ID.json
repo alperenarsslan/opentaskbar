@@ -430,6 +430,7 @@
         "QuickWiFiConnectFailed": "Tidak dapat terhubung. Coba lagi.",
         "QuickWiFiWrongPassword": "Kata sandi salah.",
         "QuickWiFiPasswordRequired": "Masukkan kata sandi.",
+        "PasswordCapsLockOn": "Caps Lock aktif",
         "QuickWiFiNameRequired": "Masukkan nama jaringan.",
         "QuickWiFiNotInRange": "Jaringan di luar jangkauan.",
         "QuickWiFiTimedOut": "Jaringan tidak merespons.",

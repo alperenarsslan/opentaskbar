@@ -122,6 +122,13 @@ pub struct FlyoutState<'a> {
     pub(crate) last_slider_dispatch: Option<(u32, i32, Instant)>,
     /// In-place C2 `TextInput` editor: `(id, buffer)`.
     pub(crate) editing: Option<(u32, String)>,
+    /// Ctrl+A marked the whole text of the edited [`FlyoutBlock::TextInput`].
+    pub(crate) editing_all_selected: bool,
+    /// The password [`FlyoutBlock::TextInput`] whose eye button shows its text instead of dots.
+    pub(crate) revealed_password: Option<u32>,
+    /// Caps Lock is on: read when editing starts and on every Caps Lock press, so a
+    /// password field can warn about it.
+    pub(crate) caps_lock_on: bool,
     pub(crate) pending_surrogate: Option<u16>,
     pub(crate) keyboard_index: Option<usize>,
     pub(crate) keyboard_navigation: bool,

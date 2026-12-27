@@ -430,6 +430,7 @@
     "QuickWiFiConnectFailed": "Bağlanılamadı. Yeniden deneyin.",
     "QuickWiFiWrongPassword": "Parola yanlış.",
     "QuickWiFiPasswordRequired": "Parolayı girin.",
+    "PasswordCapsLockOn": "Caps Lock açık",
     "QuickWiFiNameRequired": "Ağ adını girin.",
     "QuickWiFiNotInRange": "Ağ kapsama alanında değil.",
     "QuickWiFiTimedOut": "Ağ yanıt vermedi.",

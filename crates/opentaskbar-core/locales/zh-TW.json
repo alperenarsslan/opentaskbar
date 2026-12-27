@@ -430,6 +430,7 @@
     "QuickWiFiConnectFailed": "無法連線。請重試。",
     "QuickWiFiWrongPassword": "密碼錯誤。",
     "QuickWiFiPasswordRequired": "請輸入密碼。",
+    "PasswordCapsLockOn": "大寫鎖定已開啟",
     "QuickWiFiNameRequired": "請輸入網路名稱。",
     "QuickWiFiNotInRange": "網路不在範圍內。",
     "QuickWiFiTimedOut": "網路沒有回應。",

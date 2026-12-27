@@ -430,6 +430,7 @@
     "QuickWiFiConnectFailed": "无法连接。请重试。",
     "QuickWiFiWrongPassword": "密码错误。",
     "QuickWiFiPasswordRequired": "请输入密码。",
+    "PasswordCapsLockOn": "大写锁定已打开",
     "QuickWiFiNameRequired": "请输入网络名称。",
     "QuickWiFiNotInRange": "网络不在范围内。",
     "QuickWiFiTimedOut": "网络没有响应。",

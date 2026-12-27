@@ -48,6 +48,7 @@ gated against it by `cargo xtask gate version`.
 - The network row shows that a connection is being made and, if it fails, why: wrong password, out of range, no response, missing location permission or a sign-in only the system can complete.
 - A network joined while a wired connection is active is shown as connected.
 - An attempt ends after about a minute and stops at once when you pick another network or disconnect. A failed attempt leaves your saved networks as they were.
+- The Wi-Fi password field can show the password, warns about Caps Lock, connects with `Enter` and supports `Ctrl + A`, `Ctrl + V` and `Ctrl + Backspace`.
 
 ### Apps that share a process
 

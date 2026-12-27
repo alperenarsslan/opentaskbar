@@ -1104,6 +1104,32 @@ pub(crate) fn is_gallery_panel(spec: &FlyoutSpec) -> bool {
     )
 }
 
+/// Width of the show-password (eye) button at the right end of a password field.
+pub(crate) const PASSWORD_REVEAL_DIPS: f32 = 32.0;
+
+pub(crate) fn is_password_field(spec: &FlyoutSpec, id: u32) -> bool {
+    spec.blocks.iter().any(
+        |block| matches!(block, FlyoutBlock::TextInput { id: field, password: true, .. } if *field == id),
+    )
+}
+
+/// The enabled primary button of the first button bar after password field `id`:
+/// Enter in the field presses it, as it submits a sign-in form.
+pub(crate) fn password_submit_button(spec: &FlyoutSpec, id: u32) -> Option<u32> {
+    let field = spec.blocks.iter().position(
+        |block| matches!(block, FlyoutBlock::TextInput { id: field, password: true, .. } if *field == id),
+    )?;
+    spec.blocks[field + 1..]
+        .iter()
+        .find_map(|block| match block {
+            FlyoutBlock::ButtonBar(buttons) => Some(buttons),
+            _ => None,
+        })?
+        .iter()
+        .find(|button| button.primary && !button.disabled)
+        .map(|button| button.id)
+}
+
 /// Only the trailing clipboard text list scrolls when the fixed controls fit.
 pub(crate) fn clipboard_text_height(spec: &FlyoutSpec, dpi: f32) -> i32 {
     let count = spec

@@ -76,6 +76,9 @@ impl FlyoutState<'_> {
         let hover_pt = self.hover_pt;
         let row_drag = self.row_drag;
         let editing_state = &self.editing;
+        let all_selected = self.editing_all_selected;
+        let revealed_password = self.revealed_password;
+        let caps_lock_on = self.caps_lock_on;
         let keyboard_index = self.keyboard_index;
         let targets = &self.targets;
         let spec = &self.spec;
@@ -4514,20 +4517,22 @@ impl FlyoutState<'_> {
                             border_col,
                             1.0,
                         );
+                        let masked = *password && revealed_password != Some(*id);
                         let shown = if editing {
                             let buf = editing_state
                                 .as_ref()
                                 .map(|(_, b)| b.as_str())
                                 .unwrap_or("");
-                            if *password {
+                            let caret = if all_selected { "" } else { "|" };
+                            if masked {
                                 format!(
-                                    "{}|",
+                                    "{}{caret}",
                                     opentaskbar_core::text::mask_secret_graphemes(buf, '\u{2022}')
                                 )
                             } else {
-                                format!("{buf}|")
+                                format!("{buf}{caret}")
                             }
-                        } else if *password {
+                        } else if masked {
                             opentaskbar_core::text::mask_secret_graphemes(value, '\u{2022}')
                         } else if value.is_empty()
                             && let Some(ph) = inline_placeholder
@@ -4542,7 +4547,13 @@ impl FlyoutState<'_> {
                         } else {
                             sf(10.0)
                         };
-                        let text_end_pad = if *numeric { sf(28.0) } else { sf(10.0) };
+                        let text_end_pad = if *password {
+                            sf(PASSWORD_REVEAL_DIPS)
+                        } else if *numeric {
+                            sf(28.0)
+                        } else {
+                            sf(10.0)
+                        };
                         let (tl, tr) = crate::direction::mirror_span(
                             dir,
                             pad_f,
@@ -4554,7 +4565,7 @@ impl FlyoutState<'_> {
                         let input_fg = if editing { text_fg } else { muted_fg };
                         // While typing, a value wider than the box scrolls so its end
                         // (where the caret is) stays visible instead of being cut off.
-                        let overflow = if editing {
+                        let text_w = if editing {
                             d2d.measure_text_width(
                                 &shown,
                                 sf(if inline_placeholder.is_some() {
@@ -4564,10 +4575,21 @@ impl FlyoutState<'_> {
                                 }),
                                 DWRITE_FONT_WEIGHT_MEDIUM,
                                 *numeric,
-                            ) - (text_rect.right - text_rect.left)
+                            )
                         } else {
                             0.0
                         };
+                        let overflow = text_w - (text_rect.right - text_rect.left);
+                        if editing && all_selected {
+                            d2d.fill_rrect(
+                                text_rect.left - sf(2.0),
+                                box_top + sf(7.0),
+                                (text_rect.left + text_w).min(text_rect.right) + sf(2.0),
+                                box_top + box_h - sf(7.0),
+                                sf(3.0),
+                                d2d_rgba(pal.accent, 0.35),
+                            );
+                        }
                         if overflow > 0.0 {
                             unsafe {
                                 d2d.target().PushAxisAlignedClip(
@@ -4610,6 +4632,48 @@ impl FlyoutState<'_> {
                                 input_fg,
                                 *numeric,
                             );
+                        }
+                        if *password {
+                            // Eye button: View while hidden, Hide while the text shows.
+                            d2d.draw_glyph(
+                                if masked { '\u{E890}' } else { '\u{ED1A}' },
+                                d2d_rect(
+                                    pad_f + content_wf - sf(PASSWORD_REVEAL_DIPS),
+                                    box_top,
+                                    pad_f + content_wf,
+                                    box_top + box_h,
+                                ),
+                                sf(13.0),
+                                if masked { muted_fg } else { text_fg },
+                            );
+                            if editing && caps_lock_on {
+                                // Below an unlabeled box, else at the right of its label row.
+                                let (warning_rect, align) = if label.is_empty() {
+                                    (
+                                        d2d_rect(
+                                            pad_f,
+                                            box_top + box_h + sf(3.0),
+                                            pad_f + content_wf,
+                                            box_top + box_h + sf(19.0),
+                                        ),
+                                        TextAlign::Left,
+                                    )
+                                } else {
+                                    (
+                                        d2d_rect(pad_f, yf, pad_f + content_wf, yf + sf(16.0)),
+                                        TextAlign::Right,
+                                    )
+                                };
+                                d2d.draw_text(
+                                    loc::t("PasswordCapsLockOn"),
+                                    warning_rect,
+                                    sf(11.0),
+                                    DWRITE_FONT_WEIGHT_MEDIUM,
+                                    align,
+                                    d2d_rgba(pal.warning, 1.0),
+                                    false,
+                                );
+                            }
                         }
                         if *numeric {
                             let (gl, gr) = crate::direction::mirror_span(
@@ -7595,6 +7659,9 @@ pub fn render_flyout_spec_offscreen(
         dragging_slider: None,
         last_slider_dispatch: None,
         editing: None,
+        editing_all_selected: false,
+        revealed_password: None,
+        caps_lock_on: false,
         pending_surrogate: None,
         keyboard_index: None,
         keyboard_navigation: false,
@@ -7807,13 +7874,13 @@ pub fn render_spec_to_bgra(
     )
 }
 
-pub(crate) fn offscreen_state(
+pub(crate) fn offscreen_state<'a>(
     spec: &FlyoutSpec,
     is_dark: bool,
     dpi: f32,
     hover_pt: Option<(f32, f32)>,
     border_override: Option<BorderStyle>,
-) -> FlyoutState<'static> {
+) -> FlyoutState<'a> {
     let safe_dpi = if dpi.is_finite() && dpi > 0.0 {
         dpi.max(0.5)
     } else {
@@ -7972,6 +8039,9 @@ pub(crate) fn offscreen_state(
         dragging_slider: None,
         last_slider_dispatch: None,
         editing: None,
+        editing_all_selected: false,
+        revealed_password: None,
+        caps_lock_on: false,
         pending_surrogate: None,
         keyboard_index: None,
         keyboard_navigation: false,
