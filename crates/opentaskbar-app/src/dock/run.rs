@@ -2130,10 +2130,13 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
             // Same conditions under which the alone-tap keyup used to be
             // swallowed for the dock toggle (replacement + flyout + a dock
             // owning the snapshotted monitor), plus the reveal gate and
-            // no-held-modifier requirements the toggle always had.
+            // no-held-modifier requirements the toggle always had. The dock's
+            // own Start menu needs neither the reveal nor the repositioning.
+            let answered_by_dock = DOCK_START_MENU.load(Ordering::Relaxed)
+                || (opentaskbar_shell::flyout_reposition::is_enabled()
+                    && WIN_KEY_REVEAL_GATE.load(Ordering::Relaxed));
             let swallow_eligible = replacement_enabled
-                && opentaskbar_shell::flyout_reposition::is_enabled()
-                && WIN_KEY_REVEAL_GATE.load(Ordering::Relaxed)
+                && answered_by_dock
                 && !win_key_modifier_pressed(info.flags, ctrl_down, shift_down)
                 && dock_owns_monitor(monitor);
             let action = win_tap_decide(
@@ -3262,7 +3265,7 @@ pub fn run(
         tracker::enumerate_windows_async(initial_snapshot_tx);
         super::autohide::reset_hidden_dock_count();
         crate::platform::launcher_compat::set_enabled(settings.command_palette_compat_enabled);
-        set_win_key_reveal_gate(&settings);
+        publish_win_key_settings(&settings);
         sync_replace_volume_osd(&settings);
         if tray::import_promoted_tray_icons(&mut settings) {
             if runtime.safe_mode {

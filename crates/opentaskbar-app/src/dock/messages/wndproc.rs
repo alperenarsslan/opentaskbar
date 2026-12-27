@@ -483,6 +483,14 @@ unsafe extern "system" fn dock_wnd_proc(
         if hold_click_for_flyout(hwnd as usize, msg, lparam) {
             return 0;
         }
+        if msg == WM_APP_WINKEY_START_TOGGLE {
+            // Closes an open Start menu, whose reopening is then suppressed, or
+            // replaces another popup with it.
+            crate::ui::flyout::dismiss_active_flyout();
+            crate::ui::menu::dismiss_active_menu();
+            defer_dock_message(hwnd as usize, msg, wparam);
+            return 0;
+        }
         if msg == WM_APP_DISMISS_POPUPS {
             crate::ui::flyout::dismiss_active_flyout();
             crate::ui::menu::dismiss_active_menu();

@@ -369,6 +369,9 @@ pub fn show_flyout_impl<'a>(
     if animate {
         state.apply_alpha(0.0);
     }
+    if let Some(input) = filter_input(&state.spec) {
+        state.begin_editing(input);
+    }
     let ptr = (&mut *state) as *mut FlyoutState<'_> as isize;
     let previous_flyout = ACTIVE_FLYOUT_HWND.replace(hwnd);
     unsafe {

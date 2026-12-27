@@ -168,6 +168,7 @@ mod screen_time;
 mod shell_buttons;
 mod slots;
 mod stacks;
+mod start_panel;
 mod state;
 mod sync;
 mod ui_font;

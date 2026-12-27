@@ -39,6 +39,7 @@ gated against it by `cargo xtask gate version`.
 - Micro animations fade menus in and out and give notification badges a short motion when they appear, rise and clear. They follow the animation switch and the system's reduced-motion preference, and nothing runs while the dock is idle.
 - Change the volume of one app from its dock icon with Ctrl + wheel, or mute it with Ctrl + middle click. With the icon focused, Ctrl + Up, Ctrl + Down and Ctrl + M do the same. Only audio sessions that certainly belong to that app are touched; when one process serves several apps, nothing changes.
 - Export the look of the dock to a file and import one from someone else. The file holds visual preferences only; Settings lists every change before it is applied, and the import can be undone.
+- Choose what the Start button opens: Windows Start (default), Windows Search or the new OpenTaskbar menu with app search, pinned apps, all apps and power actions: Settings > Dock > **Start button opens**.
 - Smart glass adjusts the original glass to the brightness behind each pixel so text stays readable. High contrast and turned-off transparency keep their existing look.
 - Icons, badges and tray images are scaled several times faster with an identical result, and scaling no longer needs a temporary copy of the whole image.
 - The new effects and controls are off by default, and existing settings files keep their look.
