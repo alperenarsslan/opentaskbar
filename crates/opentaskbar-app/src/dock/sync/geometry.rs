@@ -2148,6 +2148,11 @@ impl DockState {
     /// magnification/tooltip headroom and follows the auto-hide slide, so menus
     /// and flyouts attach to what the user actually sees.
     pub(crate) fn visible_pill_screen_rect(&self) -> Option<windows::Win32::Foundation::RECT> {
+        self.pill_screen_rect(self.hide_motion.value)
+    }
+
+    /// Dock pill in physical screen pixels at `hide_progress` of the auto-hide slide.
+    fn pill_screen_rect(&self, hide_progress: f32) -> Option<windows::Win32::Foundation::RECT> {
         use opentaskbar_core::settings::DockEdge;
         let mut bounds = RECT::default();
         if unsafe { GetWindowRect(self.hwnd as HWND, &mut bounds) } == 0
@@ -2165,8 +2170,7 @@ impl DockState {
         // Auto-hide slides along the cross axis by the pill thickness, matching
         // `draw_frame`'s root offset.
         let cross = if layout::is_vertical(edge) { w } else { h };
-        let slide =
-            px(self.hide_motion.value * hide_offset(edge, cross + VERTICAL_EDGE_GAP + 10.0));
+        let slide = px(hide_progress * hide_offset(edge, cross + VERTICAL_EDGE_GAP + 10.0));
         let (left, top, right, bottom) = match edge {
             DockEdge::Left | DockEdge::Right => (
                 (bounds.left + px(x) + slide).clamp(bounds.left, bounds.right - 1),
@@ -2256,7 +2260,8 @@ impl DockState {
         let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry();
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let rect = axis.phys_rect((pill_left, pill_left + pill_w), rect);
-        let Some(pill) = self.visible_pill_screen_rect() else {
+        let slide = flyout_anchor_slide(self.target_hidden, self.hide_motion.value);
+        let Some(pill) = self.pill_screen_rect(slide) else {
             let (win_x, win_y, _, _) = self.dock_screen_rect();
             return match edge {
                 FlyoutEdge::Left => {
@@ -3012,9 +3017,25 @@ impl DockState {
     }
 }
 
+/// Auto-hide progress a flyout is anchored at. A dock that is sliding in counts as shown:
+/// anchored to where it was hidden, the flyout would open on top of it.
+const fn flyout_anchor_slide(target_hidden: bool, hide_progress: f32) -> f32 {
+    if target_hidden { hide_progress } else { 0.0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flyout_is_anchored_to_where_the_dock_ends_up() {
+        // Opened with the Windows key while the dock is still off screen.
+        assert_eq!(flyout_anchor_slide(false, 1.0), 0.0);
+        assert_eq!(flyout_anchor_slide(false, 0.4), 0.0);
+        assert_eq!(flyout_anchor_slide(false, 0.0), 0.0);
+        // A dock that stays hidden keeps the flyout at the screen edge.
+        assert_eq!(flyout_anchor_slide(true, 1.0), 1.0);
+    }
 
     #[test]
     fn vertical_fill_spans_the_full_main_axis_like_horizontal_fill() {

@@ -2479,6 +2479,36 @@ mod filter_panel {
     }
 
     #[test]
+    fn a_tile_still_answers_a_press_that_moves_a_little() {
+        let clicked = std::cell::RefCell::new(Vec::new());
+        let mut on_live = |event: LiveEvent| {
+            if let LiveEvent::Click(id) = event {
+                clicked.borrow_mut().push(id);
+            }
+            LiveOutcome::KeepOpen
+        };
+        let mut state = offscreen_state(&panel(0), true, 1.0, None, None);
+        state.on_live = Some(&mut on_live);
+        let rect = state
+            .targets
+            .iter()
+            .find(|target| target.id == 51)
+            .map(|target| target.rect)
+            .expect("tile");
+        let (x, y) = (
+            rect.left.midpoint(rect.right),
+            rect.top.midpoint(rect.bottom),
+        );
+        for moved in [0, 5, 12] {
+            state.handle_lbutton_down(x, y);
+            state.handle_mouse_move(x + moved, y);
+            state.handle_lbutton_up(x + moved, y);
+        }
+        drop(state);
+        assert_eq!(clicked.into_inner(), [51, 51, 51]);
+    }
+
+    #[test]
     fn search_and_footer_stay_put_while_the_list_scrolls() {
         assert_eq!(filter_input(&panel(0)), Some(SEARCH_ID));
         for dpi in [1.0_f32, 1.5, 2.0] {

@@ -2710,14 +2710,17 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             FlyoutBlock::AppTileGrid(tiles) => {
                 let (cols, tile_w, tile_h, gap, total_h) =
                     app_tile_grid_metrics_px(tiles.len(), content_w, dpi);
+                // The tiles of a filter panel only start apps: taking a press that moves a
+                // little for a drag would swallow the click.
+                let drag_group = filter_list(spec).is_none().then_some(APP_TILE_GRID_GROUP);
                 for (i, tile) in tiles.iter().enumerate() {
                     let left = pad + (i % cols) as i32 * (tile_w + gap);
                     let top = y + (i / cols) as i32 * (tile_h + gap);
-                    targets.push(HitTarget::reorderable(
-                        tile.id,
-                        APP_TILE_GRID_GROUP,
-                        rect_i32(left, top, left + tile_w, top + tile_h),
-                    ));
+                    let rect = rect_i32(left, top, left + tile_w, top + tile_h);
+                    targets.push(HitTarget {
+                        drag_group,
+                        ..HitTarget::click(tile.id, rect)
+                    });
                 }
                 y += total_h;
             }

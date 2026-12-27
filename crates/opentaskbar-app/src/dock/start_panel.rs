@@ -576,6 +576,12 @@ impl DockState {
             launches: launch_counts(),
             power_open: false,
         };
+        if !self.target_hidden && !self.hide_native && self.hide_motion.active {
+            // The menu's modal loop drops the dock's frames, so a dock that still slides in
+            // frame by frame would stop on the way.
+            self.snap_hide_slide();
+            self.update_visuals();
+        }
         let (anchor_x, anchor_y) = self
             .shell_button_anchor_dips(ShellButton::Start)
             .map_or_else(
