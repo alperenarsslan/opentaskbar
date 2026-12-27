@@ -616,6 +616,8 @@ pub enum WidgetChipSpec {
     /// The visible buttons in order, each with its on/connected state.
     QuickSettings {
         modules: Vec<(QuickSettingsModule, bool)>,
+        /// Unread toasts shown on the notification bell.
+        unread: u32,
     },
     /// Screenshot widget: left-aligned crop icon + 3 compact mode triggers (`Region`, `Window`, `Full screen`).
     Screenshot {
@@ -1560,7 +1562,7 @@ impl WidgetChipSpec {
                 }
                 out
             }
-            Self::QuickSettings { modules } => modules
+            Self::QuickSettings { modules, .. } => modules
                 .iter()
                 .filter(|(module, _)| *module != QuickSettingsModule::Panel)
                 .map(|(module, on)| {
@@ -2728,15 +2730,24 @@ fn quick_settings_cells(
                 cells.push((Picker(module), chevron, gap));
             }
             QuickSettingsModule::Ethernet => cells.push((Toggle(module), icon, gap)),
-            QuickSettingsModule::NightLight | QuickSettingsModule::Panel => {
-                cells.push((Toggle(module), circle, gap));
-            }
+            QuickSettingsModule::NightLight
+            | QuickSettingsModule::Notifications
+            | QuickSettingsModule::Panel => cells.push((Toggle(module), circle, gap)),
         }
     }
     if let Some((_, _, trailing_gap)) = cells.last_mut() {
         *trailing_gap = 0.0;
     }
     cells
+}
+
+/// Text of the bell's unread badge; `None` when there is nothing to show.
+pub fn unread_badge_label(unread: u32) -> Option<String> {
+    match unread {
+        0 => None,
+        1..=9 => Some(unread.to_string()),
+        _ => Some("9+".to_owned()),
+    }
 }
 
 fn quick_settings_content_width(cells: &[(QuickSettingsTarget, f32, f32)]) -> f32 {

@@ -1286,7 +1286,7 @@ pub fn catalog(
             "WidgetQuickSettings",
             "WidgetQuickSettings",
             "QuickSettingsModules",
-            "quick settings toggles order wi-fi wifi ethernet cable bluetooth night light",
+            "quick settings toggles order wi-fi wifi ethernet cable bluetooth night light notifications bell",
         ),
         (
             "quicksettings",

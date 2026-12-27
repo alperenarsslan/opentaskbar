@@ -673,7 +673,7 @@ const ENGLISH_IDENTICAL_BUDGET: [(&str, usize); 24] = [
     ("bg-BG", 179),
     ("de-DE", 121),
     ("es-ES", 101),
-    ("fr-FR", 135),
+    ("fr-FR", 136),
     ("hi-IN", 150),
     ("id-ID", 197),
     ("it-IT", 124),

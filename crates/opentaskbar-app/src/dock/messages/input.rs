@@ -1564,7 +1564,8 @@ impl DockState {
                         crate::media_source::open(&self.widget_runtime.media_snapshot());
                     }
                     widgets::DirectClickOutcome::OpenFlyout
-                    | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
+                    | widgets::DirectClickOutcome::OpenNetworkFlyout(_)
+                    | widgets::DirectClickOutcome::OpenNotificationsFlyout => {
                         crate::ui::flyout::set_next_hover_anchor(None);
                         let flyout_id = match outcome {
                             widgets::DirectClickOutcome::OpenNetworkFlyout(
@@ -1573,6 +1574,9 @@ impl DockState {
                             widgets::DirectClickOutcome::OpenNetworkFlyout(
                                 widgets::NetworkPickerFocus::Bluetooth,
                             ) => "quicknetworkbt",
+                            widgets::DirectClickOutcome::OpenNotificationsFlyout => {
+                                widgets::NOTIFICATIONS_FLYOUT_ID
+                            }
                             _ => wid.as_str(),
                         };
                         let changed = self.open_widget_flyout_at(flyout_id, *rc);

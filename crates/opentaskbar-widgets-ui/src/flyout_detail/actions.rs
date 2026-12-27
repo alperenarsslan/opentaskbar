@@ -6,6 +6,7 @@
 )]
 use super::calendar::{CalendarPage, FIRST_CELL, LAST_CELL};
 use super::spec::AnalyticsFlyoutView;
+use crate::notifications::{self, NotificationPanel};
 use crate::*;
 use opentaskbar_platform::bluetooth_audio::{self, BluetoothAudioCommand};
 use opentaskbar_platform::quick_network;
@@ -45,6 +46,9 @@ fn play_volume_feedback() {
         }
     }
 }
+
+/// Id of the notification panel, which belongs to the Quick Settings chip.
+pub const NOTIFICATIONS_FLYOUT_ID: &str = "notifications";
 
 #[cfg(test)]
 #[test]
@@ -1594,8 +1598,10 @@ impl WidgetRuntime {
             }
             WidgetFlyoutRoute::OpenFlyout => {}
         }
-        let has_flyout = matches!(id, "quicknetwork" | "quicknetworkwifi" | "quicknetworkbt")
-            || widget_has_flyout(id);
+        let has_flyout = matches!(
+            id,
+            "quicknetwork" | "quicknetworkwifi" | "quicknetworkbt" | NOTIFICATIONS_FLYOUT_ID
+        ) || widget_has_flyout(id);
         if !has_flyout {
             return false;
         }
@@ -4953,6 +4959,37 @@ impl WidgetRuntime {
                         LiveOutcome::Close
                     }
                     _ => LiveOutcome::Close,
+                });
+                return false;
+            }
+            NOTIFICATIONS_FLYOUT_ID => {
+                let update = flyout::LiveUpdateHandle::new();
+                flyout::set_next_live_update_handle(Some(update.clone()));
+                let panel = NotificationPanel::load(update.clone());
+                self.notification_bell.mark_seen();
+                let do_not_disturb = self.notification_bell.do_not_disturb();
+                let clock_24_hour = settings.clock_24_hour;
+                let init = panel.spec(do_not_disturb, clock_24_hour, is_dark);
+                show_live!(id, init, |ev| match ev {
+                    LiveEvent::Update => {
+                        LiveOutcome::Update(panel.spec(do_not_disturb, clock_24_hour, is_dark))
+                    }
+                    LiveEvent::Click(notifications::CLEAR_ID) => {
+                        panel.clear(update.clone());
+                        LiveOutcome::Unchanged
+                    }
+                    LiveEvent::Click(notifications::DO_NOT_DISTURB_ID) => {
+                        pins::launch("ms-settings:quiethours".to_owned());
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(notifications::WINDOWS_CENTER_ID) => {
+                        opentaskbar_shell::taskbar::open_notifications(
+                            opentaskbar_platform::win32_helpers::is_windows_11(),
+                        );
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(row) if panel.open_row(row) => LiveOutcome::Close,
+                    _ => LiveOutcome::Unchanged,
                 });
                 return false;
             }

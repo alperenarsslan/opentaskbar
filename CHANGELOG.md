@@ -79,6 +79,7 @@ gated against it by `cargo xtask gate version`.
 - Hide Quick Settings buttons you do not need, show an Ethernet button in place of Wi-Fi while a cable is connected, and choose whether a click on Wi-Fi or Bluetooth switches the radio (default) or opens its list.
 - Give a widget its own glass color and opacity.
 - Try ready-made gaming, work, minimal, streamer and developer profiles with a preview and undo that keeps your later edits. Accounts are never touched.
+- Add a notification button with the unread count to Quick Settings. Its panel lists the newest Windows notifications, opens or removes them and links to the do not disturb settings.
 - All of these are off by default, and existing settings files keep their look.
 
 ### Show Desktop

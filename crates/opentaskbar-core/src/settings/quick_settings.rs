@@ -10,12 +10,14 @@ pub enum QuickSettingsModule {
     Ethernet,
     Bluetooth,
     NightLight,
+    /// Bell with the unread count; opens the notification panel.
+    Notifications,
     /// Opens the full panel. Always shown, because nothing else opens it.
     Panel,
 }
 
 /// The Quick Settings buttons from left to right.
-pub type QuickSettingsOrder = [QuickSettingsModule; 5];
+pub type QuickSettingsOrder = [QuickSettingsModule; 6];
 
 impl QuickSettingsModule {
     /// Every button in default order.
@@ -24,6 +26,7 @@ impl QuickSettingsModule {
         Self::Ethernet,
         Self::Bluetooth,
         Self::NightLight,
+        Self::Notifications,
         Self::Panel,
     ];
 
@@ -35,6 +38,7 @@ impl QuickSettingsModule {
             Self::Ethernet => "Ethernet",
             Self::Bluetooth => "Bluetooth",
             Self::NightLight => "NightLight",
+            Self::Notifications => "Notifications",
             Self::Panel => "Panel",
         }
     }
@@ -47,6 +51,7 @@ impl QuickSettingsModule {
             Self::Ethernet => "Ethernet",
             Self::Bluetooth => "Bluetooth",
             Self::NightLight => "NightLight",
+            Self::Notifications => "NotificationsTitle",
             Self::Panel => "QuickSettingsPanel",
         }
     }
@@ -59,6 +64,7 @@ impl QuickSettingsModule {
             Self::Ethernet => "\u{E839}",
             Self::Bluetooth => "\u{E702}",
             Self::NightLight => "\u{E708}",
+            Self::Notifications => "\u{EA8F}",
             Self::Panel => "\u{E76C}",
         }
     }
@@ -169,8 +175,11 @@ mod tests {
     use super::QuickSettingsModule::{Bluetooth, Ethernet, NightLight, Panel, Wifi};
     use super::*;
 
+    /// The shown buttons, without the ones other tests cover.
     fn shown(settings: &DockSettings, ethernet: bool) -> Vec<QuickSettingsModule> {
-        settings.visible_quick_settings_modules(ethernet)
+        let mut modules = settings.visible_quick_settings_modules(ethernet);
+        modules.retain(|module| *module != QuickSettingsModule::Notifications);
+        modules
     }
 
     #[test]

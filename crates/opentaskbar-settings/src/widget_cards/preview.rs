@@ -146,7 +146,7 @@ fn preview_width_for_spec(
             let w = widgets::brightness_width_dips(*show_percent) * density;
             return if *show_percent { w } else { w.max(48.0) };
         }
-        WidgetChipSpec::QuickSettings { modules } => {
+        WidgetChipSpec::QuickSettings { modules, .. } => {
             opentaskbar_ui::chip_spec::quick_settings_width_dips(
                 modules.iter().map(|(module, _)| *module),
             )
@@ -248,7 +248,12 @@ fn live_preview_width(
 /// Turns on some of the connection and light switches when all of them are off.
 fn fill_sample_switches<'a>(modules: impl Iterator<Item = (QuickSettingsModule, &'a mut bool)>) {
     let switches: Vec<_> = modules
-        .filter(|(module, _)| *module != QuickSettingsModule::Panel)
+        .filter(|(module, _)| {
+            !matches!(
+                module,
+                QuickSettingsModule::Notifications | QuickSettingsModule::Panel
+            )
+        })
         .map(|(_, on)| on)
         .collect();
     if switches.iter().all(|on| !**on) {
@@ -298,7 +303,7 @@ fn fill_card_sample(spec: &mut WidgetChipSpec, id: &str) {
         base => base,
     };
     match base {
-        WidgetChipSpec::QuickSettings { modules } => {
+        WidgetChipSpec::QuickSettings { modules, .. } => {
             fill_sample_switches(modules.iter_mut().map(|(module, on)| (*module, on)));
         }
         WidgetChipSpec::DayProgress {
@@ -3341,11 +3346,14 @@ mod tests {
             ]
             .into_iter()
             .zip(on)
+            // The bell is on by default and says nothing about the switches.
+            .chain([(QuickSettingsModule::Notifications, true)])
             .collect(),
+            unread: 0,
         };
         let states = |spec: &WidgetChipSpec| match spec {
-            WidgetChipSpec::QuickSettings { modules } => {
-                modules.iter().map(|(_, on)| *on).collect::<Vec<_>>()
+            WidgetChipSpec::QuickSettings { modules, .. } => {
+                modules[..3].iter().map(|(_, on)| *on).collect::<Vec<_>>()
             }
             other => panic!("unexpected {other:?}"),
         };
@@ -3581,8 +3589,10 @@ mod tests {
             widget_preview_key("quicksettings", &custom)
         );
         let (qs_spec, _) = preview_spec(&runtime, "quicksettings", &custom, true);
-        assert!(matches!(qs_spec, WidgetChipSpec::QuickSettings { modules }
-                if modules.iter().map(|(module, _)| *module).eq(order)));
+        assert!(
+            matches!(qs_spec, WidgetChipSpec::QuickSettings { modules, .. }
+                if modules.iter().map(|(module, _)| *module).eq(order))
+        );
 
         // A card shows the chip at rest, without the button that opens its details.
         custom.set_widget_expand("screenshot", true);

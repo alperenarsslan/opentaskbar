@@ -108,7 +108,7 @@ pub fn control_look_data(base: &WidgetChipSpec) -> Option<ChipLookData> {
             },
             battery: false,
         },
-        WidgetChipSpec::QuickSettings { modules } => ChipLookData::Controls {
+        WidgetChipSpec::QuickSettings { modules, .. } => ChipLookData::Controls {
             toggles: modules
                 .iter()
                 .map(|&(module, on)| {

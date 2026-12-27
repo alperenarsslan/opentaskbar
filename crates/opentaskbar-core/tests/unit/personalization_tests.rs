@@ -439,6 +439,7 @@ fn special_widgets_store_only_supported_personalization_and_round_trip_json() {
 const PANEL_FIRST: QuickSettingsOrder = [
     QuickSettingsModule::Panel,
     QuickSettingsModule::NightLight,
+    QuickSettingsModule::Notifications,
     QuickSettingsModule::Wifi,
     QuickSettingsModule::Ethernet,
     QuickSettingsModule::Bluetooth,
@@ -474,6 +475,12 @@ fn quick_settings_order_is_stored_only_when_changed_and_never_loses_a_button() {
         PANEL_FIRST
     );
     // An order saved before the Ethernet button existed keeps its shape: a new button takes its place
+    // behind the one it follows by default.
+    assert_eq!(
+        read(r#"["Panel","NightLight","WiFi","Bluetooth"]"#).quick_settings_order(),
+        PANEL_FIRST
+    );
+    // An order saved before the Ethernet and notification buttons existed keeps its shape: a new button takes its place
     // behind the one it follows by default.
     assert_eq!(
         read(r#"["Panel","NightLight","WiFi","Bluetooth"]"#).quick_settings_order(),

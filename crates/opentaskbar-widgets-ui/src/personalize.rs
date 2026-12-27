@@ -1233,6 +1233,7 @@ mod tests {
                         (QuickSettingsModule::Bluetooth, true),
                         (QuickSettingsModule::NightLight, false),
                     ],
+                    unread: 0,
                 },
             ),
             (
@@ -1442,7 +1443,7 @@ mod tests {
         use QuickSettingsModule::{Bluetooth, NightLight, Panel, Wifi};
         let shown = |spec: &WidgetChipSpec| -> Vec<QuickSettingsModule> {
             match spec.body() {
-                WidgetChipSpec::QuickSettings { modules } => {
+                WidgetChipSpec::QuickSettings { modules, .. } => {
                     modules.iter().map(|(module, _)| *module).collect()
                 }
                 WidgetChipSpec::Styled {
@@ -1455,9 +1456,11 @@ mod tests {
         for look in opentaskbar_core::settings::ChipLookFamily::QuickSettings.looks() {
             let mut settings = DockSettings::default();
             settings.set_chip_look("quicksettings", *look);
+            settings.set_quick_settings_module_enabled(QuickSettingsModule::Notifications, false);
             settings.move_quick_settings_module(NightLight, true);
             settings.move_quick_settings_module(Wifi, false);
             settings.move_quick_settings_module(Wifi, false);
+            settings.move_quick_settings_module(Panel, true);
             settings.move_quick_settings_module(Panel, true);
             settings.set_widget_expand("quicksettings", true);
             let chosen = settings.visible_quick_settings_modules(false);

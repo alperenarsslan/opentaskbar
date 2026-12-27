@@ -210,6 +210,7 @@ pub mod island_system;
 mod live_card;
 mod model;
 mod net_monitor_client;
+mod notifications;
 pub mod personalize;
 mod poll_deadlines;
 pub mod resource_styles;

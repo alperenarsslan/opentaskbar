@@ -213,6 +213,7 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("fr-FR", "widgets.FocusPause", fnv1a("Pause")),
     ("fr-FR", "widgets.FocusSession", fnv1a("Session {0}")),
     ("fr-FR", "widgets.FocusSessionsLabel", fnv1a("Sessions")),
+    ("fr-FR", "widgets.NotificationsTitle", fnv1a("Notifications")),
     ("fr-FR", "widgets.PrayerDhuhr", fnv1a("Dhuhr")),
     ("fr-FR", "widgets.PrayerFajr", fnv1a("Fajr")),
     ("fr-FR", "widgets.PrayerIsha", fnv1a("Isha")),
