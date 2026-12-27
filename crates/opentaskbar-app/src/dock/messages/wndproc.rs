@@ -480,6 +480,9 @@ unsafe extern "system" fn dock_wnd_proc(
             wake_power_mode_flyout_reentrant();
             return if msg == WM_POWERBROADCAST { 1 } else { 0 };
         }
+        if hold_click_for_flyout(hwnd as usize, msg, lparam) {
+            return 0;
+        }
         if msg == WM_APP_DISMISS_POPUPS {
             crate::ui::flyout::dismiss_active_flyout();
             crate::ui::menu::dismiss_active_menu();

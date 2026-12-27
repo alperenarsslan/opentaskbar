@@ -121,6 +121,7 @@ gated against it by `cargo xtask gate version`.
 - Preview incoming widgets in the destination Dock and save the selected position in its combined item order.
 - Keep running-window indicators and previews on their owning monitor when the Dock is mirrored.
 - Support moving windows between Docks and dragging widgets between Docks and Dynamic Islands, while preserving independent widget placements.
+- A click on the dock while one of its popups is open closes the popup and acts on what was clicked, instead of only closing the popup.
 - Preserve per-monitor fullscreen suppression while using the custom Alt+Tab switcher, and keep the switcher open when a window closes.
 - Pressing the Windows key in Task View closes it and shows the dock, which used to open unseen behind it. Over a fullscreen app the dock now stays in front while the key holds it up.
 - Improve AppBar monitor geometry and use a bounded, process-scoped placement fallback for newly launched windows when the Shell ignores the monitor hint.
