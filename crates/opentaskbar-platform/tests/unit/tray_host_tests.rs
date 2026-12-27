@@ -206,6 +206,25 @@ fn duplicate_icon_keeps_promotion_and_first_nonempty_tooltip() {
 }
 
 #[test]
+fn a_guid_belongs_to_the_recorded_executable_only() {
+    let guid = "01234567-89ab-cdef-0123-456789abcdef";
+    let icons = [registry_icon_record(
+        Some(r"C:\Apps\Chat.exe"),
+        None,
+        Some(guid),
+        None,
+        false,
+        &HashMap::new(),
+    )
+    .unwrap()];
+    assert!(recorded_for(&icons, guid, r"c:\apps\chat.exe"));
+    assert!(!recorded_for(&icons, guid, r"C:\Apps\Other.exe"));
+    assert!(!recorded_for(&icons, guid, ""));
+    let unknown = "11111111-89ab-cdef-0123-456789abcdef";
+    assert!(!recorded_for(&icons, unknown, r"C:\Apps\Chat.exe"));
+}
+
+#[test]
 fn canonical_pin_key_unifies_raw_paths_and_legacy_keys() {
     let expected = r"path:c:\apps\tray.exe";
     assert_eq!(canonical_pin_key(r"C:\Apps\Tray.EXE"), expected);

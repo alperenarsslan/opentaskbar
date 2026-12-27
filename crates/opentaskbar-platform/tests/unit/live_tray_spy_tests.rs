@@ -2,9 +2,11 @@ use std::os::windows::io::AsRawHandle;
 
 use windows_sys::Win32::Foundation::POINT;
 
-use super::super::{LiveTrayIcon, SHELL_TRAY_SIGNATURE, format_guid_bytes, pack_point_wparam};
+use super::super::{
+    LiveTrayIcon, NIM_MODIFY, SHELL_TRAY_SIGNATURE, format_guid_bytes, pack_point_wparam,
+};
 use super::{
-    LAST_PROCESS_IMAGE, NIM_ADD, NIM_DELETE, NIM_MODIFY, ParsedTrayEvent, SHELL_TRAY_MAX_BYTES,
+    LAST_PROCESS_IMAGE, NIM_ADD, NIM_DELETE, ParsedTrayEvent, SHELL_TRAY_MAX_BYTES,
     SHELL_TRAY_MIN_BYTES, clicked_icon, is_repeated_add, process_image_path,
     shell_tray_payload_size_supported, taskbar_was_replaced, tray_process_image_path,
 };
@@ -18,15 +20,15 @@ fn a_refused_add_of_an_icon_explorer_already_shows_is_kept() {
     };
     let guid = Some("01234567-89ab-cdef-0123-456789abcdef");
     // A window and icon ID are refused only as a duplicate.
-    assert!(is_repeated_add(&event(NIM_ADD, None), || panic!(
-        "nothing to ask Explorer"
+    assert!(is_repeated_add(&event(NIM_ADD, None), |_| panic!(
+        "no GUID to look up"
     )));
-    // A GUID may belong to another executable, so Explorer has the last word.
-    assert!(is_repeated_add(&event(NIM_ADD, guid), || true));
-    assert!(!is_repeated_add(&event(NIM_ADD, guid), || false));
+    // A GUID may belong to another executable, so its owner has to be known.
+    assert!(is_repeated_add(&event(NIM_ADD, guid), |asked| Some(asked) == guid));
+    assert!(!is_repeated_add(&event(NIM_ADD, guid), |_| false));
     // Any other refused message concerns an icon Explorer does not know.
     for message in [NIM_MODIFY, NIM_DELETE] {
-        assert!(!is_repeated_add(&event(message, None), || true));
+        assert!(!is_repeated_add(&event(message, None), |_| true));
     }
 }
 
@@ -66,8 +68,10 @@ fn the_app_that_was_clicked_learns_where_its_icon_is() {
         assert_eq!(clicked.corner(&request(1, hwnd, uid, guid)), top_left);
         assert_eq!(clicked.corner(&request(2, hwnd, uid, guid)), bottom_right);
     }
-    // Another icon of the same window, another app, an unknown question and a cut request.
+    // Another icon of the same window, also one that shares the ID but not the GUID, another
+    // app, an unknown question and a cut request.
     for other in [
+        request(1, 0x2_0BB2, 3, [7; 16]),
         request(1, 0x2_0BB2, 4, [0; 16]),
         request(1, 0x3_0BB2, 3, [7; 16]),
         request(3, 0x2_0BB2, 3, guid),

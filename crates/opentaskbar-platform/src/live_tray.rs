@@ -618,6 +618,38 @@ impl LiveTrayStore {
         changed
     }
 
+    /// Applies an add that Explorer refused because it already shows the icon. Its registration
+    /// stays as it was, so the packet only fills in what is not known about the icon yet.
+    pub fn apply_repeated_add(
+        &mut self,
+        mut event: ParsedTrayEvent,
+        pid: u32,
+        exe_path: String,
+    ) -> bool {
+        // An update keeps the protocol observed for the registration.
+        event.message = NIM_MODIFY;
+        let tracked = event
+            .guid
+            .clone()
+            .and_then(|guid| self.icons.get(&LiveTrayKey::Guid(guid)))
+            .or_else(|| self.icons.get(&LiveTrayKey::HwndUid(event.hwnd, event.uid)));
+        if let Some(icon) = tracked {
+            if (icon.pid, icon.hwnd) == (pid, event.hwnd) {
+                event.uid = icon.uid;
+                event.hidden = None;
+                event
+                    .callback_message
+                    .take_if(|_| icon.callback_message != 0);
+                event.image.take_if(|_| icon.image.is_some());
+                event.tooltip.take_if(|_| !icon.tooltip.is_empty());
+            } else if event.guid.is_some() {
+                // Explorer keeps the GUID for the window that registered it.
+                return false;
+            }
+        }
+        self.apply(event, pid, exe_path)
+    }
+
     /// Copies the identity of every tracked icon so liveness validation can
     /// run without holding the store lock.
     #[cfg(not(feature = "store"))]
@@ -868,15 +900,19 @@ pub(crate) fn validated_visible_icons(
 /// Messages for an icon whose protocol may be unknown. Version 0 counts as unknown: every
 /// accepted add starts there, and the `NIM_SETVERSION` after it can reach Explorer without
 /// passing the observer. The legacy packets then come first, followed by the one version 4
-/// apps act on. The two carry the icon ID in different places, so an app recognizes only the
-/// kind it registered for.
+/// apps act on.
+///
+/// No event is sent in both encodings. Version 4 apps commonly read the event from the low word
+/// alone, which is the same in both, and would open their menu or toggle their window twice.
 pub(super) fn messages_for_version(
     version: Option<u32>,
     build: impl Fn(u32) -> Vec<(usize, isize)>,
 ) -> Vec<(usize, isize)> {
     let Some(version) = version.filter(|version| *version != 0) else {
         let mut messages = build(0);
-        messages.extend(build(NOTIFYICON_VERSION_4).pop());
+        let modern = build(NOTIFYICON_VERSION_4).pop();
+        let sent = |event: isize| messages.iter().any(|(_, legacy)| *legacy == event & 0xFFFF);
+        messages.extend(modern.filter(|(_, event)| !sent(*event)));
         return messages;
     };
     build(version)

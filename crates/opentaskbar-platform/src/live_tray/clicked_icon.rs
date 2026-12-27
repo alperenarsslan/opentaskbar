@@ -38,10 +38,13 @@ impl ClickedIcon {
         }
     }
 
-    /// Apps name an icon by GUID or by window and icon ID.
+    /// Apps name an icon by GUID or by window and icon ID. Icons with different GUIDs can share
+    /// the window and the ID, so a GUID decides alone.
     pub(super) fn is(&self, hwnd: u32, uid: u32, guid: Option<&str>) -> bool {
+        if guid.is_some() {
+            return self.guid.as_deref() == guid;
+        }
         (self.hwnd as u32, self.uid) == (hwnd, uid)
-            || (guid.is_some() && self.guid.as_deref() == guid)
     }
 
     /// Answers one request, packed like Explorer does. The top left (1) and the bottom right (2)

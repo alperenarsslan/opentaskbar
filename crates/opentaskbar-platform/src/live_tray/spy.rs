@@ -46,8 +46,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    LiveTrayIcon, LiveTrayStore, NIM_ADD, NIM_DELETE, NIM_MODIFY, ParsedTrayEvent,
-    SHELL_TRAY_MIN_BYTES, TrayValidationCandidate, parse_shell_tray_data, process_image_path,
+    LiveTrayIcon, LiveTrayStore, NIM_ADD, NIM_DELETE, ParsedTrayEvent, SHELL_TRAY_MIN_BYTES,
+    TrayValidationCandidate, parse_shell_tray_data, process_image_path,
     process_image_path_from_handle, validated_visible_icons,
 };
 use crate::win32_helpers::wide;
@@ -221,10 +221,14 @@ thread_local! {
 
 /// Whether Explorer refused `event` because it already shows the icon. An app that was
 /// running before the observer answers `TaskbarCreated` this way, and nothing else may ever
-/// announce its icon. A GUID can also be refused for belonging to another executable.
+/// announce its icon. A GUID can also be refused for belonging to another executable, so
+/// `owns_guid` has to confirm that it is the sender's.
 #[must_use]
-pub(super) fn is_repeated_add(event: &ParsedTrayEvent, registered: impl FnOnce() -> bool) -> bool {
-    event.message == NIM_ADD && (event.guid.is_none() || registered())
+pub(super) fn is_repeated_add(
+    event: &ParsedTrayEvent,
+    owns_guid: impl FnOnce(&str) -> bool,
+) -> bool {
+    event.message == NIM_ADD && event.guid.as_deref().is_none_or(owns_guid)
 }
 
 /// Whether Explorer denies knowing the icon. It fails every position request while its taskbar
@@ -745,14 +749,12 @@ unsafe extern "system" fn spy_wnd_proc(
             if ok != 0 {
                 if let Some((mut event, pid, exe_path)) = observed_event {
                     cache::observe(&event, pid, &exe_path, explorer.pid, result != 0);
-                    if result == 0 {
-                        let registered =
-                            || !icon_is_gone(event.hwnd, Some(event.uid), event.guid.as_deref());
-                        if !is_repeated_add(&event, registered) {
-                            return 0;
-                        }
-                        // An update keeps the protocol observed for the registration.
-                        event.message = NIM_MODIFY;
+                    if result == 0
+                        && !is_repeated_add(&event, |guid| {
+                            crate::tray_host::guid_belongs_to(guid, &exe_path)
+                        })
+                    {
+                        return 0;
                     }
                     if event.message == NIM_DELETE {
                         clicked_icon::forget(&event);
@@ -760,10 +762,13 @@ unsafe extern "system" fn spy_wnd_proc(
                     // A declared protocol outranks the one this update suggests.
                     event.implied_version =
                         cache::declared_version(&event, pid, &exe_path).or(event.implied_version);
-                    let changed = store()
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .apply(event, pid, exe_path);
+                    let mut store = store().lock().unwrap_or_else(PoisonError::into_inner);
+                    let changed = if result == 0 {
+                        store.apply_repeated_add(event, pid, exe_path)
+                    } else {
+                        store.apply(event, pid, exe_path)
+                    };
+                    drop(store);
                     if changed {
                         notify_updates();
                     }

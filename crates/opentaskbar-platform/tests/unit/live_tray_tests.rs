@@ -380,15 +380,47 @@ fn a_repeated_add_lists_the_icon_and_keeps_its_protocol() {
             ..Default::default()
         }))
         .unwrap();
-        // What the observer makes of an add that Explorer refused.
-        store.apply(event, 1234, "example.exe".into());
+        if message == NIM_ADD {
+            store.apply_repeated_add(event, 1234, "example.exe".into());
+        } else {
+            store.apply(event, 1234, "example.exe".into());
+        }
         store.visible_icons()[0].clone()
     };
-    let icon = send(NIM_MODIFY, None);
+    let icon = send(NIM_ADD, None);
     assert_eq!(icon.tooltip, "Running before the dock");
     assert_eq!((icon.callback_message, icon.version), (0x8001, None));
     assert_eq!(send(NIM_SETVERSION, Some(4)).version, Some(4));
-    assert_eq!(send(NIM_MODIFY, None).version, Some(4));
+    assert_eq!(send(NIM_ADD, None).version, Some(4));
+}
+
+#[test]
+fn a_repeated_add_only_fills_in_what_is_unknown() {
+    let guid = Some("01234567-89ab-cdef-0123-456789abcdef".to_owned());
+    let add = |hwnd, callback_message, tooltip: Option<&str>| ParsedTrayEvent {
+        message: NIM_ADD,
+        hwnd,
+        uid: 1,
+        guid: guid.clone(),
+        callback_message,
+        tooltip: tooltip.map(str::to_owned),
+        hidden: Some(callback_message == Some(0x9999)),
+        ..Default::default()
+    };
+    let mut store = LiveTrayStore::default();
+    store.apply(add(0x1000, Some(0x8001), None), 1234, "a.exe".into());
+    // Explorer still posts to the first callback and still shows the icon.
+    let refused = add(0x1000, Some(0x9999), Some("Name"));
+    assert!(store.apply_repeated_add(refused, 1234, "a.exe".into()));
+    let icon = store.visible_icons()[0].clone();
+    assert_eq!((icon.callback_message, &*icon.tooltip), (0x8001, "Name"));
+
+    // The GUID stays with the window that registered it, whoever else asks for it.
+    for (hwnd, pid) in [(0x2000, 5678), (0x2000, 1234)] {
+        let refused = add(hwnd, Some(0x9999), Some("Other"));
+        assert!(!store.apply_repeated_add(refused, pid, "a.exe".into()));
+        assert_eq!(store.visible_icons(), std::slice::from_ref(&icon));
+    }
 }
 
 #[test]
@@ -525,6 +557,16 @@ fn an_icon_with_an_unknown_protocol_gets_the_messages_of_both_kinds() {
     for version in [NOTIFYICON_VERSION_3, NOTIFYICON_VERSION_4] {
         assert_eq!(menu(Some(version)), context_menu_messages(42, version, pt));
     }
+    // An app that reads only the event, wherever the icon ID is, acts once.
+    let middle = messages_for_version(None, |version| {
+        let event = WM_MBUTTONUP;
+        if version >= NOTIFYICON_VERSION_4 {
+            vec![(pack_point_wparam(pt), pack_v4_lparam(event, 42))]
+        } else {
+            vec![(42, event as isize)]
+        }
+    });
+    assert_eq!(middle, vec![(42, WM_MBUTTONUP as isize)]);
 }
 
 #[cfg(not(feature = "store"))]

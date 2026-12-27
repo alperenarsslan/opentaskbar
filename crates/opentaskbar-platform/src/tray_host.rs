@@ -417,6 +417,21 @@ fn normalize_guid(raw: &str) -> Option<String> {
     ))
 }
 
+/// Whether Explorer recorded the notification icon GUID for this executable. Windows 10 keeps no
+/// such record, so nothing is confirmed there.
+pub fn guid_belongs_to(guid: &str, path: &str) -> bool {
+    recorded_for(&enumerate_tray_icons(), guid, path)
+}
+
+fn recorded_for(icons: &[TrayIconInfo], guid: &str, path: &str) -> bool {
+    icons.iter().any(|icon| {
+        icon.guid
+            .as_deref()
+            .is_some_and(|known| known.eq_ignore_ascii_case(guid))
+            && icon.executable_path.eq_ignore_ascii_case(path)
+    })
+}
+
 /// Confirms that the Shell still has the notification icon registered.
 /// A successful query can also identify an icon in the collapsed overflow.
 pub fn notification_icon_exists(hwnd: usize, uid: Option<u32>, guid: Option<&str>) -> bool {
