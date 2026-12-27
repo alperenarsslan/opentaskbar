@@ -753,6 +753,7 @@ fn is_own_process_entry(
 /// Whether a row of the panel is OpenTaskbar itself or one of its helpers. Every app started
 /// from the dock is its child process as well, so parentage counts only for a row without a
 /// notification icon that its process registered.
+/// A confirmed icon that is registered by GUID has no known window.
 fn is_own_background_app(
     app: &BackgroundApp,
     self_pid: u32,
@@ -760,7 +761,7 @@ fn is_own_background_app(
     parent_by_pid: &HashMap<u32, u32>,
 ) -> bool {
     let no_parents = HashMap::new();
-    let parents = if app.tray_hwnd == 0 {
+    let parents = if app.tray_hwnd == 0 && app.tray_guid.is_none() {
         parent_by_pid
     } else {
         &no_parents

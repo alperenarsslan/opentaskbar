@@ -933,6 +933,14 @@ fn an_app_started_from_the_dock_is_listed_once_it_has_a_tray_icon() {
         r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
         0
     ));
+    // The Shell confirms an icon registered by GUID without telling its window.
+    let by_guid = BackgroundApp {
+        pid: 200,
+        exe_path: r"C:\Apps\Guid\app.exe".into(),
+        tray_guid: Some("11111111-2222-3333-4444-555555555555".into()),
+        ..Default::default()
+    };
+    assert!(!super::is_own_background_app(&by_guid, 100, None, &parents));
     // OpenTaskbar's own icons stay out under any name.
     assert!(own(100, r"C:\Some\other.exe", 0x30));
     assert!(own(400, r"D:\Custom\My-Renamed-Dock.exe", 0x40));
