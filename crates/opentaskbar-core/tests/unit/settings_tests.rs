@@ -3096,6 +3096,20 @@ fn period_progress_chip_mode_keys_round_trip_and_sanitize() {
 }
 
 #[test]
+fn auto_hide_delay_defaults_to_400_ms_and_stays_in_range() {
+    let mut settings: DockSettings = serde_json::from_str("{}").unwrap();
+    assert_eq!(settings.auto_hide_delay_ms(), 400);
+    settings.set_auto_hide_delay_ms(1200);
+    let encoded = serde_json::to_string(&settings).unwrap();
+    let restored: DockSettings = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(restored.auto_hide_delay_ms(), 1200);
+    settings.set_auto_hide_delay_ms(60_000);
+    assert_eq!(settings.auto_hide_delay_ms(), 3000);
+    let edited: DockSettings = serde_json::from_str(r#"{"AutoHideDelayMs": -5}"#).unwrap();
+    assert_eq!(edited.auto_hide_delay_ms(), 0);
+}
+
+#[test]
 fn monitor_profiles_override_only_the_selected_snapshot() {
     let mut settings = DockSettings::default();
     let original = settings.clone();

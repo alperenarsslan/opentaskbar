@@ -1680,7 +1680,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_TIMER if wparam == TIMER_HIDE_DELAY => {
-            // Pointer stayed outside for the full `AutoHideDelayMs` window.
+            // Pointer stayed outside for the full `AutoHideDelayMs` setting.
             unsafe { KillTimer(hwnd, TIMER_HIDE_DELAY) };
             if state.is_suspended() {
                 return 0;

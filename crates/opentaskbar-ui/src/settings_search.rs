@@ -511,6 +511,11 @@ pub fn catalog(
         "SectionBehavior",
         &[
             ("AutoHide", "", "hide smart always never"),
+            (
+                "AutoHideDelayMs",
+                "",
+                "auto hide delay wait time ms timeout",
+            ),
             ("FocusMode", "", "focus mode minimal widgets"),
             (
                 "RevealDockOnWinKey",

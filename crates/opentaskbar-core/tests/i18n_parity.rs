@@ -113,6 +113,8 @@ const C3_NEW_KEYS: &[&str] = &[
     // Keep Awake widget.
     "WidgetAwake",
     "AwakeChipLabel",
+    "AutoHideDelayMs",
+    "SettingDescAutoHideDelayMs",
     "AwakeStayAwake",
     "AwakeTurnOff",
     "AwakeExtend",

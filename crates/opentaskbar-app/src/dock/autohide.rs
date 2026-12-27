@@ -94,6 +94,15 @@ pub(crate) fn resolve_auto_hide_should_hide(
     )
 }
 
+/// Whether a shown dock still waits out the auto-hide delay after the pointer left it.
+/// Fullscreen apps and the Start fallback hide it regardless.
+#[must_use]
+pub(crate) fn leave_delay_holds(left_at: Option<Instant>, now: Instant, delay_ms: u32) -> bool {
+    left_at.is_some_and(|left| {
+        now.saturating_duration_since(left) < Duration::from_millis(u64::from(delay_ms))
+    })
+}
+
 /// Returns `true` when `tracking_mouse` is stale because Windows dropped
 /// `WM_MOUSELEAVE` after the pointer already left the dock and preview.
 #[must_use]
@@ -807,6 +816,12 @@ impl DockState {
             self.handle_mouse_leave();
         }
         let pointer_busy = self.tracking_mouse
+            || (!self.target_hidden
+                && leave_delay_holds(
+                    self.pointer_left_at,
+                    now,
+                    self.settings.auto_hide_delay_ms(),
+                ))
             || self.any_drag_active()
             || self.genie.is_some()
             || self
@@ -828,6 +843,11 @@ impl DockState {
         let at_edge = !suppress_launcher_edge
             && unsafe { GetCursorPos(&mut pt) != 0 }
             && self.cursor_at_dock_edge(edge, pt.x, pt.y);
+        if at_edge {
+            // A dock revealed from the edge may never see the pointer enter it, so the
+            // auto-hide delay also starts from here.
+            self.pointer_left_at = Some(now);
+        }
         let overlap = if self.settings.auto_hide == AutoHideMode::Smart {
             if allow_cross_process {
                 // `dirty` comes only from a real shell/foreground change; even then
@@ -1563,6 +1583,17 @@ unsafe extern "system" fn fullscreen_window_moved(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shown_dock_waits_out_the_delay_after_the_pointer_leaves() {
+        let left = Instant::now();
+        let at = |ms| left + Duration::from_millis(ms);
+        assert!(!leave_delay_holds(None, at(0), 3000));
+        assert!(leave_delay_holds(Some(left), at(0), 3000));
+        assert!(leave_delay_holds(Some(left), at(2999), 3000));
+        assert!(!leave_delay_holds(Some(left), at(3000), 3000));
+        assert!(!leave_delay_holds(Some(left), at(0), 0));
+    }
 
     #[test]
     fn a_window_covers_its_monitor_only_when_it_spans_all_of_it() {

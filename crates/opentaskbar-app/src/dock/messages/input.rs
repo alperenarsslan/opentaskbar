@@ -758,6 +758,7 @@ impl DockState {
     pub(crate) fn handle_mouse_leave(&mut self) {
         self.last_dock_scroll_at = None;
         self.tracking_mouse = false;
+        self.pointer_left_at = Some(Instant::now());
         self.pointer_over_content = false;
         // Re-entry at the same coordinates must run hit testing again.
         self.last_mouse_move = None;
@@ -805,7 +806,7 @@ impl DockState {
                 SetTimer(
                     self.hwnd as HWND,
                     TIMER_HIDE_DELAY,
-                    layout::AUTOHIDE_DELAY_MS as u32,
+                    self.settings.auto_hide_delay_ms(),
                     None,
                 );
             }
