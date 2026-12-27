@@ -505,6 +505,13 @@ fn scan_wifi_winrt() -> WifiScan {
     }
 }
 
+/// The networks Windows found in its last scan, read without scanning again, so
+/// a picker can show them at once while [`scan_wifi`] runs. Bands are unknown here.
+#[must_use]
+pub fn cached_wifi_networks() -> Vec<WifiNetwork> {
+    scan_wifi_wlanapi()
+}
+
 /// Scans every available Wi-Fi network once. Hidden networks (empty SSID)
 /// are kept as `hidden` rows, keyed by BSSID so distinct hidden APs do not
 /// collapse into one entry.

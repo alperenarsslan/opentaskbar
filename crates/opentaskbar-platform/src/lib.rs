@@ -18,6 +18,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod app_identity;
+pub mod bluetooth_audio;
 pub mod brightness;
 pub mod clipboard;
 pub mod clipboard_history;

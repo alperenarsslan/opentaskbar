@@ -434,6 +434,8 @@
     "QuickWiFiNameRequired": "Ağ adını girin.",
     "QuickWiFiNotInRange": "Ağ kapsama alanında değil.",
     "QuickWiFiTimedOut": "Ağ yanıt vermedi.",
+    "QuickWiFiConnecting": "Bağlanıyor…",
+    "QuickWiFiDisconnecting": "Bağlantı kesiliyor…",
     "QuickWiFiSignInUnsupported": "Oturum açmayı Windows’ta tamamlayın.",
     "QuickWiFiConnect": "Bağlan",
     "QuickWiFiSsidLabel": "Ağ adı (SSID)",

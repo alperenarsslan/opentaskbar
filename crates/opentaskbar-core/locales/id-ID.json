@@ -434,6 +434,8 @@
         "QuickWiFiNameRequired": "Masukkan nama jaringan.",
         "QuickWiFiNotInRange": "Jaringan di luar jangkauan.",
         "QuickWiFiTimedOut": "Jaringan tidak merespons.",
+        "QuickWiFiConnecting": "Menyambungkan…",
+        "QuickWiFiDisconnecting": "Memutuskan sambungan…",
         "QuickWiFiSignInUnsupported": "Selesaikan proses masuk di Windows.",
         "QuickWiFiConnect": "Hubungkan",
         "QuickWiFiSsidLabel": "Nama jaringan (SSID)",

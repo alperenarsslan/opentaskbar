@@ -258,6 +258,7 @@ fn run(mode: Mode) {
             glyph: telemetry::BluetoothDeviceKind::Headphones.fluent_glyph_u16(),
             device_type_key: "BluetoothTypeHeadphones",
             connected: true,
+            audio_address: None,
         });
         network.expanded_bluetooth = Some("Kulaklık".into());
         for (ssid, connected) in [("Stüdyo", true), ("Atölye", false)] {

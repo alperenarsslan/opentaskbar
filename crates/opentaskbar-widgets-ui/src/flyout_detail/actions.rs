@@ -7,6 +7,7 @@
 use super::calendar::{CalendarPage, FIRST_CELL, LAST_CELL};
 use super::spec::AnalyticsFlyoutView;
 use crate::*;
+use opentaskbar_platform::bluetooth_audio::{self, BluetoothAudioCommand};
 use opentaskbar_platform::quick_network;
 use opentaskbar_ui::flyout::{FlyoutButton, QuickTile};
 use std::borrow::Cow;
@@ -182,9 +183,16 @@ impl WidgetRuntime {
 /// Flyout click ID of the first row in the Keyboard Layout widget flyout.
 const KEYBOARD_ROW_BASE: u32 = 100;
 
-/// Cached Wi-Fi/Bluetooth lists are reused for this long before a silent
-/// background refresh. Reopening the picker inside the window is instant.
-const QUICK_NETWORK_CACHE_TTL: Duration = Duration::from_secs(60);
+/// While a Wi-Fi or Bluetooth list stays on screen, it is rescanned this often, so a
+/// hotspot that appears or a headset that connects shows up without reopening.
+const QUICK_LIST_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Which list of the network picker is on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuickList {
+    Wifi,
+    Bluetooth,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct QuickBluetoothRow {
@@ -193,6 +201,9 @@ struct QuickBluetoothRow {
     glyph: u16,
     device_type_key: &'static str,
     connected: bool,
+    /// Bluetooth address the Connect/Disconnect buttons act on; `None` for devices
+    /// without a Bluetooth audio driver, which only offer Windows Settings.
+    audio_address: Option<u64>,
 }
 
 const fn bluetooth_device_type_key(kind: telemetry::BluetoothDeviceKind) -> &'static str {
@@ -264,14 +275,29 @@ struct QuickNetworkSnapshot {
     wifi_hidden_ssid_value: String,
     refreshed: Option<Instant>,
     bluetooth_refreshed: Option<Instant>,
-    /// Radio state when the cached list was produced; a toggle invalidates it.
-    radios: (bool, bool),
+    /// A Bluetooth audio connect or disconnect still waiting for Windows to confirm it.
+    bluetooth_busy: Option<BluetoothBusy>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BluetoothBusy {
+    address: u64,
+    command: BluetoothAudioCommand,
 }
 
 struct QuickWifiStatus {
     /// Key of the row that was joined, like `expanded_wifi`.
     row: String,
     text: loc::Key,
+}
+
+impl QuickWifiStatus {
+    fn in_progress(&self) -> bool {
+        matches!(
+            self.text,
+            loc::Key::EmailConnecting | loc::Key::QuickWiFiDisconnecting
+        )
+    }
 }
 
 impl QuickNetworkSnapshot {
@@ -282,8 +308,16 @@ impl QuickNetworkSnapshot {
         self.wifi_password_target = None;
         self.wifi_password_value.clear();
         self.wifi_hidden_ssid_value.clear();
-        self.wifi_status
-            .take_if(|status| status.text != loc::Key::EmailConnecting);
+        self.wifi_status.take_if(|status| !status.in_progress());
+    }
+
+    /// After the radio was switched: ends a running join and shows no network as
+    /// connected until the next scan.
+    fn reset_wifi_connection(&mut self) {
+        next_quick_wifi_request();
+        self.wifi_status = None;
+        self.collapse_wifi();
+        mark_disconnected(&mut self.wifi);
     }
 
     fn toggle_wifi_row(&mut self, index: usize) {
@@ -320,17 +354,20 @@ impl QuickNetworkSnapshot {
         self.wifi_hidden_ssid_value = hidden_ssid.unwrap_or_default();
     }
 
-    fn store_wifi_scan(&mut self, scan: quick_network::WifiScan, radios: (bool, bool)) {
-        // The list can come back empty right after a join; keep the known one.
+    /// Returns whether the list on screen changed.
+    fn store_wifi_scan(&mut self, scan: quick_network::WifiScan) -> bool {
         let denied = scan.access == quick_network::WifiAccess::Denied;
-        if !scan.networks.is_empty() || denied || !radios.0 {
+        let mut changed = self.wifi_access_denied != denied;
+        // The list can come back empty right after a join; keep the known one.
+        if !scan.networks.is_empty() || denied {
+            changed |= self.wifi != scan.networks;
             self.wifi = scan.networks;
         }
         self.wifi_access_denied = denied;
         self.loading = false;
         self.scanned = true;
         self.refreshed = Some(Instant::now());
-        self.radios = radios;
+        changed
     }
 }
 
@@ -348,6 +385,7 @@ fn quick_network_snapshot() -> &'static Mutex<QuickNetworkSnapshot> {
 fn quick_bluetooth_rows(
     peers: Vec<quick_network::BluetoothPeer>,
     battery: &[telemetry::BluetoothBatteryDevice],
+    audio_devices: &HashMap<u64, bool>,
 ) -> Vec<QuickBluetoothRow> {
     peers
         .into_iter()
@@ -380,12 +418,18 @@ fn quick_bluetooth_rows(
             let live_battery = meta
                 .filter(|device| device.is_live())
                 .map(|device| device.percent.min(100) as u8);
+            let audio =
+                opentaskbar_platform::wireless_battery::bt_address_from_instance(&peer.instance_id)
+                    .and_then(|address| Some((address, *audio_devices.get(&address)?)));
             QuickBluetoothRow {
                 name: peer.name,
                 battery: live_battery,
                 glyph: kind.fluent_glyph_u16(),
                 device_type_key: bluetooth_device_type_key(kind),
-                connected: peer.connected || live_battery.is_some(),
+                // An audio device counts as connected while its audio is: its link can
+                // outlive the audio profiles, and its battery reading a disconnect.
+                connected: audio.map_or(peer.connected || live_battery.is_some(), |(_, on)| on),
+                audio_address: audio.map(|(address, _)| address),
             }
         })
         .collect()
@@ -435,83 +479,160 @@ fn note_quick_bluetooth_limit() {
     }
 }
 
+/// Rescans Wi-Fi on a worker thread unless a scan is already running, and
+/// repaints the picker when the list changed (or always, for a first scan).
+fn start_quick_wifi_scan(wifi_silent: bool) {
+    if QUICK_NETWORK_SCANNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("opentaskbar-quick-network".to_owned())
+        .spawn(move || {
+            show_cached_wifi_while_scanning();
+            let scan = loop {
+                let request = QUICK_WIFI_REQUEST.load(Ordering::Acquire);
+                let scan = quick_network::scan_wifi();
+                // A scan that overlapped a connect, disconnect or radio toggle
+                // describes the state before it.
+                if QUICK_WIFI_REQUEST.load(Ordering::Acquire) == request {
+                    break scan;
+                }
+            };
+            let (handle, changed) = {
+                let mut state = quick_network_snapshot()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (state.update.clone(), state.store_wifi_scan(scan))
+            };
+            QUICK_NETWORK_SCANNING.store(false, Ordering::SeqCst);
+            if let Some(update) = handle
+                && (changed || !wifi_silent)
+            {
+                update.notify();
+            }
+        });
+    if spawned.is_err() {
+        QUICK_NETWORK_SCANNING.store(false, Ordering::SeqCst);
+        let mut state = quick_network_snapshot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.loading = false;
+        if !wifi_silent {
+            state.message = Some(loc::t("QuickUnavailable").to_owned());
+        }
+    }
+}
+
+/// Fills an empty picker with the networks Windows already knows, so a first
+/// opening does not wait for a full scan, which can take several seconds.
+fn show_cached_wifi_while_scanning() {
+    if !quick_network_snapshot()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .wifi
+        .is_empty()
+    {
+        return;
+    }
+    let cached = quick_network::cached_wifi_networks();
+    if cached.is_empty() {
+        return;
+    }
+    let update = {
+        let mut state = quick_network_snapshot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.wifi.is_empty() {
+            return;
+        }
+        state.wifi = cached;
+        state.loading = false;
+        state.update.clone()
+    };
+    if let Some(update) = update {
+        update.notify();
+    }
+}
+
+/// Keeps `list` fresh while it is on screen: one quiet rescan every
+/// [`QUICK_LIST_REFRESH_INTERVAL`]. Ends when the flyout closes or when `view`
+/// moves past `generation`, which a flyout bumps as the list leaves the screen.
+fn keep_quick_list_fresh(
+    list: QuickList,
+    update: flyout::LiveUpdateHandle,
+    view: Arc<AtomicU64>,
+    generation: u64,
+    bt_live_battery: Vec<telemetry::BluetoothBatteryDevice>,
+) {
+    const CLOSE_CHECK: Duration = Duration::from_millis(250);
+    let on_screen = move || !update.is_closed() && view.load(Ordering::SeqCst) == generation;
+    let spawned = std::thread::Builder::new()
+        .name("opentaskbar-quick-list-refresh".to_owned())
+        .spawn(move || {
+            loop {
+                let due = Instant::now() + QUICK_LIST_REFRESH_INTERVAL;
+                while Instant::now() < due {
+                    if !on_screen() {
+                        return;
+                    }
+                    std::thread::sleep(CLOSE_CHECK);
+                }
+                if !on_screen() {
+                    return;
+                }
+                match list {
+                    // A scan would disturb a join, which refreshes the list itself.
+                    QuickList::Wifi if quick_wifi_changing() => {}
+                    QuickList::Wifi => start_quick_wifi_scan(true),
+                    QuickList::Bluetooth => {
+                        start_quick_bluetooth_scan(bt_live_battery.clone(), true);
+                    }
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        opentaskbar_core::log::warn(format!(
+            "Quick network: could not start the periodic refresh: {error}"
+        ));
+    }
+}
+
 fn start_quick_network_scan(
     update: flyout::LiveUpdateHandle,
-    wifi_on: bool,
-    bluetooth_on: bool,
     bt_live_battery: Vec<telemetry::BluetoothBatteryDevice>,
 ) {
     // Wi-Fi and Bluetooth scans run on separate supervised threads: a hung
     // Bluetooth enumeration must not block the Wi-Fi list (or wedge the
-    // scanning flag) forever.
-    let (start_wifi, start_bluetooth, wifi_silent, bluetooth_silent) = {
+    // scanning flag) forever. Both lists rescan on every opening, showing the
+    // cached rows meanwhile: a headset connects and a hotspot appears within seconds.
+    let (wifi_silent, bluetooth_silent) = {
         let mut state = quick_network_snapshot()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let radios_changed = state.radios != (wifi_on, bluetooth_on);
-        let wifi_stale = state
-            .refreshed
-            .is_none_or(|at| at.elapsed() >= QUICK_NETWORK_CACHE_TTL);
-        let bluetooth_stale = state
-            .bluetooth_refreshed
-            .is_none_or(|at| at.elapsed() >= QUICK_NETWORK_CACHE_TTL);
         state.update = Some(update);
         state.message = None;
         state.collapse_wifi();
-        let start_wifi = radios_changed || wifi_stale;
-        let start_bluetooth = radios_changed || bluetooth_stale;
-        if start_wifi && state.refreshed.is_none() {
+        if state.refreshed.is_none() {
             state.loading = true;
         }
-        if start_bluetooth && state.bluetooth_refreshed.is_none() {
+        if state.bluetooth_refreshed.is_none() {
             state.bluetooth_loading = true;
         }
         (
-            start_wifi,
-            start_bluetooth,
             state.refreshed.is_some(),
             state.bluetooth_refreshed.is_some(),
         )
     };
-    if start_wifi && !QUICK_NETWORK_SCANNING.swap(true, Ordering::SeqCst) {
-        let spawned = std::thread::Builder::new()
-            .name("opentaskbar-quick-network".to_owned())
-            .spawn(move || {
-                let scan = quick_network::scan_wifi();
-                let (handle, changed) = {
-                    let mut state = quick_network_snapshot()
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let changed = state.wifi != scan.networks
-                        || state.wifi_access_denied
-                            != (scan.access == quick_network::WifiAccess::Denied);
-                    state.wifi = scan.networks;
-                    state.wifi_access_denied = scan.access == quick_network::WifiAccess::Denied;
-                    state.loading = false;
-                    state.scanned = true;
-                    state.refreshed = Some(Instant::now());
-                    state.radios = (wifi_on, bluetooth_on);
-                    (state.update.clone(), changed)
-                };
-                QUICK_NETWORK_SCANNING.store(false, Ordering::SeqCst);
-                if let Some(update) = handle
-                    && (changed || !wifi_silent)
-                {
-                    update.notify();
-                }
-            });
-        if spawned.is_err() {
-            QUICK_NETWORK_SCANNING.store(false, Ordering::SeqCst);
-            let mut state = quick_network_snapshot()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.loading = false;
-            if !wifi_silent {
-                state.message = Some(loc::t(loc::Key::QuickUnavailable).to_owned());
-            }
-        }
-    }
-    if start_bluetooth && !QUICK_BLUETOOTH_SCANNING.swap(true, Ordering::SeqCst) {
+    start_quick_wifi_scan(wifi_silent);
+    start_quick_bluetooth_scan(bt_live_battery, bluetooth_silent);
+}
+
+/// Rescans the paired Bluetooth devices and their batteries on a supervised thread.
+fn start_quick_bluetooth_scan(
+    bt_live_battery: Vec<telemetry::BluetoothBatteryDevice>,
+    bluetooth_silent: bool,
+) {
+    if !QUICK_BLUETOOTH_SCANNING.swap(true, Ordering::SeqCst) {
         let spawned = std::thread::Builder::new()
             .name("opentaskbar-quick-bluetooth".to_owned())
             .spawn(move || {
@@ -537,8 +658,11 @@ fn start_quick_network_scan(
                                 &worker_cancel,
                                 &bt_live_battery,
                             );
-                            let rows =
-                                quick_bluetooth_rows(quick_network::bluetooth_peers(), &battery);
+                            let rows = quick_bluetooth_rows(
+                                quick_network::bluetooth_peers(),
+                                &battery,
+                                &bluetooth_audio::bluetooth_audio_devices(),
+                            );
                             let _ = tx.send(rows);
                         })
                         .ok()
@@ -563,7 +687,6 @@ fn start_quick_network_scan(
                     }
                     state.bluetooth_loading = false;
                     state.bluetooth_refreshed = Some(Instant::now());
-                    state.radios = (wifi_on, bluetooth_on);
                     (state.update.clone(), changed)
                 };
                 QUICK_BLUETOOTH_SCANNING.store(false, Ordering::SeqCst);
@@ -588,6 +711,16 @@ fn start_quick_network_scan(
 static QUICK_WIFI_REQUEST: AtomicU64 = AtomicU64::new(0);
 /// Held while the system is asked to join or leave, so requests cannot overlap.
 static QUICK_WIFI_TURN: Mutex<()> = Mutex::new(());
+
+/// Whether Windows is still carrying out a connect or disconnect.
+fn quick_wifi_changing() -> bool {
+    quick_network_snapshot()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .wifi_status
+        .as_ref()
+        .is_some_and(QuickWifiStatus::in_progress)
+}
 
 fn next_quick_wifi_request() -> u64 {
     QUICK_WIFI_REQUEST.fetch_add(1, Ordering::AcqRel) + 1
@@ -665,7 +798,7 @@ const fn quick_wifi_feedback(
 }
 
 /// Handles the inline Connect button of the open Wi-Fi row.
-fn quick_wifi_connect_clicked(update: &flyout::LiveUpdateHandle, radios: (bool, bool)) {
+fn quick_wifi_connect_clicked(update: &flyout::LiveUpdateHandle) {
     let mut state = quick_network_snapshot()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -693,7 +826,6 @@ fn quick_wifi_connect_clicked(update: &flyout::LiveUpdateHandle, radios: (bool, 
         password,
         hidden,
         update.clone(),
-        radios,
     );
 }
 
@@ -703,7 +835,6 @@ fn start_quick_wifi_connect(
     password: quick_network::WifiPassword,
     hidden: bool,
     update: flyout::LiveUpdateHandle,
-    radios: (bool, bool),
 ) {
     let request = {
         let mut state = quick_network_snapshot()
@@ -777,7 +908,7 @@ fn start_quick_wifi_connect(
                 let mut scan = quick_network::scan_wifi();
                 // The connection profile can lag behind a join that just ended.
                 mark_joined(&mut scan.networks, &joined);
-                refresh_quick_wifi(scan, radios, request);
+                refresh_quick_wifi(scan, request);
             }
         });
     if spawned.is_err() {
@@ -803,9 +934,15 @@ fn mark_joined(networks: &mut [quick_network::WifiNetwork], ssid: &str) {
     }
 }
 
+fn mark_disconnected(networks: &mut [quick_network::WifiNetwork]) {
+    for network in networks {
+        network.connected = false;
+    }
+}
+
 /// Stores a scan that followed `request` and repaints, unless a newer request
 /// has changed the connection since.
-fn refresh_quick_wifi(scan: quick_network::WifiScan, radios: (bool, bool), request: u64) {
+fn refresh_quick_wifi(scan: quick_network::WifiScan, request: u64) {
     let update = {
         let mut state = quick_network_snapshot()
             .lock()
@@ -813,7 +950,7 @@ fn refresh_quick_wifi(scan: quick_network::WifiScan, radios: (bool, bool), reque
         if QUICK_WIFI_REQUEST.load(Ordering::Acquire) != request {
             return;
         }
-        state.store_wifi_scan(scan, radios);
+        state.store_wifi_scan(scan);
         state.update.clone()
     };
     if let Some(update) = update {
@@ -821,7 +958,7 @@ fn refresh_quick_wifi(scan: quick_network::WifiScan, radios: (bool, bool), reque
     }
 }
 
-fn start_quick_wifi_disconnect(update: flyout::LiveUpdateHandle, radios: (bool, bool)) {
+fn start_quick_wifi_disconnect(update: flyout::LiveUpdateHandle) {
     let request = {
         let mut state = quick_network_snapshot()
             .lock()
@@ -829,12 +966,19 @@ fn start_quick_wifi_disconnect(update: flyout::LiveUpdateHandle, radios: (bool, 
         let request = next_quick_wifi_request();
         state.message = None;
         state.expanded_wifi = None;
-        state.wifi_status = None;
+        state.wifi_status = state
+            .wifi
+            .iter()
+            .find(|network| network.connected)
+            .map(|network| QuickWifiStatus {
+                row: network.ssid.clone(),
+                text: loc::Key::QuickWiFiDisconnecting,
+            });
         state.update = Some(update);
         drop(state);
         request
     };
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("opentaskbar-quick-wifi-disc".to_owned())
         .spawn(move || {
             let disconnected = {
@@ -846,21 +990,157 @@ fn start_quick_wifi_disconnect(update: flyout::LiveUpdateHandle, radios: (bool, 
                 }
                 quick_network::disconnect_wifi()
             };
-            let scan = quick_network::scan_wifi();
-            if !disconnected {
+            let update = {
                 let mut state = quick_network_snapshot()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if QUICK_WIFI_REQUEST.load(Ordering::Acquire) == request {
+                if QUICK_WIFI_REQUEST.load(Ordering::Acquire) != request {
+                    return;
+                }
+                state.wifi_status = None;
+                if disconnected {
+                    // Show the result now; the scan below brings the rest in line.
+                    mark_disconnected(&mut state.wifi);
+                } else {
                     state.message = Some(loc::t(loc::Key::QuickChangeFailed).to_owned());
                 }
+                state.update.clone()
+            };
+            if let Some(update) = update {
+                update.notify();
             }
-            refresh_quick_wifi(scan, radios, request);
-        })
-        .ok();
+            let mut scan = quick_network::scan_wifi();
+            if disconnected {
+                // The connection profile can lag behind a disconnect that just ended.
+                mark_disconnected(&mut scan.networks);
+            }
+            refresh_quick_wifi(scan, request);
+        });
+    if let Err(error) = spawned {
+        opentaskbar_core::log::warn(format!("Could not start the Wi-Fi change: {error}"));
+        let mut state = quick_network_snapshot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.wifi_status = None;
+        state.message = Some(loc::t(loc::Key::QuickUnavailable).to_owned());
+    }
 }
 
-const WIFI_REFRESH: u32 = 306;
+/// How long a Bluetooth audio connect or disconnect may take before it counts as failed.
+const BLUETOOTH_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the paired-device state is re-read while waiting for that change.
+const BLUETOOTH_COMMAND_POLL: Duration = Duration::from_millis(500);
+
+/// Asks the expanded Bluetooth audio device to connect or disconnect, shows the
+/// change on its row, and refreshes the list once Windows confirms it or gives up.
+fn start_quick_bluetooth_command(
+    command: BluetoothAudioCommand,
+    bt_live_battery: Vec<telemetry::BluetoothBatteryDevice>,
+    update: flyout::LiveUpdateHandle,
+) {
+    let busy = {
+        let mut state = quick_network_snapshot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let address = state
+            .bluetooth
+            .iter()
+            .find(|row| state.expanded_bluetooth.as_deref() == Some(row.name.as_str()))
+            .and_then(|row| row.audio_address);
+        let Some(address) = address.filter(|_| state.bluetooth_busy.is_none()) else {
+            return;
+        };
+        let busy = BluetoothBusy { address, command };
+        state.message = None;
+        state.expanded_bluetooth = None;
+        state.bluetooth_busy = Some(busy);
+        state.update = Some(update);
+        busy
+    };
+    let spawned = std::thread::Builder::new()
+        .name("opentaskbar-quick-bluetooth-connect".to_owned())
+        .spawn(move || {
+            let confirmed = bluetooth_command_confirmed(busy);
+            let update = {
+                let mut state = quick_network_snapshot()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.bluetooth_busy = None;
+                if !confirmed {
+                    state.message = Some(loc::t("QuickChangeFailed").to_owned());
+                }
+                state.update.clone()
+            };
+            if let Some(update) = update {
+                update.notify();
+            }
+            start_quick_bluetooth_scan(bt_live_battery, true);
+        });
+    if let Err(error) = spawned {
+        opentaskbar_core::log::warn(format!("Could not start the Bluetooth change: {error}"));
+        let mut state = quick_network_snapshot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.bluetooth_busy = None;
+        state.message = Some(loc::t("QuickUnavailable").to_owned());
+    }
+}
+
+/// Sends the request, then waits (bounded) until Windows reports the device in the
+/// requested state. `false` when the driver refused it or the state never changed.
+fn bluetooth_command_confirmed(busy: BluetoothBusy) -> bool {
+    if !bluetooth_audio::send_bluetooth_audio_command(busy.address, busy.command) {
+        return false;
+    }
+    let want_connected = busy.command == BluetoothAudioCommand::Connect;
+    let deadline = Instant::now() + BLUETOOTH_COMMAND_TIMEOUT;
+    loop {
+        let connected =
+            bluetooth_audio::bluetooth_audio_devices().get(&busy.address) == Some(&true);
+        if connected == want_connected {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(BLUETOOTH_COMMAND_POLL);
+    }
+}
+
+/// The row's subtitle: the running connect or disconnect, else the device type.
+fn bluetooth_row_detail(row: &QuickBluetoothRow, busy: Option<BluetoothBusy>) -> String {
+    match busy {
+        Some(busy) if row.audio_address == Some(busy.address) => loc::t(match busy.command {
+            BluetoothAudioCommand::Connect => "QuickWiFiConnecting",
+            BluetoothAudioCommand::Disconnect => "QuickWiFiDisconnecting",
+        })
+        .to_owned(),
+        _ => loc::t(row.device_type_key).to_owned(),
+    }
+}
+
+/// Buttons under an expanded Bluetooth row: Connect or Disconnect for audio devices,
+/// which Windows can switch on request, else only the way to Windows Settings.
+fn bluetooth_row_buttons(row: &QuickBluetoothRow, is_dark: bool) -> Vec<FlyoutButton> {
+    let accent = super::team_a_panels::gallery_tones(is_dark).accent;
+    if row.audio_address.is_none() {
+        return vec![
+            FlyoutButton::new(304, loc::t("QuickCancel"), false),
+            FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), true).with_tone(accent),
+        ];
+    }
+    let action = if row.connected {
+        FlyoutButton::new(307, loc::t("QuickDisconnect"), true)
+    } else {
+        FlyoutButton::new(306, loc::t("QuickWiFiConnect"), true)
+    };
+    vec![
+        FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), false),
+        action.with_tone(accent),
+    ]
+}
+
+const WIFI_REFRESH: u32 = 308;
 
 impl WidgetRuntime {
     fn retry_empty_wifi_scan(&self, update: &flyout::LiveUpdateHandle) {
@@ -880,7 +1160,7 @@ impl WidgetRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .devices
             .clone();
-        start_quick_network_scan(update.clone(), self.wifi_on, self.bluetooth_on, battery);
+        start_quick_network_scan(update.clone(), battery);
     }
 
     fn build_quick_network_spec(
@@ -1099,17 +1379,13 @@ impl WidgetRuntime {
                         name: peer.name.clone(),
                         battery: peer.battery,
                         glyph: peer.glyph,
-                        device_type: Some(loc::t(peer.device_type_key).to_owned()),
+                        device_type: Some(bluetooth_row_detail(peer, state.bluetooth_busy)),
                         connected: true,
                         expanded: is_expanded,
                     });
                     if is_expanded {
                         blocks.push(FlyoutBlock::Spacer(8.0));
-                        blocks.push(FlyoutBlock::ButtonBar(vec![
-                            FlyoutButton::new(304, loc::t(loc::Key::QuickCancel), false),
-                            FlyoutButton::new(302, loc::t(loc::Key::QuickBluetoothSettings), true)
-                                .with_tone(super::team_a_panels::gallery_tones(is_dark).accent),
-                        ]));
+                        blocks.push(FlyoutBlock::ButtonBar(bluetooth_row_buttons(peer, is_dark)));
                     }
                 }
             }
@@ -1128,17 +1404,13 @@ impl WidgetRuntime {
                         name: peer.name.clone(),
                         battery: None,
                         glyph: peer.glyph,
-                        device_type: Some(loc::t(peer.device_type_key).to_owned()),
+                        device_type: Some(bluetooth_row_detail(peer, state.bluetooth_busy)),
                         connected: false,
                         expanded: is_expanded,
                     });
                     if is_expanded {
                         blocks.push(FlyoutBlock::Spacer(8.0));
-                        blocks.push(FlyoutBlock::ButtonBar(vec![
-                            FlyoutButton::new(304, loc::t(loc::Key::QuickCancel), false),
-                            FlyoutButton::new(302, loc::t(loc::Key::QuickBluetoothSettings), true)
-                                .with_tone(super::team_a_panels::gallery_tones(is_dark).accent),
-                        ]));
+                        blocks.push(FlyoutBlock::ButtonBar(bluetooth_row_buttons(peer, is_dark)));
                     }
                 }
             }
@@ -4537,10 +4809,16 @@ impl WidgetRuntime {
                     |poisoned| poisoned.into_inner().devices.clone(),
                     |cache| cache.devices.clone(),
                 );
-                start_quick_network_scan(
+                start_quick_network_scan(update.clone(), bt_live_battery.clone());
+                // The picker shows its one list for as long as it is open.
+                keep_quick_list_fresh(
+                    match focus {
+                        NetworkPickerFocus::Wifi => QuickList::Wifi,
+                        NetworkPickerFocus::Bluetooth => QuickList::Bluetooth,
+                    },
                     update.clone(),
-                    self.wifi_on,
-                    self.bluetooth_on,
+                    Arc::new(AtomicU64::new(0)),
+                    0,
                     bt_live_battery,
                 );
                 let init = self.build_quick_network_spec(is_dark, focus, false);
@@ -4552,21 +4830,14 @@ impl WidgetRuntime {
                             let mut state = quick_network_snapshot()
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            next_quick_wifi_request();
-                            state.wifi_status = None;
-                            state.collapse_wifi();
+                            state.reset_wifi_connection();
                         }
                         if self.wifi_on {
                             let bt_live = self.bt_battery.lock().map_or_else(
                                 |p| p.into_inner().devices.clone(),
                                 |c| c.devices.clone(),
                             );
-                            start_quick_network_scan(
-                                connect_update.clone(),
-                                self.wifi_on,
-                                self.bluetooth_on,
-                                bt_live,
-                            );
+                            start_quick_network_scan(connect_update.clone(), bt_live);
                         }
                         LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
@@ -4583,12 +4854,7 @@ impl WidgetRuntime {
                                 |p| p.into_inner().devices.clone(),
                                 |c| c.devices.clone(),
                             );
-                            start_quick_network_scan(
-                                connect_update.clone(),
-                                self.wifi_on,
-                                self.bluetooth_on,
-                                bt_live,
-                            );
+                            start_quick_network_scan(connect_update.clone(), bt_live);
                         }
                         LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
@@ -4632,10 +4898,7 @@ impl WidgetRuntime {
                         LiveOutcome::Close
                     }
                     LiveEvent::Click(303) => {
-                        quick_wifi_connect_clicked(
-                            &connect_update,
-                            (self.wifi_on, self.bluetooth_on),
-                        );
+                        quick_wifi_connect_clicked(&connect_update);
                         LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::Click(304) => {
@@ -4649,10 +4912,20 @@ impl WidgetRuntime {
                         LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::Click(305) => {
-                        start_quick_wifi_disconnect(
-                            connect_update.clone(),
-                            (self.wifi_on, self.bluetooth_on),
-                        );
+                        start_quick_wifi_disconnect(connect_update.clone());
+                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
+                    }
+                    LiveEvent::Click(id @ (306 | 307)) => {
+                        let command = if id == 306 {
+                            BluetoothAudioCommand::Connect
+                        } else {
+                            BluetoothAudioCommand::Disconnect
+                        };
+                        let bt_live = self
+                            .bt_battery
+                            .lock()
+                            .map_or_else(|p| p.into_inner().devices.clone(), |c| c.devices.clone());
+                        start_quick_bluetooth_command(command, bt_live, connect_update.clone());
                         LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::TextCommit { id: 400, text } => {
@@ -4707,6 +4980,8 @@ impl WidgetRuntime {
                     quick_settings_panel(runtime, qs_settings, is_dark, mic_muted)
                 };
                 let mut mode = QsView::Home;
+                // Bumped on every entry to and exit from the Wi-Fi or Bluetooth view.
+                let list_view = Arc::new(AtomicU64::new(0));
                 let mut audio_picker: Option<bool> = None;
                 let init = build_qs_home(self, settings);
                 let qs_options = options.with_wheel_any_slider(0.05).with_background_events();
@@ -4770,10 +5045,12 @@ impl WidgetRuntime {
                                 |p| p.into_inner().devices.clone(),
                                 |c| c.devices.clone(),
                             );
-                            start_quick_network_scan(
+                            start_quick_network_scan(connect_update.clone(), bt_live.clone());
+                            keep_quick_list_fresh(
+                                QuickList::Wifi,
                                 connect_update.clone(),
-                                self.wifi_on,
-                                self.bluetooth_on,
+                                Arc::clone(&list_view),
+                                list_view.fetch_add(1, Ordering::SeqCst) + 1,
                                 bt_live,
                             );
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
@@ -4784,10 +5061,12 @@ impl WidgetRuntime {
                                 |p| p.into_inner().devices.clone(),
                                 |c| c.devices.clone(),
                             );
-                            start_quick_network_scan(
+                            start_quick_network_scan(connect_update.clone(), bt_live.clone());
+                            keep_quick_list_fresh(
+                                QuickList::Bluetooth,
                                 connect_update.clone(),
-                                self.wifi_on,
-                                self.bluetooth_on,
+                                Arc::clone(&list_view),
+                                list_view.fetch_add(1, Ordering::SeqCst) + 1,
                                 bt_live,
                             );
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
@@ -4885,15 +5164,15 @@ impl WidgetRuntime {
                         }
                         // Wi-Fi / Bluetooth detail view actions
                         (QsView::Wifi | QsView::Bluetooth, LiveEvent::Click(10)) => {
+                            // Ends the open list's periodic refresh.
+                            list_view.fetch_add(1, Ordering::SeqCst);
                             mode = QsView::Home;
                             LiveOutcome::Update(build_qs_home(self, settings))
                         }
                         (QsView::Wifi, LiveEvent::Click(1)) => {
                             self.toggle_radio("wifi");
                             if let Ok(mut state) = quick_network_snapshot().lock() {
-                                next_quick_wifi_request();
-                                state.wifi_status = None;
-                                state.collapse_wifi();
+                                state.reset_wifi_connection();
                             }
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
@@ -4944,10 +5223,7 @@ impl WidgetRuntime {
                             LiveOutcome::Close
                         }
                         (QsView::Wifi, LiveEvent::Click(303)) => {
-                            quick_wifi_connect_clicked(
-                                &connect_update,
-                                (self.wifi_on, self.bluetooth_on),
-                            );
+                            quick_wifi_connect_clicked(&connect_update);
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
                         (QsView::Wifi | QsView::Bluetooth, LiveEvent::Click(304)) => {
@@ -4958,10 +5234,20 @@ impl WidgetRuntime {
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
                         (QsView::Wifi, LiveEvent::Click(305)) => {
-                            start_quick_wifi_disconnect(
-                                connect_update.clone(),
-                                (self.wifi_on, self.bluetooth_on),
+                            start_quick_wifi_disconnect(connect_update.clone());
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (QsView::Bluetooth, LiveEvent::Click(id @ (306 | 307))) => {
+                            let command = if id == 306 {
+                                BluetoothAudioCommand::Connect
+                            } else {
+                                BluetoothAudioCommand::Disconnect
+                            };
+                            let bt_live = self.bt_battery.lock().map_or_else(
+                                |p| p.into_inner().devices.clone(),
+                                |c| c.devices.clone(),
                             );
+                            start_quick_bluetooth_command(command, bt_live, connect_update.clone());
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
                         (QsView::Wifi, LiveEvent::TextCommit { id: 400, text }) => {
@@ -5350,6 +5636,39 @@ mod quick_wifi_tests {
     }
 
     #[test]
+    fn a_disconnected_saved_network_offers_connect_again() {
+        let mut state = snapshot(vec![network("Home", WifiSignIn::Saved)]);
+        state.wifi[0].connected = true;
+        state.toggle_wifi_row(0);
+        state.wifi_status = Some(QuickWifiStatus {
+            row: "Home".to_owned(),
+            text: loc::Key::QuickWiFiDisconnecting,
+        });
+        state.collapse_wifi();
+        assert!(
+            state.wifi_status.is_some(),
+            "a running disconnect stays visible"
+        );
+
+        state.reset_wifi_connection();
+        assert!(state.wifi_status.is_none() && !state.wifi[0].connected);
+        state.toggle_wifi_row(0);
+        let runtime = WidgetRuntime {
+            wifi_on: true,
+            ..Default::default()
+        };
+        let connects = runtime
+            .network_picker_spec(&state, true, NetworkPickerFocus::Wifi, false)
+            .blocks
+            .iter()
+            .any(|block| {
+                matches!(block, FlyoutBlock::ButtonBar(buttons)
+                    if buttons.iter().any(|button| button.id == 303))
+            });
+        assert!(connects && state.wifi_password_target.is_none());
+    }
+
+    #[test]
     fn failed_join_reopens_its_prompt_without_stealing_another_row() {
         let mut state = snapshot(vec![
             network("Guest", WifiSignIn::Password),
@@ -5405,9 +5724,9 @@ mod quick_wifi_tests {
             networks: Vec::new(),
         };
         let mut state = snapshot(vec![network("Home", WifiSignIn::Saved)]);
-        state.store_wifi_scan(scan(quick_network::WifiAccess::Allowed), (true, false));
+        assert!(!state.store_wifi_scan(scan(quick_network::WifiAccess::Allowed)));
         assert_eq!(state.wifi.len(), 1);
-        state.store_wifi_scan(scan(quick_network::WifiAccess::Denied), (true, false));
+        assert!(state.store_wifi_scan(scan(quick_network::WifiAccess::Denied)));
         assert!(state.wifi.is_empty() && state.wifi_access_denied);
     }
 }
@@ -5440,6 +5759,7 @@ mod quick_bluetooth_tests {
         let rows = quick_bluetooth_rows(
             vec![peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0")],
             &[live_row("bt:AABBCCDDEEFF", "Completely Different Name", 77)],
+            &HashMap::new(),
         );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].battery, Some(77));
@@ -5453,8 +5773,70 @@ mod quick_bluetooth_tests {
         let rows = quick_bluetooth_rows(
             vec![peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0")],
             &[live_row("bt:112233445566", "Other Cans", 30)],
+            &HashMap::new(),
         );
         assert_eq!(rows[0].battery, None);
+    }
+
+    #[test]
+    fn only_bluetooth_audio_devices_offer_connect_and_disconnect() {
+        // The headset's audio is disconnected although Windows still reports its link.
+        let audio = HashMap::from([(0xAABB_CCDD_EEFF, false)]);
+        let rows = quick_bluetooth_rows(
+            vec![
+                peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0"),
+                peer("Travel Mouse", r"BTHLE\DEV_112233445566\7&1&0"),
+            ],
+            &[],
+            &audio,
+        );
+        assert_eq!(rows[0].audio_address, Some(0xAABB_CCDD_EEFF));
+        assert_eq!(rows[1].audio_address, None);
+
+        let ids = |row: &QuickBluetoothRow| -> Vec<u32> {
+            bluetooth_row_buttons(row, false)
+                .iter()
+                .map(|button| button.id)
+                .collect()
+        };
+        // Neither the device's link nor a battery reading left over from before the
+        // disconnect may keep the headset connected, or it would only offer Disconnect.
+        let after_disconnect = quick_bluetooth_rows(
+            vec![quick_network::BluetoothPeer {
+                connected: true,
+                ..peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0")
+            }],
+            &[live_row("bt:AABBCCDDEEFF", "Studio Cans", 80)],
+            &audio,
+        );
+        assert!(!after_disconnect[0].connected);
+        assert_eq!(ids(&after_disconnect[0]), [302, 306]);
+        let playing = quick_bluetooth_rows(
+            vec![peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0")],
+            &[],
+            &HashMap::from([(0xAABB_CCDD_EEFF, true)]),
+        );
+        assert!(playing[0].connected, "active audio means connected");
+
+        assert_eq!(
+            ids(&rows[0]),
+            [302, 306],
+            "a disconnected headset offers Connect"
+        );
+        let connected = QuickBluetoothRow {
+            connected: true,
+            ..rows[0].clone()
+        };
+        assert_eq!(
+            ids(&connected),
+            [302, 307],
+            "a connected headset offers Disconnect"
+        );
+        assert_eq!(
+            ids(&rows[1]),
+            [304, 302],
+            "other devices keep Windows Settings only"
+        );
     }
 
     #[test]
@@ -5464,6 +5846,7 @@ mod quick_bluetooth_tests {
         let rows = quick_bluetooth_rows(
             vec![peer("Buds Pro", r"BTHHFENUM\BthHFPAudio\8&3A2B&0&97")],
             &[live_row("bt-pnp:LEGACY", "Buds Pro Hands-Free AG", 55)],
+            &HashMap::new(),
         );
         assert_eq!(rows[0].battery, Some(55));
 
@@ -5471,6 +5854,7 @@ mod quick_bluetooth_tests {
         let rows = quick_bluetooth_rows(
             vec![peer("Car Kit", r"BTHHFENUM\BthHFPAudio\8&3A2B&0&97")],
             &[live_row("bt-pnp:LEGACY", "Buds Pro Hands-Free AG", 55)],
+            &HashMap::new(),
         );
         assert_eq!(rows[0].battery, None);
     }
@@ -5483,6 +5867,7 @@ mod quick_bluetooth_tests {
         let rows = quick_bluetooth_rows(
             vec![peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0")],
             &[stale],
+            &HashMap::new(),
         );
         // Unknown / disconnected stale rows must stay `None`, never `Some(0)`.
         assert_eq!(rows[0].battery, None);
@@ -5493,6 +5878,7 @@ mod quick_bluetooth_tests {
         let rows = quick_bluetooth_rows(
             vec![peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0")],
             &[stale_known],
+            &HashMap::new(),
         );
         assert_eq!(rows[0].battery, None);
 
@@ -5500,6 +5886,7 @@ mod quick_bluetooth_tests {
         let rows = quick_bluetooth_rows(
             vec![peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0")],
             &[live_row("bt:AABBCCDDEEFF", "Studio Cans", 0)],
+            &HashMap::new(),
         );
         assert_eq!(rows[0].battery, Some(0));
     }

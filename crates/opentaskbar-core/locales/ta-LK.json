@@ -434,6 +434,8 @@
         "QuickWiFiNameRequired": "நெட்வொர்க் பெயரை உள்ளிடவும்.",
         "QuickWiFiNotInRange": "நெட்வொர்க் வரம்பிற்கு வெளியே உள்ளது.",
         "QuickWiFiTimedOut": "நெட்வொர்க் பதிலளிக்கவில்லை.",
+        "QuickWiFiConnecting": "இணைக்கிறது…",
+        "QuickWiFiDisconnecting": "துண்டிக்கிறது…",
         "QuickWiFiSignInUnsupported": "Windows இல் உள்நுழைவை முடிக்கவும்.",
         "QuickWiFiConnect": "இணை",
         "QuickWiFiSsidLabel": "நெட்வொர்க் பெயர் (SSID)",

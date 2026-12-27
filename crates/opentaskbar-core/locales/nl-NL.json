@@ -434,6 +434,8 @@
     "QuickWiFiNameRequired": "Voer de netwerknaam in.",
     "QuickWiFiNotInRange": "Netwerk buiten bereik.",
     "QuickWiFiTimedOut": "Het netwerk reageerde niet.",
+    "QuickWiFiConnecting": "Verbinden…",
+    "QuickWiFiDisconnecting": "Verbinding verbreken…",
     "QuickWiFiSignInUnsupported": "Rond het aanmelden af in Windows.",
     "QuickWiFiConnect": "Verbinden",
     "QuickWiFiSsidLabel": "Netwerknaam (SSID)",

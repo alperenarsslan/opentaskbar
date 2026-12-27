@@ -434,6 +434,8 @@
     "QuickWiFiNameRequired": "네트워크 이름을 입력하세요.",
     "QuickWiFiNotInRange": "네트워크가 범위를 벗어났습니다.",
     "QuickWiFiTimedOut": "네트워크가 응답하지 않았습니다.",
+    "QuickWiFiConnecting": "연결하는 중…",
+    "QuickWiFiDisconnecting": "연결을 끊는 중…",
     "QuickWiFiSignInUnsupported": "Windows에서 로그인을 완료하세요.",
     "QuickWiFiConnect": "연결",
     "QuickWiFiSsidLabel": "네트워크 이름 (SSID)",

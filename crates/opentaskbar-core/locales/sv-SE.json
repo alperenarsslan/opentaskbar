@@ -434,6 +434,8 @@
         "QuickWiFiNameRequired": "Ange nätverksnamnet.",
         "QuickWiFiNotInRange": "Nätverket är utom räckhåll.",
         "QuickWiFiTimedOut": "Nätverket svarade inte.",
+        "QuickWiFiConnecting": "Ansluter…",
+        "QuickWiFiDisconnecting": "Kopplar från…",
         "QuickWiFiSignInUnsupported": "Slutför inloggningen i Windows.",
         "QuickWiFiConnect": "Anslut",
         "QuickWiFiSsidLabel": "Nätverksnamn (SSID)",

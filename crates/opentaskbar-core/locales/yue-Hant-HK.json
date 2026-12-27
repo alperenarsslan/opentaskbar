@@ -434,6 +434,8 @@
         "QuickWiFiNameRequired": "請輸入網絡名稱。",
         "QuickWiFiNotInRange": "網絡超出範圍。",
         "QuickWiFiTimedOut": "網絡冇回應。",
+        "QuickWiFiConnecting": "連線緊…",
+        "QuickWiFiDisconnecting": "中斷連線緊…",
         "QuickWiFiSignInUnsupported": "請喺 Windows 完成登入。",
         "QuickWiFiConnect": "連接",
         "QuickWiFiSsidLabel": "網絡名稱 (SSID)",

@@ -434,6 +434,8 @@
     "QuickWiFiNameRequired": "Saisissez le nom du réseau.",
     "QuickWiFiNotInRange": "Réseau hors de portée.",
     "QuickWiFiTimedOut": "Le réseau n’a pas répondu.",
+    "QuickWiFiConnecting": "Connexion…",
+    "QuickWiFiDisconnecting": "Déconnexion…",
     "QuickWiFiSignInUnsupported": "Terminez la connexion dans Windows.",
     "QuickWiFiConnect": "Connecter",
     "QuickWiFiSsidLabel": "Nom du réseau (SSID)",

@@ -434,6 +434,8 @@
         "QuickWiFiNameRequired": "ජාල නම ඇතුළත් කරන්න.",
         "QuickWiFiNotInRange": "ජාලය පරාසයෙන් පිටතයි.",
         "QuickWiFiTimedOut": "ජාලය ප්‍රතිචාර නොදැක්වීය.",
+        "QuickWiFiConnecting": "සම්බන්ධ වෙමින්…",
+        "QuickWiFiDisconnecting": "විසන්ධි වෙමින්…",
         "QuickWiFiSignInUnsupported": "Windows හි පුරනය වීම අවසන් කරන්න.",
         "QuickWiFiConnect": "සම්බන්ධ කරන්න",
         "QuickWiFiSsidLabel": "ජාල නම (SSID)",

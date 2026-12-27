@@ -434,6 +434,8 @@
         "QuickWiFiNameRequired": "Въведете името на мрежата.",
         "QuickWiFiNotInRange": "Мрежата е извън обхват.",
         "QuickWiFiTimedOut": "Мрежата не отговори.",
+        "QuickWiFiConnecting": "Свързване…",
+        "QuickWiFiDisconnecting": "Прекъсване на връзката…",
         "QuickWiFiSignInUnsupported": "Завършете влизането чрез Windows.",
         "QuickWiFiConnect": "Свържи",
         "QuickWiFiSsidLabel": "Име на мрежата (SSID)",

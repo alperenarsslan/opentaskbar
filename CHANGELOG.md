@@ -47,6 +47,7 @@ gated against it by `cargo xtask gate version`.
 - Connecting to a Wi-Fi network from the dock now works for networks with a password, networks already saved on this PC, encrypted networks without a password and hidden networks.
 - The network row shows that a connection is being made and, if it fails, why: wrong password, out of range, no response, missing location permission or a sign-in only the system can complete.
 - A network joined while a wired connection is active is shown as connected.
+- The Wi-Fi and Bluetooth lists open with the networks Windows already knows, refresh while they are open, and connect or disconnect Bluetooth headphones and speakers.
 - An attempt ends after about a minute and stops at once when you pick another network or disconnect. A failed attempt leaves your saved networks as they were.
 - The Wi-Fi password field can show the password, warns about Caps Lock, connects with `Enter` and supports `Ctrl + A`, `Ctrl + V` and `Ctrl + Backspace`.
 

@@ -434,6 +434,8 @@
         "QuickWiFiNameRequired": "Unesite naziv mreže.",
         "QuickWiFiNotInRange": "Mreža je van dometa.",
         "QuickWiFiTimedOut": "Mreža nije odgovorila.",
+        "QuickWiFiConnecting": "Povezivanje…",
+        "QuickWiFiDisconnecting": "Prekidanje veze…",
         "QuickWiFiSignInUnsupported": "Dovršite prijavljivanje u sistemu Windows.",
         "QuickWiFiConnect": "Poveži",
         "QuickWiFiSsidLabel": "Naziv mreže (SSID)",

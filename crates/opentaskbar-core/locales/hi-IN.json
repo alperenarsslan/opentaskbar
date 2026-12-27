@@ -434,6 +434,8 @@
         "QuickWiFiNameRequired": "नेटवर्क का नाम दर्ज करें।",
         "QuickWiFiNotInRange": "नेटवर्क सीमा में नहीं है।",
         "QuickWiFiTimedOut": "नेटवर्क ने जवाब नहीं दिया।",
+        "QuickWiFiConnecting": "कनेक्ट हो रहा है…",
+        "QuickWiFiDisconnecting": "डिस्कनेक्ट हो रहा है…",
         "QuickWiFiSignInUnsupported": "Windows में साइन इन पूरा करें।",
         "QuickWiFiConnect": "कनेक्ट करें",
         "QuickWiFiSsidLabel": "नेटवर्क नाम (SSID)",

@@ -434,6 +434,8 @@
     "QuickWiFiNameRequired": "Введіть назву мережі.",
     "QuickWiFiNotInRange": "Мережа поза зоною дії.",
     "QuickWiFiTimedOut": "Мережа не відповіла.",
+    "QuickWiFiConnecting": "Підключення…",
+    "QuickWiFiDisconnecting": "Відключення…",
     "QuickWiFiSignInUnsupported": "Завершіть вхід через Windows.",
     "QuickWiFiConnect": "Підключити",
     "QuickWiFiSsidLabel": "Назва мережі (SSID)",

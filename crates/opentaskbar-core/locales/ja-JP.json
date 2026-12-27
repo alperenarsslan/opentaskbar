@@ -434,6 +434,8 @@
     "QuickWiFiNameRequired": "ネットワーク名を入力してください。",
     "QuickWiFiNotInRange": "ネットワークが圏外です。",
     "QuickWiFiTimedOut": "ネットワークが応答しませんでした。",
+    "QuickWiFiConnecting": "接続しています…",
+    "QuickWiFiDisconnecting": "切断しています…",
     "QuickWiFiSignInUnsupported": "Windows でサインインを完了してください。",
     "QuickWiFiConnect": "接続",
     "QuickWiFiSsidLabel": "ネットワーク名 (SSID)",
