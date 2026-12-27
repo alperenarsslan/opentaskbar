@@ -350,6 +350,10 @@ unsafe extern "system" fn dock_wnd_proc(
         tray::finish_window_activation(hwnd as usize, wparam);
         return 0;
     }
+    if msg == WM_APP_START_PANEL && !DockWndProcGuard::is_entered(hwnd as usize) {
+        crate::dock::start_panel::run(hwnd as usize);
+        return 0;
+    }
     let Some(_guard) = DockWndProcGuard::try_enter(hwnd as usize) else {
         // A nested dispatch cannot borrow DockState. Stop the hook immediately
         // and let the owner unwind before clearing the rest of the gesture.
@@ -521,6 +525,10 @@ unsafe extern "system" fn dock_wnd_proc(
         }
         if msg == WM_APP_NATIVE_BAR || work_area_changed(msg, wparam) {
             defer_dock_message(hwnd as usize, WM_APP_NATIVE_BAR, 0);
+        }
+        if msg == WM_APP_START_PANEL {
+            defer_dock_message(hwnd as usize, msg, 0);
+            return 0;
         }
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };

@@ -19,6 +19,8 @@ pub struct HitTarget {
     pub(crate) is_seek: bool,
     /// C2 `TextInput`: click focuses an in-place editor.
     pub(crate) is_text: bool,
+    /// The app icon of the target grows while the pointer is over it.
+    pub(crate) grows_icon: bool,
     /// Nested overlay button inside a larger card (e.g. per-card hide action);
     /// hit-tested before regular content targets while preserving Tab order.
     pub(crate) overlay: bool,
@@ -30,6 +32,10 @@ pub struct HitTarget {
 }
 
 impl HitTarget {
+    /// The target has a hover intensity in `FlyoutState::hover_t`.
+    pub(crate) const fn animates_hover(&self) -> bool {
+        self.is_slider || self.grows_icon
+    }
     pub(crate) const fn in_image_strip(&self) -> bool {
         matches!(self.space, TargetSpace::ImageStrip)
     }
@@ -43,6 +49,7 @@ impl HitTarget {
             is_slider: false,
             is_seek: false,
             is_text: false,
+            grows_icon: false,
             overlay: false,
             drag_group: None,
             space: TargetSpace::Content,
@@ -77,6 +84,7 @@ impl HitTarget {
             is_slider: true,
             is_seek,
             is_text: false,
+            grows_icon: false,
             overlay: false,
             drag_group: None,
             space: TargetSpace::Content,
@@ -90,6 +98,7 @@ impl HitTarget {
             is_slider: false,
             is_seek: false,
             is_text: true,
+            grows_icon: false,
             overlay: false,
             drag_group: None,
             space: TargetSpace::Content,
@@ -572,6 +581,21 @@ pub fn slider_ratio_at(x: f32, width: f32, radius: f32) -> f32 {
         radius,
         crate::direction::SliderDirectionPolicy::LocaleInline,
     )
+}
+
+/// Share by which a fully hovered app icon grows.
+const ICON_HOVER_GROWTH: f32 = 0.2;
+
+/// Square of an app icon of `size` around `(center_x, center_y)` at hover intensity `hot_t`.
+pub(crate) fn hovered_icon_rect(center_x: f32, center_y: f32, size: f32, hot_t: f32) -> [f32; 4] {
+    let rest = 1.0 - hot_t.clamp(0.0, 1.0);
+    let half = size * 0.5 * (1.0 + ICON_HOVER_GROWTH * (1.0 - rest * rest));
+    [
+        center_x - half,
+        center_y - half,
+        center_x + half,
+        center_y + half,
+    ]
 }
 
 /// Physical resting thumb radius used for slider hit-testing (see [`thumb_geometry`]).
@@ -2719,6 +2743,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     let rect = rect_i32(left, top, left + tile_w, top + tile_h);
                     targets.push(HitTarget {
                         drag_group,
+                        grows_icon: true,
                         ..HitTarget::click(tile.id, rect)
                     });
                 }
@@ -2973,12 +2998,14 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 };
             }
             FlyoutBlock::MiniProgressBar { .. } => y += s(18.0),
-            FlyoutBlock::ActionRow { id, subtitle, .. } => {
+            FlyoutBlock::ActionRow {
+                id, subtitle, icon, ..
+            } => {
                 let h = if subtitle.is_some() { s(42.0) } else { s(34.0) };
-                targets.push(HitTarget::click(
-                    *id,
-                    rect_i32(pad, y, pad + content_w, y + h),
-                ));
+                targets.push(HitTarget {
+                    grows_icon: icon.is_some() && filter_list(spec).is_some(),
+                    ..HitTarget::click(*id, rect_i32(pad, y, pad + content_w, y + h))
+                });
                 y += h + s(4.0);
             }
             FlyoutBlock::QuoteRow { id, pin_id, .. } => {

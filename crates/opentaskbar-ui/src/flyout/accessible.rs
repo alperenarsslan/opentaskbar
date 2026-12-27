@@ -9,11 +9,11 @@
 //! The children paint nothing and are
 //! transparent to hit-testing: the flyout keeps all drawing, pointer and
 //! keyboard handling.
-use super::model::{FlyoutTargetKey, flyout_target_id, flyout_target_key};
+use super::model::{FlyoutTargetKey, flyout_target_id, flyout_targets};
 use crate::flyout::*;
 use opentaskbar_core::i18n as loc;
 use opentaskbar_platform::win32_helpers::set_window_long_ptr;
-use std::borrow::Cow;
+use std::collections::HashMap;
 use windows_sys::Win32::Graphics::Gdi::ValidateRect;
 use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -62,8 +62,16 @@ pub(crate) fn mirrors_targets(tag: &str, spec: &FlyoutSpec) -> bool {
 }
 
 /// Accessible name of the target `id`, or `None` when it gets no element.
+#[cfg(test)]
 pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
-    spec.blocks.iter().find_map(|block| match block {
+    spec.blocks
+        .iter()
+        .find_map(|block| block_target_name(block, id))
+}
+
+/// Accessible name that `block` gives its target `id`.
+fn block_target_name(block: &FlyoutBlock, id: u32) -> Option<&str> {
+    match block {
         FlyoutBlock::ScreenTimePanel(panel) => {
             if id >= SCREEN_TIME_ROW_BASE {
                 panel
@@ -137,31 +145,77 @@ pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
         } if *field == id => Some(label),
         FlyoutBlock::PowerModePanel(panel) => panel.accessible_name_for(id),
         _ => None,
-    })
+    }
 }
 
-/// Name of target `id` for the screen-reader bridge: the borrowed block name,
-/// plus owned names whose label comes from the catalog. `accessible_name`
-/// stays borrowed for its callers; the edit glyph is the only owned case.
-fn element_name(spec: &FlyoutSpec, id: u32) -> Option<Cow<'_, str>> {
-    if let Some(name) = accessible_name(spec, id) {
-        return Some(Cow::Borrowed(name));
-    }
-    spec.blocks.iter().find_map(|block| match block {
+/// Name of target `id` for the screen-reader bridge: the block's own name, or the
+/// catalog label of the edit glyph.
+fn element_name(block: &FlyoutBlock, id: u32) -> Option<&str> {
+    block_target_name(block, id).or_else(|| match block {
         FlyoutBlock::EditableTitle { edit_id, .. } if *edit_id == id => {
-            Some(Cow::Borrowed(loc::t(loc::Key::Edit)))
+            Some(loc::t(loc::Key::Edit))
         }
         _ => None,
     })
 }
 
-fn element_key(spec: &FlyoutSpec, id: u32) -> Option<FlyoutTargetKey<&str>> {
-    if let Some(panel) = power_mode_panel(spec) {
-        return panel
-            .accessible_name_for(id)
-            .map(|_| FlyoutTargetKey::action(id));
+/// One target that gets a child window.
+pub(crate) struct Element<'a> {
+    pub(crate) id: u32,
+    key: FlyoutTargetKey<&'a str>,
+    pub(crate) name: &'a str,
+    pub(crate) rect: (i32, i32, i32, i32),
+}
+
+/// The named targets of `spec`. Runs on every repaint, so a long list is walked once
+/// instead of once per row.
+pub(crate) fn elements<'a>(
+    spec: &'a FlyoutSpec,
+    targets: &[HitTarget],
+    scroll_of: impl Fn(&HitTarget) -> i32,
+) -> Vec<Element<'a>> {
+    let power_panel = power_mode_panel(spec);
+    let mut keys = HashMap::new();
+    if power_panel.is_none() {
+        for (id, key) in flyout_targets(spec) {
+            keys.entry(id).or_insert(key);
+        }
     }
-    flyout_target_key(spec, id)
+    // Targets follow the order of their blocks, so the block that named the previous
+    // target, or one soon after it, names the next.
+    let mut last_block = 0;
+    targets
+        .iter()
+        .filter_map(|target| {
+            let id = target.id;
+            let key = match power_panel {
+                Some(panel) => panel
+                    .accessible_name_for(id)
+                    .map(|_| FlyoutTargetKey::action(id))?,
+                None => *keys.get(&id)?,
+            };
+            let (passed, ahead) = spec.blocks.split_at(last_block);
+            let (offset, name) = ahead
+                .iter()
+                .chain(passed)
+                .enumerate()
+                .find_map(|(offset, block)| Some((offset, element_name(block, id)?)))?;
+            last_block = (last_block + offset) % spec.blocks.len();
+            let rc = target.rect;
+            let rect = (
+                rc.left,
+                rc.top - scroll_of(target),
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+            );
+            Some(Element {
+                id,
+                key,
+                name,
+                rect,
+            })
+        })
+        .collect()
 }
 
 fn element_id(spec: &FlyoutSpec, key: FlyoutTargetKey<&str>) -> Option<u32> {
@@ -180,8 +234,8 @@ impl AccessibleItems {
         element_id(spec, item.key.as_key())
     }
 
-    /// Brings the child windows in line with the painted targets. Does nothing,
-    /// and allocates nothing, while names and positions are unchanged.
+    /// Brings the child windows in line with the painted targets. Leaves them alone
+    /// while names and positions are unchanged.
     pub(crate) fn sync(
         &mut self,
         hwnd: HWND,
@@ -189,50 +243,37 @@ impl AccessibleItems {
         targets: &[HitTarget],
         scroll_of: impl Fn(&HitTarget) -> i32,
     ) {
-        let wanted = || {
-            targets.iter().filter_map(|target| {
-                let name = element_name(spec, target.id)?;
-                let key = element_key(spec, target.id)?;
-                let scroll = scroll_of(target);
-                let rc = target.rect;
-                Some((
-                    target.id,
-                    key,
-                    name,
-                    (
-                        rc.left,
-                        rc.top - scroll,
-                        rc.right - rc.left,
-                        rc.bottom - rc.top,
-                    ),
-                ))
-            })
-        };
-        let unchanged = wanted().count() == self.items.len()
-            && wanted()
-                .zip(&self.items)
-                .all(|((id, key, name, rect), item)| {
-                    id == item.id
-                        && key == item.key.as_key()
-                        && name.as_ref() == item.name.as_str()
-                        && rect == item.rect
-                });
+        let wanted = elements(spec, targets, scroll_of);
+        let unchanged = wanted.len() == self.items.len()
+            && wanted.iter().zip(&self.items).all(|(element, item)| {
+                element.id == item.id
+                    && element.key == item.key.as_key()
+                    && element.name == item.name
+                    && element.rect == item.rect
+            });
         if unchanged {
             return;
         }
         let mut previous = std::mem::take(&mut self.items);
-        for (id, key, name, rect) in wanted() {
+        for Element {
+            id,
+            key,
+            name,
+            rect,
+        } in wanted
+        {
+            // Keeps the order: in an unchanged list every match is the first item.
             let reused = previous
                 .iter()
                 .position(|item| item.key.as_key() == key)
-                .map(|index| previous.swap_remove(index));
-            let text = wide(name.as_ref());
+                .map(|index| previous.remove(index));
+            let text = wide(name);
             let (child, token) = if let Some(item) = reused {
                 let child = item.hwnd as HWND;
                 // SAFETY: `child` is a live child of this thread's flyout window and
                 // `text` is NUL-terminated for the duration of the calls.
                 unsafe {
-                    if item.name.as_str() != name.as_ref() {
+                    if item.name != name {
                         SetWindowTextW(child, text.as_ptr());
                     }
                     if item.id != id {
@@ -290,7 +331,7 @@ impl AccessibleItems {
                 token,
                 key: key.to_owned_key(),
                 id,
-                name: name.into_owned(),
+                name: name.to_owned(),
                 rect,
                 hwnd: child as usize,
             });

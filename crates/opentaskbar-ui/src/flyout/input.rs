@@ -60,6 +60,19 @@ fn advance_slider(
     (next != current, next != f32::from(hot))
 }
 
+/// Whether an app icon grows. A pressed one goes back to its resting size, as on the dock.
+const fn icon_grows(animations: bool, hovered: bool, pressed: bool) -> bool {
+    animations && hovered && !pressed
+}
+
+#[test]
+fn an_icon_grows_only_with_animations_and_while_not_pressed() {
+    assert!(icon_grows(true, true, false));
+    assert!(!icon_grows(true, true, true));
+    assert!(!icon_grows(true, false, false));
+    assert!(!icon_grows(false, true, false));
+}
+
 /// Minimum interval between consecutive non-seek slider dispatches during
 /// pointer dragging so high-polling-rate mice (1000–4000 Hz) never flood
 /// synchronous audio/brightness COM backends.
@@ -508,8 +521,9 @@ impl FlyoutState<'_> {
         )
     }
 
-    fn step_hover_animation(&mut self, now: Instant, snap: bool) {
-        let ms = if !snap && FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed) {
+    pub(super) fn step_hover_animation(&mut self, now: Instant, snap: bool) {
+        let animations = FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed);
+        let ms = if !snap && animations {
             opentaskbar_design::tokens::MotionTokens::HOVER_MS
         } else {
             0
@@ -519,22 +533,30 @@ impl FlyoutState<'_> {
             .as_secs_f32()
             * 1000.0;
         self.hover_frame = now;
-        // Prune ids that are no longer slider targets (spec changed, row scrolled away).
-        self.hover_t
-            .retain(|id, _| self.targets.iter().any(|t| t.is_slider && t.id == *id));
+        // Prune ids that are no longer hover targets (spec changed, row scrolled away).
+        self.hover_t.retain(|id, _| {
+            self.targets
+                .iter()
+                .any(|t| t.animates_hover() && t.id == *id)
+        });
         let dragging = self.dragging_slider;
         let mut changed = false;
         self.hover_anim = false;
         for (index, target) in self.targets.iter().enumerate() {
             let id = target.id;
-            if !target.is_slider {
+            if !target.animates_hover() {
                 continue;
             }
-            let hot = self.hovered_id == Some(id) || dragging.is_some_and(|(sid, _, _)| sid == id);
+            let hovered = self.hovered_id == Some(id);
+            let hot = if target.grows_icon {
+                icon_grows(animations, hovered, self.pressed_id == Some(id))
+            } else {
+                hovered || dragging.is_some_and(|(sid, _, _)| sid == id)
+            };
             if (!hot && !self.hover_t.contains_key(&id))
                 || self.targets[..index]
                     .iter()
-                    .any(|t| t.is_slider && t.id == id)
+                    .any(|t| t.animates_hover() && t.id == id)
             {
                 continue;
             }
@@ -1024,6 +1046,7 @@ impl FlyoutState<'_> {
     pub(crate) fn scroll_vertical_to(&mut self, target: i32) {
         if self.keyboard_navigation {
             self.hovered_id = None;
+            self.sync_hover_animation();
         }
         if !FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed) {
             self.scroll_y = target;
@@ -1891,7 +1914,7 @@ impl FlyoutState<'_> {
             unsafe {
                 KillTimer(self.hwnd, TIMER_ANIM);
             }
-            self.done.store(true, Ordering::Release);
+            self.finish_close();
             return;
         }
         self.animating = true;
@@ -1903,9 +1926,25 @@ impl FlyoutState<'_> {
         unsafe {
             if SetTimer(self.hwnd, TIMER_ANIM, flyout_anim_interval_ms(), None) == 0 {
                 self.animating = false;
-                self.done.store(true, Ordering::Release);
+                self.finish_close();
             }
         }
+    }
+
+    /// Ends the modal loop. A popup that was opened meanwhile runs a loop of its own inside it,
+    /// so the window goes now instead of waiting for its teardown. The foreground window stays:
+    /// the teardown hands its focus back.
+    fn finish_close(&self) {
+        // SAFETY: the flyout HWND belongs to this thread.
+        unsafe {
+            if GetForegroundWindow() != self.hwnd {
+                ShowWindow(
+                    self.hwnd,
+                    windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+        }
+        self.done.store(true, Ordering::Release);
     }
 
     pub(crate) fn sync_dismiss_timer(&self) {
@@ -2056,7 +2095,7 @@ impl FlyoutState<'_> {
         if finished {
             self.animating = false;
             if self.closing {
-                self.done.store(true, Ordering::Release);
+                self.finish_close();
             }
         }
     }
@@ -2079,8 +2118,9 @@ impl FlyoutState<'_> {
 
     fn sync_accessible(&mut self) {
         let mut accessible = std::mem::take(&mut self.accessible);
+        let pinned = self.pinned_heights();
         accessible.sync(self.hwnd, &self.spec, &self.targets, |target| {
-            self.target_scroll(target)
+            self.target_scroll_with(pinned, target)
         });
         self.accessible = accessible;
     }
@@ -2099,7 +2139,11 @@ impl FlyoutState<'_> {
 
     /// Scroll offset a laid-out target is painted with.
     pub(crate) fn target_scroll(&self, target: &HitTarget) -> i32 {
-        let pinned = self.pinned_heights();
+        self.target_scroll_with(self.pinned_heights(), target)
+    }
+
+    /// `target_scroll` for many targets: measuring the pinned blocks walks the whole list.
+    fn target_scroll_with(&self, pinned: PinnedHeights, target: &HitTarget) -> i32 {
         let y = target.rect.top - self.content_top_px;
         if target.in_header() || y < pinned.above {
             0
@@ -2279,6 +2323,7 @@ impl FlyoutState<'_> {
         }
         if let Some(target) = self.hit_at(x, y) {
             self.pressed_id = Some(target.id);
+            self.sync_hover_animation();
             self.sync_screen_time_interaction();
             self.sync_power_mode_interaction();
             self.sync_wireless_battery_interaction();
@@ -2406,7 +2451,7 @@ impl FlyoutState<'_> {
             self.sync_wireless_battery_interaction();
         }
         if (changed && !self.hover_t.is_empty())
-            || hit.is_some_and(|t| t.is_slider && self.hover_t.get(&t.id) != Some(&1.0))
+            || hit.is_some_and(|t| t.animates_hover() && self.hover_t.get(&t.id) != Some(&1.0))
         {
             self.sync_hover_animation();
         }
@@ -2432,6 +2477,7 @@ impl FlyoutState<'_> {
     pub(crate) fn handle_lbutton_up(&mut self, x: i32, y: i32) {
         let pressed = self.pressed_id.take();
         if pressed.is_some() {
+            self.sync_hover_animation();
             self.sync_power_mode_interaction();
             self.sync_screen_time_interaction();
             self.sync_wireless_battery_interaction();
@@ -3269,6 +3315,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
             if state.pressed_id.take().is_some() {
+                state.sync_hover_animation();
                 state.sync_screen_time_interaction();
                 state.sync_power_mode_interaction();
                 state.sync_wireless_battery_interaction();

@@ -1894,8 +1894,11 @@ pub struct DockState {
     pub(crate) hover_flyout_pending: Option<String>,
     /// A flyout owns the UI thread; hover must not arm/open a second one.
     pub(crate) hover_flyout_open: bool,
-    /// The flyout that is open is the dock's Start menu.
+    /// The dock's Start menu is open. Unlike other flyouts it does not hold this state, so the
+    /// dock keeps running behind it.
     pub(crate) start_panel_open: bool,
+    /// The Start menu to open once this state is released.
+    pub(crate) start_panel_session: Option<Box<super::start_panel::Session>>,
     /// Widget whose pointer capture must be released on `WM_LBUTTONUP`.
     pub(crate) hover_capture_id: Option<String>,
     pub(crate) hovered_scroll: Option<bool>,
@@ -2774,6 +2777,7 @@ impl DockState {
             hover_flyout_pending: None,
             hover_flyout_open: false,
             start_panel_open: false,
+            start_panel_session: None,
             hover_capture_id: None,
             hovered_scroll: None,
             hovered_resize: None,

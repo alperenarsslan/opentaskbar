@@ -2428,7 +2428,9 @@ fn clipboard_list_caps_only_the_text_rows_at_each_scale() {
 
 mod filter_panel {
     use super::super::render::offscreen_state;
-    use super::super::{AppTile, VK_DOWN, VK_RIGHT, VK_UP, directional_target, filter_input};
+    use super::super::{
+        AppTile, FlyoutState, VK_DOWN, VK_RIGHT, VK_UP, directional_target, filter_input,
+    };
     use super::*;
 
     const SEARCH_ID: u32 = 1;
@@ -2476,6 +2478,61 @@ mod filter_panel {
             width_dips: 420.0,
             blocks,
         }
+    }
+
+    #[test]
+    fn an_app_icon_grows_under_the_pointer_and_shrinks_when_pressed() {
+        const TILE: u32 = 51;
+        let mut stay_open = |_: LiveEvent| LiveOutcome::KeepOpen;
+        let mut state = offscreen_state(&panel(0), true, 1.0, None, None);
+        state.on_live = Some(&mut stay_open);
+        let center = |state: &FlyoutState<'_>, id| {
+            let rect = state
+                .targets
+                .iter()
+                .find(|t| t.id == id)
+                .expect("tile")
+                .rect;
+            (
+                rect.left.midpoint(rect.right),
+                rect.top.midpoint(rect.bottom),
+            )
+        };
+        let settle = |state: &mut FlyoutState<'_>| {
+            state.step_hover_animation(Instant::now() + Duration::from_secs(1), false);
+        };
+        let (x, y) = center(&state, TILE);
+
+        state.handle_mouse_move(x, y);
+        assert!(state.hover_anim, "grows over several frames");
+        settle(&mut state);
+        assert_eq!(state.hover_t.get(&TILE), Some(&1.0));
+        assert!(!state.hover_anim, "a resting pointer needs no frames");
+
+        state.handle_lbutton_down(x, y);
+        settle(&mut state);
+        assert_eq!(state.hover_t.get(&TILE), None);
+        state.handle_lbutton_up(x, y);
+        settle(&mut state);
+        assert_eq!(state.hover_t.get(&TILE), Some(&1.0));
+
+        let (x, y) = center(&state, TILE + 1);
+        state.handle_mouse_move(x, y);
+        settle(&mut state);
+        assert_eq!(state.hover_t.get(&TILE), None);
+        assert_eq!(state.hover_t.get(&(TILE + 1)), Some(&1.0));
+    }
+
+    #[test]
+    fn a_grown_icon_stays_centered_in_its_tile() {
+        use super::super::layout::hovered_icon_rect;
+        assert_eq!(
+            hovered_icon_rect(44.0, 26.0, 36.0, 0.0),
+            [26.0, 8.0, 62.0, 44.0]
+        );
+        let [left, top, right, bottom] = hovered_icon_rect(44.0, 26.0, 36.0, 1.0);
+        assert!(right - left > 36.0 && top > 0.0);
+        assert!((left + right - 88.0).abs() < 0.01 && (top + bottom - 52.0).abs() < 0.01);
     }
 
     #[test]
@@ -3034,6 +3091,64 @@ mod tray_grid {
             deliver(state, token);
             assert_eq!(*clicks.borrow(), [104]);
         });
+    }
+
+    #[test]
+    fn every_row_of_a_long_list_keeps_its_own_element_while_it_scrolls() {
+        let row = |id: u32| FlyoutBlock::ActionRow {
+            id,
+            title: format!("App {id}"),
+            subtitle: None,
+            badge: None,
+            icon: None,
+            destructive: false,
+        };
+        let mut blocks = vec![
+            FlyoutBlock::AppTileGrid(vec![crate::flyout::AppTile {
+                id: 9,
+                title: "Pinned".into(),
+                icon: None,
+                running: false,
+            }]),
+            FlyoutBlock::ListStart,
+        ];
+        blocks.extend((100..400).map(row));
+        blocks.push(FlyoutBlock::ListEnd);
+        blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
+            10, "Power", false,
+        )]));
+        let mut spec = grid_of(&[]);
+        spec.blocks = blocks;
+        let targets = layout_flyout(&spec, 400, 1.0).2;
+        let list = |scroll: i32, reversed: bool| {
+            let mut targets = targets.clone();
+            if reversed {
+                targets.reverse();
+            }
+            super::super::accessible::elements(&spec, &targets, |target| {
+                if target.id >= 100 { scroll } else { 0 }
+            })
+            .into_iter()
+            .map(|element| (element.id, element.name.to_owned(), element.rect))
+            .collect::<Vec<_>>()
+        };
+        let resting = list(0, false);
+        assert_eq!(resting.len(), 302);
+        for (id, name, _) in &resting {
+            let expected = match id {
+                9 => "Pinned".to_owned(),
+                10 => "Power".to_owned(),
+                id => format!("App {id}"),
+            };
+            assert_eq!(*name, expected);
+        }
+        for (before, after) in resting.iter().zip(list(50, false)) {
+            let moved = if before.0 >= 100 { 50 } else { 0 };
+            assert_eq!(after.2.1, before.2.1 - moved);
+        }
+        let mut backwards = list(0, true);
+        backwards.reverse();
+        assert_eq!(backwards, resting);
     }
 
     #[test]

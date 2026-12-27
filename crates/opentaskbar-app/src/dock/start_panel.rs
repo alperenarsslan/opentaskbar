@@ -13,11 +13,12 @@ use opentaskbar_platform::{icon_cache, installed_apps, pins};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_KEYUP, keybd_event};
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+use crate::dock::messages::with_dock_state;
 use crate::dock::state::DockState;
-use crate::dock::{BorderStyle, ContextAction, ShellButton, dynamic_island, run};
+use crate::dock::{BorderStyle, ContextAction, ShellButton, run as dock_run};
 use crate::ui::flyout::{
-    self, AppTile, FlyoutBlock, FlyoutButton, FlyoutIcon, FlyoutOptions, FlyoutSpec, LiveEvent,
-    LiveOutcome, LiveUpdateHandle,
+    self, AppTile, FlyoutBlock, FlyoutButton, FlyoutEdge, FlyoutIcon, FlyoutOptions, FlyoutSpec,
+    LiveEvent, LiveOutcome, LiveUpdateHandle,
 };
 
 mod files;
@@ -528,6 +529,56 @@ impl PanelView {
     }
 }
 
+/// A Start menu that is ready to open.
+pub(crate) struct Session {
+    view: PanelView,
+    update: LiveUpdateHandle,
+    is_dark: bool,
+    anchor: (i32, i32),
+    border: BorderStyle,
+    edge: FlyoutEdge,
+}
+
+impl Session {
+    /// Shows the menu until it closes and returns what was picked.
+    fn show(self, dock: usize) -> Option<Choice> {
+        let mut view = self.view;
+        let mut choice = None;
+        flyout::set_next_live_update_handle(Some(self.update));
+        let spec = view.spec();
+        flyout::show_flyout_live_with_options(
+            TAG,
+            dock,
+            self.is_dark,
+            self.anchor.0,
+            self.anchor.1,
+            spec,
+            self.border,
+            FlyoutOptions::stack().with_edge(self.edge),
+            |event| {
+                view.on_event(event).unwrap_or_else(|picked| {
+                    choice = Some(picked);
+                    LiveOutcome::Close
+                })
+            },
+        );
+        choice
+    }
+}
+
+/// Runs the Start menu that `DockState::toggle_start_panel` prepared. The menu's message loop
+/// also serves the dock, so the dock's state must stay free until the menu closes: the dock
+/// would neither draw nor answer the pointer otherwise.
+pub(crate) fn run(dock: usize) {
+    let session = with_dock_state(dock, |state| state.start_panel_session.take()).flatten();
+    let Some(session) = session else {
+        return;
+    };
+    let choice = session.show(dock);
+    files::close();
+    with_dock_state(dock, |state| state.finish_start_panel(choice));
+}
+
 impl DockState {
     /// Opens the dock's Start menu, or closes it when it is the one already open.
     pub(crate) fn toggle_start_panel(&mut self, from_winkey: bool) {
@@ -535,21 +586,8 @@ impl DockState {
         if flyout::should_suppress_reopen(TAG) {
             return;
         }
-        if self.hover_flyout_open {
+        if self.start_panel_open || self.hover_flyout_open {
             flyout::dismiss_active_flyout();
-            if from_winkey && !self.start_panel_open {
-                // Another flyout was in the way. Its modal loop ends after this message, so the
-                // dock's own loop opens the menu.
-                // SAFETY: posts a private message to this dock's live window.
-                unsafe {
-                    PostMessageW(
-                        self.hwnd as _,
-                        crate::dock::WM_APP_WINKEY_START_TOGGLE,
-                        self.monitor.handle,
-                        0,
-                    );
-                }
-            }
             return;
         }
         if from_winkey {
@@ -558,7 +596,7 @@ impl DockState {
         let update = LiveUpdateHandle::new();
         refresh_catalog(update.clone());
         files::open(self.settings.start_menu_searches_files, update.clone());
-        let mut view = PanelView {
+        let view = PanelView {
             pins: self
                 .pins
                 .iter()
@@ -576,45 +614,34 @@ impl DockState {
             launches: launch_counts(),
             power_open: false,
         };
-        if !self.target_hidden && !self.hide_native && self.hide_motion.active {
-            // The menu's modal loop drops the dock's frames, so a dock that still slides in
-            // frame by frame would stop on the way.
-            self.snap_hide_slide();
-            self.update_visuals();
-        }
-        let (anchor_x, anchor_y) = self
+        self.hide_tooltip_for_flyout();
+        self.start_panel_open = true;
+        // An open menu holds the dock, so it is anchored to where the dock will be.
+        self.evaluate_auto_hide();
+        let anchor = self
             .shell_button_anchor_dips(ShellButton::Start)
             .map_or_else(
                 || self.flyout_anchor_center_px(),
                 |rect| self.flyout_anchor_px(rect),
             );
-        self.hide_tooltip_for_flyout();
-        self.hover_flyout_open = true;
-        self.start_panel_open = true;
-        let mut choice = None;
-        {
-            let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
-            flyout::set_next_live_update_handle(Some(update));
-            let spec = view.spec();
-            flyout::show_flyout_live_with_options(
-                TAG,
-                self.hwnd,
-                self.is_dark,
-                anchor_x,
-                anchor_y,
-                spec,
-                BorderStyle::from_menu_settings(self.is_dark, &self.settings),
-                FlyoutOptions::stack().with_edge(self.dock_flyout_edge()),
-                |event| {
-                    view.on_event(event).unwrap_or_else(|picked| {
-                        choice = Some(picked);
-                        LiveOutcome::Close
-                    })
-                },
-            );
+        self.start_panel_session = Some(Box::new(Session {
+            view,
+            update,
+            is_dark: self.is_dark,
+            anchor,
+            border: BorderStyle::from_menu_settings(self.is_dark, &self.settings),
+            edge: self.dock_flyout_edge(),
+        }));
+        // SAFETY: posts a private message to this dock's live window.
+        if unsafe { PostMessageW(self.hwnd as _, crate::dock::WM_APP_START_PANEL, 0, 0) } == 0 {
+            opentaskbar_core::log::error("Could not open the Start menu of the dock.");
+            self.start_panel_session = None;
+            files::close();
+            self.finish_start_panel(None);
         }
-        files::close();
-        self.hover_flyout_open = false;
+    }
+
+    fn finish_start_panel(&mut self, choice: Option<Choice>) {
         self.start_panel_open = false;
         match choice {
             Some(Choice::Launch(spec)) => {
@@ -625,13 +652,15 @@ impl DockState {
             Some(Choice::Power(action)) => self.execute_context_action(action),
             None => {}
         }
+        self.evaluate_auto_hide();
+        crate::dock::maybe_trim_working_set();
     }
 }
 
 /// Windows gives the foreground, and with it the keyboard, only to the process behind the last
 /// input. The hook swallowed the Win key, so this unassigned key takes its place.
 fn claim_last_input() {
-    let key = run::VK_WIN_COMBO_MASK;
+    let key = dock_run::VK_WIN_COMBO_MASK;
     // SAFETY: injects a press and release of an unassigned virtual key.
     unsafe {
         keybd_event(key, 0, 0, 0);

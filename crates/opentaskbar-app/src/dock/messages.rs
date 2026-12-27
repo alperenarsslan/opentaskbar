@@ -149,6 +149,17 @@ impl Drop for DockWndProcGuard {
     }
 }
 
+/// Runs `body` on the state of dock `hwnd`. `None` when the dock is gone or a frame of its
+/// window procedure already holds the state.
+pub(crate) fn with_dock_state<R>(hwnd: usize, body: impl FnOnce(&mut DockState) -> R) -> Option<R> {
+    let _guard = DockWndProcGuard::try_enter(hwnd)?;
+    // SAFETY: reads the window's own user data; a destroyed window yields null.
+    let state = unsafe { GetWindowLongPtrW(hwnd as HWND, GWLP_USERDATA) as *mut DockState };
+    // SAFETY: the pointer is the live `DockState` owned by this window on this thread, and the
+    // guard above keeps every other frame from borrowing it.
+    unsafe { state.as_mut() }.map(body)
+}
+
 mod helpers;
 pub(in crate::dock) mod hooks;
 mod input;
@@ -160,6 +171,28 @@ pub use self::hooks::*;
 pub use self::input::*;
 pub use self::session::*;
 pub use self::wndproc::*;
+
+#[cfg(test)]
+mod dock_state_tests {
+    use super::*;
+
+    #[test]
+    fn the_state_is_only_reached_while_no_frame_holds_it() {
+        // Not a window, so there is no state behind it either.
+        const DOCK: usize = 0x7FFF_FFF0;
+        assert_eq!(with_dock_state(DOCK, |_| ()), None);
+        assert!(!DockWndProcGuard::is_entered(DOCK), "released again");
+
+        let frame = DockWndProcGuard::try_enter(DOCK).expect("free");
+        assert_eq!(with_dock_state(DOCK, |_| ()), None);
+        assert!(
+            DockWndProcGuard::is_entered(DOCK),
+            "the frame that holds the state keeps it"
+        );
+        drop(frame);
+        assert!(!DockWndProcGuard::is_entered(DOCK));
+    }
+}
 
 #[cfg(test)]
 mod held_click_tests {

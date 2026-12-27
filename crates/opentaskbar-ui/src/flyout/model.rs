@@ -890,7 +890,9 @@ impl FlyoutTargetKey<String> {
 }
 
 /// Every `(id, key)` a flyout spec can expose as a hit target.
-fn flyout_targets(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, FlyoutTargetKey<&str>)> {
+pub(crate) fn flyout_targets(
+    spec: &FlyoutSpec,
+) -> impl Iterator<Item = (u32, FlyoutTargetKey<&str>)> {
     let action = |id| FlyoutTargetKey {
         owner: FlyoutTargetOwner::Action(id),
         slot: 0,

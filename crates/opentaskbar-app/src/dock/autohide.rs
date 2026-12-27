@@ -890,7 +890,7 @@ impl DockState {
         let win_key_hold = effective_win_key_hold(
             self.settings.reveal_dock_on_win_key,
             win_key_grace_active,
-            start_menu_open_on_own_monitor,
+            start_menu_open_on_own_monitor || self.start_panel_open,
         );
         self.win_key_hold = win_key_hold;
         let anchor_pending = opentaskbar_shell::flyout_reposition::anchor_pending();
@@ -953,7 +953,7 @@ impl DockState {
                     pointer_busy,
                     at_edge,
                     overlap,
-                    start_menu_open_on_own_monitor,
+                    start_menu_open_on_own_monitor || self.start_panel_open,
                     interaction_locked,
                     win_key_hold,
                 )
@@ -1234,7 +1234,7 @@ impl DockState {
         effective_win_key_hold(
             self.settings.reveal_dock_on_win_key,
             win_key_grace,
-            self.last_start_menu_open,
+            self.last_start_menu_open || self.start_panel_open,
         ) || self.manual_hidden_override == Some(false)
     }
 

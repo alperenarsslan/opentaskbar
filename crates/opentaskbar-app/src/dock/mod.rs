@@ -343,6 +343,8 @@ const WM_APP_DOCK_ESCAPE: u32 = WM_APP + 0x26;
 /// snapshotted at keydown): the dock on that monitor toggles Start through
 /// the button path, so keyboard opens never take Explorer's centering path.
 const WM_APP_WINKEY_START_TOGGLE: u32 = WM_APP + 0x30;
+/// Runs the dock's own Start menu that `DockState::toggle_start_panel` prepared.
+const WM_APP_START_PANEL: u32 = WM_APP + 0x41;
 /// GPU fault reported by a failed graphics call: the dock classifies it and
 /// either rebuilds, backs off or shuts down safely.
 const WM_APP_GRAPHICS_FAULT: u32 = WM_APP + 0x3D;

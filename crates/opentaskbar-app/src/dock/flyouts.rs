@@ -3553,7 +3553,9 @@ impl DockState {
 
     /// `WM_TIMER` for the 350 ms hover intent.
     pub(crate) fn tick_widget_hover(&mut self) {
+        // A hover flyout would take the keyboard from the search field of the Start menu.
         if self.hover_flyout_open
+            || self.start_panel_open
             || self.settings.widget_flyout_trigger
                 != opentaskbar_core::settings::WidgetFlyoutTrigger::Hover
         {

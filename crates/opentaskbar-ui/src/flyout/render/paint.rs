@@ -1681,30 +1681,25 @@ impl FlyoutState<'_> {
                             }
                             let cx = left + tile_wf * 0.5;
                             let icon_size = sf(36.0);
-                            let icon_x = cx - icon_size * 0.5;
                             let icon_y = top + sf(8.0);
+                            let [icon_left, icon_top, icon_right, icon_bottom] = hovered_icon_rect(
+                                cx,
+                                icon_y + icon_size * 0.5,
+                                icon_size,
+                                hover_t(tile.id),
+                            );
                             if let Some(icon) = &tile.icon {
                                 icon_bitmaps.draw_revision_icon(
                                     d2d,
                                     icon.width,
                                     icon.height,
                                     &icon.bgra,
-                                    d2d_rect(
-                                        icon_x,
-                                        icon_y,
-                                        icon_x + icon_size,
-                                        icon_y + icon_size,
-                                    ),
+                                    d2d_rect(icon_left, icon_top, icon_right, icon_bottom),
                                 );
                             } else {
                                 d2d.draw_glyph(
                                     '\u{E81E}',
-                                    d2d_rect(
-                                        icon_x,
-                                        icon_y,
-                                        icon_x + icon_size,
-                                        icon_y + icon_size,
-                                    ),
+                                    d2d_rect(icon_left, icon_top, icon_right, icon_bottom),
                                     sf(20.0),
                                     muted_fg,
                                 );
@@ -3993,13 +3988,18 @@ impl FlyoutState<'_> {
                         let mut text_left = pad_f + sf(11.0);
                         if let Some(ic) = icon {
                             let isz = sf(18.0);
-                            let iy = yf + (hf - isz) * 0.5;
+                            let [il, it, ir, ib] = hovered_icon_rect(
+                                pad_f + sf(9.0) + isz * 0.5,
+                                yf + hf * 0.5,
+                                isz,
+                                hover_t(*id),
+                            );
                             icon_bitmaps.draw_revision_icon(
                                 d2d,
                                 ic.width,
                                 ic.height,
                                 &ic.bgra,
-                                d2d_rect(pad_f + sf(9.0), iy, pad_f + sf(9.0) + isz, iy + isz),
+                                d2d_rect(il, it, ir, ib),
                             );
                             text_left = pad_f + sf(35.0);
                         }

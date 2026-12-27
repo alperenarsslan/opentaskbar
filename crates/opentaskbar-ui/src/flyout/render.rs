@@ -101,9 +101,10 @@ pub struct FlyoutState<'a> {
     /// Last pointer position inside the flyout client area (physical px) for interactive charts.
     pub(crate) hover_pt: Option<(f32, f32)>,
     /// Animated `0..=1` hover intensity per target id, stepped by the existing animation timer
-    /// so slider thumbs grow/shrink smoothly instead of snapping. Pruned to live targets.
+    /// so slider thumbs and app icons grow/shrink smoothly instead of snapping. Pruned to live
+    /// targets.
     pub(crate) hover_t: HashMap<u32, f32>,
-    /// While a slider thumb is animating the animation timer owns a frame loop
+    /// While a slider thumb or an app icon is animating the animation timer owns a frame loop
     /// (stopped once every value settles; no continuous timer while idle).
     pub(crate) hover_anim: bool,
     pub(crate) hover_frame: Instant,
