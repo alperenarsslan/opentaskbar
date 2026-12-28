@@ -650,42 +650,6 @@ impl LiveTrayStore {
         self.apply(event, pid, exe_path)
     }
 
-    /// Checks whether `guid` is already tracked in this store and whether it belongs
-    /// to `(pid, hwnd, exe_path)`. Returns `None` when the GUID is not yet tracked.
-    #[cfg(not(feature = "store"))]
-    pub(crate) fn guid_owner_matches(
-        &self,
-        guid: &str,
-        pid: u32,
-        hwnd: usize,
-        exe_path: &str,
-    ) -> Option<bool> {
-        self.icons
-            .get(&LiveTrayKey::Guid(guid.to_owned()))
-            .map(|icon| {
-                pid != 0
-                    && hwnd != 0
-                    && icon.pid == pid
-                    && icon.hwnd == hwnd
-                    && (exe_path.is_empty() || icon.exe_path.eq_ignore_ascii_case(exe_path))
-            })
-    }
-
-    /// Copies the identity of every tracked icon so liveness validation can
-    /// run without holding the store lock.
-    #[cfg(not(feature = "store"))]
-    pub(crate) fn validation_candidates(&self) -> Vec<TrayValidationCandidate> {
-        self.icons
-            .iter()
-            .map(|(key, icon)| TrayValidationCandidate {
-                key: key.clone(),
-                hwnd: icon.hwnd,
-                pid: icon.pid,
-                exe_path: icon.exe_path.clone(),
-            })
-            .collect()
-    }
-
     /// Drops entries that failed an out-of-lock validation. An entry whose
     /// identity changed since the check (a recycled handle re-registered with
     /// a new owner) is kept and validated again on the next round.
@@ -720,6 +684,43 @@ impl LiveTrayStore {
             .values()
             .filter(|icon| !icon.hidden && icon.hwnd != 0)
             .cloned()
+            .collect()
+    }
+}
+
+#[cfg(not(feature = "store"))]
+impl LiveTrayStore {
+    /// Checks whether `guid` is already tracked in this store and whether it belongs
+    /// to `(pid, hwnd, exe_path)`. Returns `None` when the GUID is not yet tracked.
+    pub(crate) fn guid_owner_matches(
+        &self,
+        guid: &str,
+        pid: u32,
+        hwnd: usize,
+        exe_path: &str,
+    ) -> Option<bool> {
+        self.icons
+            .get(&LiveTrayKey::Guid(guid.to_owned()))
+            .map(|icon| {
+                pid != 0
+                    && hwnd != 0
+                    && icon.pid == pid
+                    && icon.hwnd == hwnd
+                    && (exe_path.is_empty() || icon.exe_path.eq_ignore_ascii_case(exe_path))
+            })
+    }
+
+    /// Copies the identity of every tracked icon so liveness validation can
+    /// run without holding the store lock.
+    pub(crate) fn validation_candidates(&self) -> Vec<TrayValidationCandidate> {
+        self.icons
+            .iter()
+            .map(|(key, icon)| TrayValidationCandidate {
+                key: key.clone(),
+                hwnd: icon.hwnd,
+                pid: icon.pid,
+                exe_path: icon.exe_path.clone(),
+            })
             .collect()
     }
 }
