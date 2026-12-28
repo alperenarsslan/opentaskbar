@@ -8,8 +8,10 @@
 #include <UIAutomationClient.h>
 #include <oleauto.h>
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 #define ABS_AUTOHIDE    0x0000001
@@ -191,6 +193,7 @@ typedef struct {
     DWORD reveal;
     DWORD visible;
     BOOL xamlHost;
+    RECT trayRect;
 } TrayContent;
 
 static BOOL CALLBACK ObserveTrayContent(HWND hwnd, LPARAM lParam) {
@@ -202,12 +205,21 @@ static BOOL CALLBACK ObserveTrayContent(HWND hwnd, LPARAM lParam) {
     if (!lstrcmpiW(className, L"Start")) bit = 1;
     else if (!lstrcmpiW(className, L"MSTaskListWClass")) bit = 2;
     else if (!lstrcmpiW(className, L"MSTaskSwWClass")) bit = 4;
-    else if (!lstrcmpiW(className, L"Windows.UI.Composition.DesktopWindowContentBridge")) {
-        if ((content->reveal & 8) && !IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        if (IsWindowVisible(hwnd)) content->xamlHost = TRUE;
+    else if (!lstrcmpiW(className, L"Windows.UI.Composition.DesktopWindowContentBridge")) bit = 8;
+    if (!bit) return TRUE;
+    if (content->reveal) {
+        if ((content->reveal & bit) && !IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        return TRUE;
     }
-    if (bit && (content->reveal & bit) && !IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    if (bit && IsWindowVisible(hwnd)) content->visible |= bit;
+
+    // Match native_tray::enumerate_content: WS_VISIBLE alone also includes
+    // empty children and children that Explorer placed outside the tray.
+    RECT rect, overlap;
+    if (IsWindowVisible(hwnd) && GetWindowRect(hwnd, &rect) &&
+        IntersectRect(&overlap, &rect, &content->trayRect)) {
+        if (bit == 8) content->xamlHost = TRUE;
+        else content->visible |= bit;
+    }
     return TRUE;
 }
 
@@ -297,8 +309,9 @@ static BOOL XamlStartPresent(HWND tray, DWORD pid) {
 }
 
 static DWORD PrimaryContent(HWND primary, DWORD reveal) {
-    TrayContent content = {primary, ShellProcessId(), reveal, 0, FALSE};
-    if (!IsShellTray(primary, L"Shell_TrayWnd", content.pid)) return 0;
+    TrayContent content = {primary, ShellProcessId(), reveal, 0, FALSE, {0}};
+    if (!IsShellTray(primary, L"Shell_TrayWnd", content.pid) ||
+        (!reveal && !GetWindowRect(primary, &content.trayRect))) return 0;
     EnumChildWindows(primary, ObserveTrayContent, (LPARAM)&content);
     // Only a read-only sample uses the result of the bounded UIA query.
     if (!reveal && content.xamlHost && !(content.visible & 1) && (content.visible & (2 | 4)) &&
@@ -397,7 +410,7 @@ static BOOL GetJournalPath(LPCWSTR fileName, WCHAR *path, DWORD capacity) {
 // Returns Start/Search/Control Center to the positions recorded before the dock anchored them. The journal is
 // atomic (written via flyout-positions.txt.tmp by BOTH the reference writer and Rust flyout_writer) and PID-checked
 // so a recycled HWND can never be moved by a stale entry. The four scanned fields are the shared wire format
-// "<hwnd> <pid> <left> <top>"; Rust may append generation/seq tokens, which fwscanf intentionally ignores.
+// "<hwnd> <pid> <left> <top>" with optional generation/seq tokens on the same line.
 // The journal is deleted later only when every entry was restored: a not-yet-created HWND (shell flyout host
 // starts late) or a foreign owner keeps the only recovery clue for a later pass, matching flyout_writer.rs.
 static FlyoutRestoreStatus RestoreFlyoutPositions(void) {
@@ -405,15 +418,23 @@ static FlyoutRestoreStatus RestoreFlyoutPositions(void) {
     if (!GetJournalPath(L"flyout-positions.txt", path, WATCHDOG_PATH_CAPACITY)) {
         return FLYOUT_JOURNAL_CLEAN;
     }
-    FILE *file = _wfopen(path, L"r");
-    if (!file) return FLYOUT_JOURNAL_CLEAN;
+    FILE *file = _wfopen(path, L"rb");
+    if (!file) return errno == ENOENT ? FLYOUT_JOURNAL_CLEAN : FLYOUT_JOURNAL_DEFERRED;
 
+    // Both Rust writers emit at most 16 rows. Scan one at a time so metadata
+    // cannot stop the next read or a short row consume the next window handle.
     FlyoutRestoreStatus status = FLYOUT_JOURNAL_CLEAN;
-    unsigned long long handleValue = 0;
-    unsigned int processId = 0;
-    int left = 0;
-    int top = 0;
-    while (fwscanf(file, L"%llu %u %d %d", &handleValue, &processId, &left, &top) == 4) {
+    char line[256];
+    for (int row = 0; row < 16 && fgets(line, sizeof(line), file); ++row) {
+        if (!strchr(line, '\n') && !feof(file)) {
+            status = FLYOUT_JOURNAL_DEFERRED;
+            break;
+        }
+        unsigned long long handleValue;
+        unsigned int processId;
+        int left, top;
+        if (sscanf_s(line, "%llu %u %d %d", &handleValue, &processId, &left, &top) != 4 ||
+            !handleValue || (UINT_PTR)handleValue != handleValue) continue;
         HWND handle = (HWND)(UINT_PTR)handleValue;
         if (!IsWindow(handle)) {
             status = FLYOUT_JOURNAL_DEFERRED;
@@ -436,6 +457,7 @@ static FlyoutRestoreStatus RestoreFlyoutPositions(void) {
             status = FLYOUT_JOURNAL_DEFERRED;
         }
     }
+    if (ferror(file)) status = FLYOUT_JOURNAL_DEFERRED;
     fclose(file);
     return status;
 }
