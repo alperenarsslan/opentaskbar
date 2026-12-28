@@ -103,6 +103,7 @@ gated against it by `cargo xtask gate version`.
 - Background Apps lists apps that were already running when the dock started, also on Windows 10. A click there opens the app's own window or menu, also for apps that place it next to their icon.
 - Removing an extra weather, prayer time, repository, GitHub account or city chip from its right-click menu drops only that chip.
 - Removing the chip of an email account, from the menu or in edit mode, keeps the account connected. Turning the Email widget off and on brings the chip back; only Settings disconnects accounts.
+- Background Apps shows icons at the size apps provide them, so they are no longer blurry, with seven icons per row.
 - Background Apps is a single icon grid without buttons below it. Hold `Ctrl` while right-clicking an icon to pin, close or end an app that has its own menu; the button's tooltip says so.
 - **Sleep** in the power menu now works on PCs that only support Modern Standby (S0), where Windows rejects the classic suspend request. A failed attempt logs the Windows error.
 - The line between pull request and issue counts is quieter. High contrast keeps it unchanged.
@@ -111,6 +112,7 @@ gated against it by `cargo xtask gate version`.
 - Dragging a widget from a Dock onto the Dynamic Island now works while the island rests hidden: it reveals on approach, stays open until the drop, and the drag activates on either axis.
 - Keep a loaded icon while a better source is still resolving, publish each icon as soon as it is ready and stop reloading failed icons on every poll.
 - Pick sharper window and file icons before falling back to a scaled one.
+- With **Reveal dock on Win key** enabled, the first `Win` shortcut (such as `Win+E`) after unlocking Windows, dismissing a UAC prompt, or switching away from an elevated window now works on the first press.
 
 ### Multi-monitor behavior
 
@@ -121,6 +123,10 @@ gated against it by `cargo xtask gate version`.
 - Preserve per-monitor fullscreen suppression while using the custom Alt+Tab switcher, and keep the switcher open when a window closes.
 - Improve AppBar monitor geometry and use a bounded, process-scoped placement fallback for newly launched windows when the Shell ignores the monitor hint.
 - Align the secondary Dock's bottom reservation with the painted pill and report per-monitor maximized frames and DPI separately from Dock scaling.
+
+### Background Apps
+
+- Background Apps lists the notification icons of apps that were started from the dock.
 
 ### Performance
 

@@ -29,6 +29,15 @@ static int stateWrites;
 static HWND hideDuringWait;
 static BOOL xamlStart;
 static int xamlQueries;
+static HWND childOverride;
+static RECT childRect;
+static BOOL missingRect;
+
+static BOOL test_window_rect(HWND hwnd, RECT *rect) {
+    if (hwnd == childOverride && missingRect) return FALSE;
+    *rect = hwnd == childOverride ? childRect : testBar;
+    return TRUE;
+}
 
 // Keep the test off the live UI Automation tree. Model a failed worker start.
 static HANDLE test_query_thread(LPTHREAD_START_ROUTINE proc) {
@@ -92,7 +101,7 @@ static UINT_PTR test_appbar_message(DWORD message, const APPBARDATA *data) {
 #define RegisterWindowMessageW(name) 0
 #define Sleep(ms) test_sleep(ms)
 #define CreateThread(attrs, stack, proc, arg, flags, id) test_query_thread(proc)
-#define GetWindowRect(hwnd, rect) (*(rect) = testBar, TRUE)
+#define GetWindowRect(hwnd, rect) test_window_rect(hwnd, rect)
 #define DwmGetWindowAttribute(hwnd, attr, out, size) \
     (*(DWORD *)(out) = (hwnd) == testSecondary ? secondaryCloaked : testCloaked, S_OK)
 #define MonitorFromWindow(hwnd, flags) ((HMONITOR)1)
@@ -169,6 +178,41 @@ static void check_visible_fallback(BOOL damaged, HWND rehide, const char *label)
     }
     testCloaked = secondaryCloaked = 0;
     if ((damaged && !DeleteFileW(state)) || !DeleteFileW(content)) exit(2);
+}
+
+static void check_locked_flyout(void) {
+    WCHAR path[WATCHDOG_PATH_CAPACITY];
+    if (!GetJournalPath(L"flyout-positions.txt", path, WATCHDOG_PATH_CAPACITY)) exit(2);
+    save_state(path, "6 1 0 1040\n");
+    // A temporary reader can deny other reads while still allowing deletion.
+    HANDLE lock = CreateFileW(path, GENERIC_READ, FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (lock == INVALID_HANDLE_VALUE) exit(2);
+    testVisible = startVisible = TRUE;
+    BOOL restored = RestoreNativeTaskbars(42, 0);
+    if (!CloseHandle(lock)) exit(2);
+    if (restored || GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+        fprintf(stderr, "FAIL: a locked flyout journal must survive until retry\n");
+        failures++;
+    }
+    if (!RestoreNativeTaskbars(42, 0) || GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+        fprintf(stderr, "FAIL: an unlocked flyout journal should recover on retry\n");
+        failures++;
+    }
+}
+
+static void check_flyout_recovery(const char *records, BOOL expected, const char *label) {
+    WCHAR path[WATCHDOG_PATH_CAPACITY];
+    if (!GetJournalPath(L"flyout-positions.txt", path, WATCHDOG_PATH_CAPACITY)) exit(2);
+    save_state(path, records);
+    // The simulated windows all belong to PID 1 and report the tray's position.
+    testVisible = startVisible = TRUE;
+    BOOL restored = RestoreNativeTaskbars(42, 0);
+    BOOL retained = GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    if (restored != expected || retained != !expected) {
+        fprintf(stderr, "FAIL: %s (restored=%d retained=%d)\n", label, restored, retained);
+        failures++;
+    }
+    if (retained && !DeleteFileW(path)) exit(2);
 }
 
 static void check_damaged_journal(const char *stateText, const char *contentText,
@@ -278,6 +322,19 @@ int main(void) {
     check_restore(2, 0, FALSE, 3, "a re-hide breaks the clean streak");
     check_restore(7, 0, FALSE, 3, "persistent re-hides retain both journals");
 
+    childOverride = testStart;
+    childRect = (RECT){0, 1000, 40, 1040};
+    check_restore(0, 0, FALSE, 3, "Start only touches the top edge of the tray");
+    childRect.bottom++;
+    check_restore(0, 0, TRUE, 2, "one pixel of Start inside the tray");
+    childOverride = testList;
+    childRect = (RECT){40, 1040, 40, 1080};
+    check_restore(0, 0, FALSE, 3, "empty task list rectangle");
+    missingRect = TRUE;
+    check_restore(0, 0, FALSE, 3, "unavailable task list rectangle");
+    missingRect = FALSE;
+    childOverride = NULL;
+
     check_secondary(2, FALSE, "missing secondary on connected display");
     check_secondary(0, FALSE, "unknown display count keeps the original expectation");
     check_secondary(1, TRUE, "secondary display disconnected");
@@ -307,6 +364,13 @@ int main(void) {
         fprintf(stderr, "FAIL: a visible XAML host without a verified Start is insufficient\n");
         failures++;
     }
+    childOverride = testStart;
+    childRect = (RECT){1920, 1040, 1960, 1080};
+    if (TaskbarsPresented(testTray, 0, 8) || xamlQueries != 1) {
+        fprintf(stderr, "FAIL: an out-of-tray XAML host must not trigger a Start query\n");
+        failures++;
+    }
+    childOverride = NULL;
     xamlStart = FALSE;
 
     check_damaged_journal("5", "3", TRUE, "unknown state bits");
@@ -323,6 +387,21 @@ int main(void) {
     check_missing_content(NULL, TRUE, "legacy journal without a content mask");
     check_missing_content("16", TRUE, "unsupported content bits");
     check_missing_content("0", FALSE, "explicit empty mask");
+
+    check_flyout_recovery("6 1 0 1040 generation=42 seq=1\r\n7 1 -320 10 generation=42 seq=2\n",
+        FALSE, "later flyout still moving after a metadata row");
+    check_flyout_recovery("6 1 0 1040 generation=42 seq=1\n7 2 0 1040",
+        FALSE, "foreign flyout after a metadata row");
+    check_flyout_recovery("6 1 0\n1040 2 0 1040\n",
+        FALSE, "a short row must not borrow the next window handle");
+    check_flyout_recovery("6 1 0 1040\n7 1 0 1040 generation=42 seq=2",
+        TRUE, "verified legacy and metadata rows without a final newline");
+
+    char longRow[300] = "6 1 0 1040 ";
+    size_t prefix = strlen(longRow);
+    memset(longRow + prefix, ' ', sizeof(longRow) - prefix - 1);
+    check_flyout_recovery(longRow, FALSE, "an overlong flyout row is not a complete record");
+    check_locked_flyout();
 
     check_default_recovery(FALSE, FALSE);
     check_default_recovery(FALSE, TRUE);
