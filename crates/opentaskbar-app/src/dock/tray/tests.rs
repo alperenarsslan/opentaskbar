@@ -1114,27 +1114,44 @@ fn a_glyph_the_panel_would_swallow_takes_the_text_colour_and_keeps_its_shape() {
         .concat()
         .into(),
     };
+    let palette_for = |is_dark| {
+        let palette = crate::design::palette(is_dark);
+        (palette.text_primary, palette.surface)
+    };
+    let (dark_ink, dark_panel) = palette_for(true);
+    let (light_ink, light_panel) = palette_for(false);
     let (black, white, red) = (
         icon([0, 0, 0, 255]),
         icon([255, 255, 255, 255]),
         icon([40, 40, 230, 255]),
     );
-    for (is_dark, hidden, visible) in [(true, &black, &white), (false, &white, &black)] {
-        let shown = readable_icon(hidden.clone(), is_dark);
-        let (r, g, b) = crate::design::active_palette(is_dark).text_primary;
-        assert_eq!(shown.bgra[..4], [b, g, r, 255]);
+    for ((ink, panel), hidden, visible) in [
+        ((dark_ink, dark_panel), &black, &white),
+        ((light_ink, light_panel), &white, &black),
+    ] {
+        let shown = readable_on(hidden.clone(), ink, panel);
+        assert_eq!(shown.bgra[..4], [ink.2, ink.1, ink.0, 255]);
         let alpha = |icon: &FlyoutIcon| icon.bgra.iter().skip(3).step_by(4).copied().collect();
         let (before, after): (Vec<u8>, Vec<u8>) = (alpha(hidden), alpha(&shown));
         assert_eq!(before, after);
         // What already stands out, and artwork with a colour of its own, is left alone.
-        assert_eq!(&readable_icon(visible.clone(), is_dark), visible);
-        assert_eq!(readable_icon(red.clone(), is_dark), red);
+        assert_eq!(&readable_on(visible.clone(), ink, panel), visible);
+        assert_eq!(readable_on(red.clone(), ink, panel), red);
     }
 
-    // Saturated blue and yellow are as dark and as light as black and white glyphs.
+    // Saturated blue and yellow, including dark/light tints within MAX_TONE_SPREAD, stay untouched.
     let (blue, yellow) = (icon([255, 0, 0, 255]), icon([0, 255, 255, 255]));
-    assert_eq!(readable_icon(blue.clone(), true), blue);
-    assert_eq!(readable_icon(yellow.clone(), false), yellow);
+    let (dark_blue, light_blue) = (icon([32, 0, 0, 255]), icon([255, 240, 223, 255]));
+    assert_eq!(readable_on(blue.clone(), dark_ink, dark_panel), blue);
+    assert_eq!(readable_on(yellow.clone(), light_ink, light_panel), yellow);
+    assert_eq!(
+        readable_on(dark_blue.clone(), dark_ink, dark_panel),
+        dark_blue
+    );
+    assert_eq!(
+        readable_on(light_blue.clone(), light_ink, light_panel),
+        light_blue
+    );
     // A black or white logo keeps its status badge, but noise in a faint edge is no colour.
     let with_corner = |glyph: [u8; 4], corner: [u8; 4]| {
         let mut pixels = [glyph; 36];
@@ -1146,14 +1163,21 @@ fn a_glyph_the_panel_would_swallow_takes_the_text_colour_and_keeps_its_shape() {
             bgra: pixels.concat().into(),
         }
     };
-    for (is_dark, glyph) in [(true, [0, 0, 0, 255]), (false, [255; 4])] {
+    for ((ink, panel), glyph) in [
+        ((dark_ink, dark_panel), [0, 0, 0, 255]),
+        ((light_ink, light_panel), [255; 4]),
+    ] {
         for badge in [[40, 40, 230, 255], [128, 128, 128, 255]] {
             let badged = with_corner(glyph, badge);
-            assert_eq!(readable_icon(badged.clone(), is_dark), badged);
+            assert_eq!(readable_on(badged.clone(), ink, panel), badged);
         }
         let noisy = with_corner(glyph, [40, 40, 230, 8]);
-        assert_ne!(readable_icon(noisy.clone(), is_dark), noisy);
+        assert_ne!(readable_on(noisy.clone(), ink, panel), noisy);
     }
+
+    // Anti-aliased greyscale glyphs within neutral chroma and spread still take the text colour.
+    let aa_dark = with_corner([0, 0, 0, 255], [24, 24, 27, 255]);
+    assert_ne!(readable_on(aa_dark.clone(), dark_ink, dark_panel), aa_dark);
 
     // A glyph may fill nearly the whole icon. The colours of the panel decide, not the theme.
     let mut pixels = [[0, 0, 0, 255]; 256];

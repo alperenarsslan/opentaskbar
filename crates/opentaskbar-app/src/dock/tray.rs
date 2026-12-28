@@ -3155,6 +3155,9 @@ fn row_icon(
         .or_else(|| snapshot.icons.get(&row.path).cloned())
 }
 
+/// Largest per-pixel channel difference before a pixel counts as coloured. Leaves room for
+/// rounding and slight neutral tinting.
+const MAX_GREY_CHROMA: u8 = 8;
 /// Largest channel difference within a glyph of a single grey tone. Leaves room for
 /// resampling noise.
 const MAX_TONE_SPREAD: u8 = 32;
@@ -3166,15 +3169,20 @@ const MIN_GLYPH_CONTRAST: f64 = 2.0;
 /// The grey tone all visible pixels share. `None` for artwork with colours or several tones,
 /// such as a logo with a status badge.
 fn single_grey_tone(bgra: &[u8]) -> Option<u8> {
-    let (darkest, lightest) = bgra
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|pixel| pixel[3] >= MIN_TONE_ALPHA)
-        .flat_map(|pixel| &pixel[..3])
-        .fold((u8::MAX, u8::MIN), |(darkest, lightest), channel| {
-            (darkest.min(*channel), lightest.max(*channel))
-        });
+    let mut darkest = u8::MAX;
+    let mut lightest = u8::MIN;
+    for &[b, g, r, alpha] in bgra.as_chunks::<4>().0 {
+        if alpha < MIN_TONE_ALPHA {
+            continue;
+        }
+        let low = b.min(g).min(r);
+        let high = b.max(g).max(r);
+        if high - low > MAX_GREY_CHROMA {
+            return None;
+        }
+        darkest = darkest.min(low);
+        lightest = lightest.max(high);
+    }
     let spread = lightest.checked_sub(darkest)?;
     (spread <= MAX_TONE_SPREAD).then(|| darkest.midpoint(lightest))
 }
