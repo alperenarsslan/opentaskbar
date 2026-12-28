@@ -539,34 +539,134 @@ fn context_menu_messages_follow_legacy_and_v4_protocols() {
 }
 
 #[test]
-fn an_icon_with_an_unknown_protocol_gets_the_messages_of_both_kinds() {
+fn known_versions_send_only_their_protocol_and_unknown_keeps_v4_encoding() {
     let pt = POINT { x: -120, y: 840 };
     let menu =
         |version| messages_for_version(version, |version| context_menu_messages(42, version, pt));
-    // Every add starts at version 0, so 0 does not tell that the app wants legacy messages.
-    for unknown in [None, Some(0)] {
-        assert_eq!(
-            menu(unknown),
-            vec![
-                (42, WM_RBUTTONDOWN as isize),
-                (42, WM_RBUTTONUP as isize),
-                (pack_point_wparam(pt), pack_v4_lparam(WM_CONTEXTMENU, 42)),
-            ]
-        );
-    }
-    for version in [NOTIFYICON_VERSION_3, NOTIFYICON_VERSION_4] {
+    // Known versions (including true v0) must send only their own sequence.
+    for version in [0, NOTIFYICON_VERSION_3, NOTIFYICON_VERSION_4] {
         assert_eq!(menu(Some(version)), context_menu_messages(42, version, pt));
     }
-    // An app that reads only the event, wherever the icon ID is, acts once.
-    let middle = messages_for_version(None, |version| {
-        let event = WM_MBUTTONUP;
-        if version >= NOTIFYICON_VERSION_4 {
-            vec![(pack_point_wparam(pt), pack_v4_lparam(event, 42))]
-        } else {
-            vec![(42, event as isize)]
-        }
-    });
-    assert_eq!(middle, vec![(42, WM_MBUTTONUP as isize)]);
+    // Truly unknown protocol gets legacy v0 plus the v4-encoded trailing event.
+    assert_eq!(
+        menu(None),
+        vec![
+            (42, WM_RBUTTONDOWN as isize),
+            (42, WM_RBUTTONUP as isize),
+            (pack_point_wparam(pt), pack_v4_lparam(WM_CONTEXTMENU, 42)),
+        ]
+    );
+    // Primary and keyboard activation stay strictly v0 for Some(0) and include v4 for None.
+    let primary = |version| {
+        messages_for_version(version, |version| {
+            primary_activation_messages(42, version, pt, false)
+        })
+    };
+    assert_eq!(
+        primary(Some(0)),
+        primary_activation_messages(42, 0, pt, false)
+    );
+    assert_eq!(
+        primary(None),
+        vec![
+            (42, WM_LBUTTONDOWN as isize),
+            (42, WM_LBUTTONUP as isize),
+            (pack_point_wparam(pt), pack_v4_lparam(WM_USER, 42)),
+        ]
+    );
+    let keyboard = |version| {
+        messages_for_version(version, |version| {
+            if version >= NOTIFYICON_VERSION_4 {
+                vec![(pack_point_wparam(pt), pack_v4_lparam(WM_USER + 1, 42))]
+            } else if version >= NOTIFYICON_VERSION_3 {
+                vec![(42, (WM_USER + 1) as isize)]
+            } else {
+                primary_activation_messages(42, version, pt, false)
+            }
+        })
+    };
+    assert_eq!(
+        keyboard(Some(0)),
+        primary_activation_messages(42, 0, pt, false)
+    );
+    assert_eq!(
+        keyboard(Some(NOTIFYICON_VERSION_3)),
+        vec![(42, (WM_USER + 1) as isize)]
+    );
+    assert_eq!(
+        keyboard(None),
+        vec![
+            (42, WM_LBUTTONDOWN as isize),
+            (42, WM_LBUTTONUP as isize),
+            (pack_point_wparam(pt), pack_v4_lparam(WM_USER + 1, 42)),
+        ]
+    );
+    // Middle-click for an unknown protocol must keep the v4-encoded WM_MBUTTONUP
+    // (with HIWORD(lParam) == uID) instead of stripping it on the low word alone.
+    let middle = |version, uid: u32, point: POINT| {
+        messages_for_version(version, |version| {
+            [WM_MBUTTONDOWN, WM_MBUTTONUP]
+                .into_iter()
+                .map(|event| {
+                    if version >= NOTIFYICON_VERSION_4 {
+                        (pack_point_wparam(point), pack_v4_lparam(event, uid))
+                    } else {
+                        (uid as usize, event as isize)
+                    }
+                })
+                .collect()
+        })
+    };
+    assert_eq!(
+        middle(Some(0), 42, pt),
+        vec![(42, WM_MBUTTONDOWN as isize), (42, WM_MBUTTONUP as isize)]
+    );
+    assert_eq!(
+        middle(None, 42, pt),
+        vec![
+            (42, WM_MBUTTONDOWN as isize),
+            (42, WM_MBUTTONUP as isize),
+            (pack_point_wparam(pt), pack_v4_lparam(WM_MBUTTONUP, 42)),
+        ]
+    );
+    // Only an exact `(wParam, lParam)` duplicate is skipped.
+    assert_eq!(
+        middle(None, 0, POINT { x: 0, y: 0 }),
+        vec![(0, WM_MBUTTONDOWN as isize), (0, WM_MBUTTONUP as isize)]
+    );
+}
+
+#[cfg(not(feature = "store"))]
+#[test]
+fn store_guid_owner_matches_checks_pid_hwnd_and_path() {
+    let guid = "01234567-89ab-cdef-0123-456789abcdef";
+    let mut store = LiveTrayStore::default();
+    assert_eq!(store.guid_owner_matches(guid, 1234, 0x1000, "a.exe"), None);
+    let event = ParsedTrayEvent {
+        message: NIM_ADD,
+        hwnd: 0x1000,
+        uid: 1,
+        guid: Some(guid.to_owned()),
+        callback_message: Some(0x8001),
+        ..Default::default()
+    };
+    store.apply(event, 1234, r"C:\Apps\A.exe".into());
+    assert_eq!(
+        store.guid_owner_matches(guid, 1234, 0x1000, r"c:\apps\a.exe"),
+        Some(true)
+    );
+    assert_eq!(
+        store.guid_owner_matches(guid, 5678, 0x1000, r"C:\Apps\A.exe"),
+        Some(false)
+    );
+    assert_eq!(
+        store.guid_owner_matches(guid, 1234, 0x2000, r"C:\Apps\A.exe"),
+        Some(false)
+    );
+    assert_eq!(
+        store.guid_owner_matches(guid, 1234, 0x1000, r"C:\Apps\Other.exe"),
+        Some(false)
+    );
 }
 
 #[cfg(not(feature = "store"))]

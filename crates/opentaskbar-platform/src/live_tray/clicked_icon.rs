@@ -10,7 +10,8 @@ use std::sync::{Mutex, PoisonError};
 use windows_sys::Win32::Foundation::POINT;
 
 use super::super::{
-    LiveTrayIcon, ParsedTrayEvent, format_guid_bytes, pack_point_wparam, read_u32_le,
+    LiveTrayIcon, ParsedTrayEvent, SHELL_TRAY_SIGNATURE, format_guid_bytes, pack_point_wparam,
+    read_u32_le,
 };
 
 /// Signature, corner, structure size, padding, window, icon ID and GUID. The window handle has
@@ -47,14 +48,31 @@ impl ClickedIcon {
         (self.hwnd as u32, self.uid) == (hwnd, uid)
     }
 
+    /// Matches a `NIM_DELETE` event against this icon without letting a non-GUID
+    /// delete evict a GUID-based icon (or vice versa) that merely shares `(hwnd, uid)`.
+    pub(super) fn matches_delete(&self, event: &ParsedTrayEvent) -> bool {
+        match (self.guid.as_deref(), event.guid.as_deref()) {
+            (Some(known), Some(deleted)) => known.eq_ignore_ascii_case(deleted),
+            (None, None) => (self.hwnd, self.uid) == (event.hwnd, event.uid),
+            _ => false,
+        }
+    }
+
     /// Answers one request, packed like Explorer does. The top left (1) and the bottom right (2)
     /// corner are asked for separately. `None` for another icon or an unknown request.
     pub(super) fn corner(&self, request: &[u8]) -> Option<usize> {
-        if request.len() < REQUEST_BYTES {
+        if request.len() < REQUEST_BYTES
+            || read_u32_le(request, 0)? != SHELL_TRAY_SIGNATURE
+            || read_u32_le(request, 8)? != REQUEST_BYTES as u32
+        {
             return None;
         }
         let (hwnd, uid) = (read_u32_le(request, 16)?, read_u32_le(request, 20)?);
-        if !self.is(hwnd, uid, format_guid_bytes(&request[24..]).as_deref()) {
+        if !self.is(
+            hwnd,
+            uid,
+            format_guid_bytes(&request[24..REQUEST_BYTES]).as_deref(),
+        ) {
             return None;
         }
         let offset = match read_u32_le(request, 4)? {
@@ -63,8 +81,8 @@ impl ClickedIcon {
             _ => return None,
         };
         Some(pack_point_wparam(POINT {
-            x: self.point.x + offset,
-            y: self.point.y + offset,
+            x: self.point.x.saturating_add(offset),
+            y: self.point.y.saturating_add(offset),
         }))
     }
 }
@@ -78,7 +96,7 @@ pub fn remember_click(icon: &LiveTrayIcon, point: POINT) {
 pub(super) fn forget(event: &ParsedTrayEvent) {
     LAST.lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .take_if(|icon| icon.is(event.hwnd as u32, event.uid, event.guid.as_deref()));
+        .take_if(|icon| icon.matches_delete(event));
 }
 
 /// The answer for a request that Explorer refused.

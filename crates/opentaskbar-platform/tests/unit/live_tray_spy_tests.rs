@@ -69,20 +69,97 @@ fn the_app_that_was_clicked_learns_where_its_icon_is() {
         assert_eq!(clicked.corner(&request(2, hwnd, uid, guid)), bottom_right);
     }
     // Another icon of the same window, also one that shares the ID but not the GUID, another
-    // app, an unknown question and a cut request.
+    // app, an unknown question, a bad signature, a bad cbSize, and a cut request.
+    let mut bad_sig = request(1, 0x2_0BB2, 3, guid);
+    bad_sig[0] ^= 1;
+    let mut bad_cb_size = request(1, 0x2_0BB2, 3, guid);
+    bad_cb_size[8..12].copy_from_slice(&39u32.to_le_bytes());
+    let mut oversized_cb_size = request(1, 0x2_0BB2, 3, guid);
+    oversized_cb_size[8..12].copy_from_slice(&41u32.to_le_bytes());
     for other in [
         request(1, 0x2_0BB2, 3, [7; 16]),
         request(1, 0x2_0BB2, 4, [0; 16]),
         request(1, 0x3_0BB2, 3, [7; 16]),
         request(3, 0x2_0BB2, 3, guid),
+        bad_sig,
+        bad_cb_size,
+        oversized_cb_size,
         request(1, 0x2_0BB2, 3, guid)[..39].to_vec(),
     ] {
         assert_eq!(clicked.corner(&other), None);
     }
+    // Extreme coordinates saturate instead of overflowing.
+    let extreme = clicked_icon::ClickedIcon::new(
+        &icon,
+        POINT {
+            x: i32::MIN,
+            y: i32::MAX,
+        },
+    );
+    assert_eq!(
+        extreme.corner(&request(1, 0, 0, guid)),
+        Some(pack_point_wparam(POINT {
+            x: i32::MIN,
+            y: i32::MAX - 12,
+        }))
+    );
+    assert_eq!(
+        extreme.corner(&request(2, 0, 0, guid)),
+        Some(pack_point_wparam(POINT {
+            x: i32::MIN + 12,
+            y: i32::MAX,
+        }))
+    );
     // Two icons without a GUID have nothing in common.
     let plain = clicked_icon::ClickedIcon::new(&LiveTrayIcon { guid: None, ..icon }, point);
     assert!(plain.is(0x2_0BB2, 3, None));
     assert!(!plain.is(0x3_0BB2, 3, None));
+}
+
+#[test]
+fn delete_without_guid_does_not_forget_a_guid_icon_sharing_hwnd_and_uid() {
+    let guid = "cf5eeb74-90fb-441e-bf17-7284020ef05c";
+    let base_icon = LiveTrayIcon {
+        hwnd: 0x2_0BB2,
+        uid: 3,
+        guid: Some(guid.into()),
+        callback_message: 0x8001,
+        version: Some(4),
+        tooltip: String::new(),
+        image: None,
+        hidden: false,
+        pid: 1234,
+        exe_path: "example.exe".into(),
+    };
+    let delete = |hwnd, uid, guid: Option<&str>| ParsedTrayEvent {
+        message: NIM_DELETE,
+        hwnd,
+        uid,
+        guid: guid.map(str::to_owned),
+        ..Default::default()
+    };
+    let point = POINT { x: 100, y: 100 };
+    let guid_clicked = clicked_icon::ClickedIcon::new(&base_icon, point);
+    assert!(guid_clicked.matches_delete(&delete(0, 0, Some(guid))));
+    assert!(guid_clicked.matches_delete(&delete(0x2_0BB2, 3, Some(&guid.to_ascii_uppercase()))));
+    assert!(!guid_clicked.matches_delete(&delete(0x2_0BB2, 3, None)));
+    assert!(!guid_clicked.matches_delete(&delete(
+        0x2_0BB2,
+        3,
+        Some("00000000-0000-0000-0000-000000000001")
+    )));
+
+    let plain_clicked = clicked_icon::ClickedIcon::new(
+        &LiveTrayIcon {
+            guid: None,
+            ..base_icon
+        },
+        point,
+    );
+    assert!(plain_clicked.matches_delete(&delete(0x2_0BB2, 3, None)));
+    assert!(!plain_clicked.matches_delete(&delete(0x2_0BB2, 4, None)));
+    assert!(!plain_clicked.matches_delete(&delete(0x3_0BB2, 3, None)));
+    assert!(!plain_clicked.matches_delete(&delete(0x2_0BB2, 3, Some(guid))));
 }
 
 #[test]

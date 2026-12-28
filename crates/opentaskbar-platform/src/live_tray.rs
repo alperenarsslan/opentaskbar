@@ -650,6 +650,27 @@ impl LiveTrayStore {
         self.apply(event, pid, exe_path)
     }
 
+    /// Checks whether `guid` is already tracked in this store and whether it belongs
+    /// to `(pid, hwnd, exe_path)`. Returns `None` when the GUID is not yet tracked.
+    #[cfg(not(feature = "store"))]
+    pub(crate) fn guid_owner_matches(
+        &self,
+        guid: &str,
+        pid: u32,
+        hwnd: usize,
+        exe_path: &str,
+    ) -> Option<bool> {
+        self.icons
+            .get(&LiveTrayKey::Guid(guid.to_owned()))
+            .map(|icon| {
+                pid != 0
+                    && hwnd != 0
+                    && icon.pid == pid
+                    && icon.hwnd == hwnd
+                    && (exe_path.is_empty() || icon.exe_path.eq_ignore_ascii_case(exe_path))
+            })
+    }
+
     /// Copies the identity of every tracked icon so liveness validation can
     /// run without holding the store lock.
     #[cfg(not(feature = "store"))]
@@ -897,22 +918,30 @@ pub(crate) fn validated_visible_icons(
     guard.visible_icons()
 }
 
-/// Messages for an icon whose protocol may be unknown. Version 0 counts as unknown: every
-/// accepted add starts there, and the `NIM_SETVERSION` after it can reach Explorer without
-/// passing the observer. The legacy packets then come first, followed by the one version 4
-/// apps act on.
+/// Selects the callback sequence for `version`.
 ///
-/// No event is sent in both encodings. Version 4 apps commonly read the event from the low word
-/// alone, which is the same in both, and would open their menu or toggle their window twice.
+/// - `Some(0)`: legacy v0 sequence only.
+/// - `Some(3)`: documented v3 sequence as delivered by Explorer (matching existing
+///   repo convention; `context_menu_messages` includes both `WM_RBUTTONUP` and
+///   `WM_CONTEXTMENU`, which v3 apps disambiguate via their own menu tracking).
+/// - `Some(4)`: `NOTIFYICON_VERSION_4` sequence only.
+/// - `None` (protocol unknown because the icon predates the observer): legacy v0
+///   sequence followed by the trailing v4-encoded event (`wParam = MAKEWPARAM(x, y)`,
+///   `lParam = MAKELPARAM(event, uID)`). Duplicates are compared by the full
+///   `(wParam, lParam)` pair rather than masking `lParam` to its low word, so a
+///   v4-encoded event that shares a message code with v0 (such as `WM_MBUTTONUP`)
+///   is preserved for v4 clients checking `HIWORD(lParam) == uID`.
 pub(super) fn messages_for_version(
     version: Option<u32>,
     build: impl Fn(u32) -> Vec<(usize, isize)>,
 ) -> Vec<(usize, isize)> {
-    let Some(version) = version.filter(|version| *version != 0) else {
+    let Some(version) = version else {
         let mut messages = build(0);
-        let modern = build(NOTIFYICON_VERSION_4).pop();
-        let sent = |event: isize| messages.iter().any(|(_, legacy)| *legacy == event & 0xFFFF);
-        messages.extend(modern.filter(|(_, event)| !sent(*event)));
+        if let Some(modern) = build(NOTIFYICON_VERSION_4).pop()
+            && !messages.contains(&modern)
+        {
+            messages.push(modern);
+        }
         return messages;
     };
     build(version)

@@ -222,13 +222,36 @@ thread_local! {
 /// Whether Explorer refused `event` because it already shows the icon. An app that was
 /// running before the observer answers `TaskbarCreated` this way, and nothing else may ever
 /// announce its icon. A GUID can also be refused for belonging to another executable, so
-/// `owns_guid` has to confirm that it is the sender's.
+/// `owns_guid` has to confirm that it is the sender's (on Windows 10, where
+/// `NotifyIconSettings` is absent, only already-tracked or cached registrations confirm it).
 #[must_use]
 pub(super) fn is_repeated_add(
     event: &ParsedTrayEvent,
     owns_guid: impl FnOnce(&str) -> bool,
 ) -> bool {
     event.message == NIM_ADD && event.guid.as_deref().is_none_or(owns_guid)
+}
+
+/// Checks GUID ownership for a rejected `NIM_ADD` without scanning the registry
+/// when the live store or same-session registration cache already knows the owner.
+fn owns_rejected_guid(
+    guid: &str,
+    pid: u32,
+    explorer_pid: u32,
+    exe_path: &str,
+    hwnd: usize,
+) -> bool {
+    let tracked = store()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .guid_owner_matches(guid, pid, hwnd, exe_path);
+    if let Some(matches) = tracked {
+        return matches;
+    }
+    if cache::owns_guid(guid, pid, explorer_pid, exe_path, hwnd) {
+        return true;
+    }
+    crate::tray_host::guid_ownership(guid, exe_path) == crate::tray_host::GuidOwnership::Confirmed
 }
 
 /// Whether Explorer denies knowing the icon. It fails every position request while its taskbar
@@ -748,14 +771,14 @@ unsafe extern "system" fn spy_wnd_proc(
             };
             if ok != 0 {
                 if let Some((mut event, pid, exe_path)) = observed_event {
-                    cache::observe(&event, pid, &exe_path, explorer.pid, result != 0);
                     if result == 0
                         && !is_repeated_add(&event, |guid| {
-                            crate::tray_host::guid_belongs_to(guid, &exe_path)
+                            owns_rejected_guid(guid, pid, explorer.pid, &exe_path, event.hwnd)
                         })
                     {
                         return 0;
                     }
+                    cache::observe(&event, pid, &exe_path, explorer.pid, result != 0);
                     if event.message == NIM_DELETE {
                         clicked_icon::forget(&event);
                     }

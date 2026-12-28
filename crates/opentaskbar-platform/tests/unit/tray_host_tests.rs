@@ -207,21 +207,34 @@ fn duplicate_icon_keeps_promotion_and_first_nonempty_tooltip() {
 
 #[test]
 fn a_guid_belongs_to_the_recorded_executable_only() {
-    let guid = "01234567-89ab-cdef-0123-456789abcdef";
-    let icons = [registry_icon_record(
-        Some(r"C:\Apps\Chat.exe"),
-        None,
-        Some(guid),
-        None,
-        false,
-        &HashMap::new(),
-    )
-    .unwrap()];
-    assert!(recorded_for(&icons, guid, r"c:\apps\chat.exe"));
-    assert!(!recorded_for(&icons, guid, r"C:\Apps\Other.exe"));
-    assert!(!recorded_for(&icons, guid, ""));
-    let unknown = "11111111-89ab-cdef-0123-456789abcdef";
-    assert!(!recorded_for(&icons, unknown, r"C:\Apps\Chat.exe"));
+    assert_eq!(
+        guid_record_ownership(Some(r"C:\Apps\Chat.exe"), r"c:\apps\chat.exe"),
+        GuidOwnership::Confirmed
+    );
+    assert_eq!(
+        guid_record_ownership(Some(r"C:\Apps\Chat.exe"), r"C:\Apps\Other.exe"),
+        GuidOwnership::Denied
+    );
+    assert_eq!(
+        guid_record_ownership(Some(r"C:\Apps\Chat.exe"), ""),
+        GuidOwnership::Denied
+    );
+    assert_eq!(
+        guid_record_ownership(None, r"C:\Apps\Chat.exe"),
+        GuidOwnership::Denied
+    );
+    assert_eq!(
+        guid_record_ownership(
+            Some(r"{11111111-2222-3333-4444-555555555555}\app.exe"),
+            r"C:\Apps\Chat.exe"
+        ),
+        GuidOwnership::Denied
+    );
+    assert_eq!(
+        guid_ownership("not-a-guid", r"C:\Apps\Chat.exe"),
+        GuidOwnership::Denied
+    );
+    assert_eq!(guid_ownership(GUID, ""), GuidOwnership::Denied);
 }
 
 #[test]

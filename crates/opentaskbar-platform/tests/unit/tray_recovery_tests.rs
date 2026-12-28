@@ -208,6 +208,21 @@ fn guid_and_message_validation_fail_closed() {
     let guid = "fbed1924-0f0e-4ae6-87d3-246dcd41eee1";
     add.guid = Some(guid.into());
     apply(&mut cache, &add, true);
+    assert!(cache.owns_guid(guid, OWNER, SHELL, PATH, 123));
+    assert!(cache.owns_guid(&guid.to_ascii_uppercase(), OWNER, SHELL, PATH, 123));
+    assert!(!cache.owns_guid(guid, OWNER, SHELL, PATH, 124));
+    assert!(!cache.owns_guid(guid, OWNER, SHELL, r"C:\Test\Other.exe", 123));
+    assert!(!cache.owns_guid(
+        guid,
+        Instance {
+            created: 99,
+            ..OWNER
+        },
+        SHELL,
+        PATH,
+        123
+    ));
+    assert!(!cache.owns_guid(guid, OWNER, SHELL, PATH, 0));
     let r = &mut cache.entries[0];
     assert!(r.usable() && r.matches(501, PATH, 0, None, Some(guid)));
     assert!(!r.matches(501, PATH, 123, Some(7), None));
@@ -220,4 +235,14 @@ fn guid_and_message_validation_fail_closed() {
     r.version = Some(4);
     r.guid = Some("invalid".into());
     assert!(!r.usable());
+}
+
+#[test]
+fn rejected_guid_candidate_never_proves_ownership() {
+    let mut cache = Cache::default();
+    let mut add = event(NIM_ADD);
+    let guid = "fbed1924-0f0e-4ae6-87d3-246dcd41eee1";
+    add.guid = Some(guid.into());
+    apply(&mut cache, &add, false);
+    assert!(!cache.owns_guid(guid, OWNER, SHELL, PATH, 123));
 }

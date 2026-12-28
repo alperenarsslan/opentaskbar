@@ -181,6 +181,28 @@ impl Cache {
             .version
     }
 
+    fn owns_guid(
+        &self,
+        guid: &str,
+        owner: Instance,
+        explorer: Instance,
+        path: &str,
+        hwnd: usize,
+    ) -> bool {
+        hwnd != 0
+            && !path.is_empty()
+            && self.entries.iter().any(|r| {
+                r.callback != 0
+                    && r.owner == owner
+                    && r.explorer == explorer
+                    && r.hwnd == hwnd
+                    && r.path.eq_ignore_ascii_case(path)
+                    && r.guid
+                        .as_deref()
+                        .is_some_and(|known| known.eq_ignore_ascii_case(guid))
+            })
+    }
+
     fn changed(&self) {
         if let Some(tx) = &self.dirty {
             // One pending wakeup covers all changes until the writer snapshots.
@@ -308,6 +330,18 @@ pub(super) fn observe(
 /// Protocol the app itself declared for this icon, now or before the Dock restarted.
 pub(super) fn declared_version(event: &ParsedTrayEvent, pid: u32, path: &str) -> Option<u32> {
     lock().declared_version(event, pid, path)
+}
+
+/// Whether an accepted registration in this Explorer session already proves `guid`
+/// belongs to `(pid, hwnd, path)` (avoids registry scans and covers dock restarts on Windows 10).
+pub(super) fn owns_guid(guid: &str, pid: u32, explorer: u32, path: &str, hwnd: usize) -> bool {
+    if pid == 0 || hwnd == 0 || path.is_empty() {
+        return false;
+    }
+    let (Some(owner), Some(shell)) = (instance(pid), instance(explorer)) else {
+        return false;
+    };
+    lock().owns_guid(guid, owner, shell, path, hwnd)
 }
 
 pub(super) fn clear() {
