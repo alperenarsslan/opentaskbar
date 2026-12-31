@@ -3317,6 +3317,20 @@ fn icon_failures_survive_polls_until_the_identity_changes() {
 }
 
 #[test]
+fn a_window_opened_after_a_failure_is_asked_for_the_icon_once() {
+    let closed = IconRetryState::record_failure(None, vec!["app.exe".to_owned()], Instant::now());
+    assert!(!closed.misses_window(None));
+    assert!(closed.misses_window(Some(7)));
+    let asked = IconRetryState {
+        window: Some(7),
+        ..closed
+    };
+    assert!(!asked.misses_window(Some(7)));
+    assert!(!asked.misses_window(None));
+    assert!(asked.misses_window(Some(8)));
+}
+
+#[test]
 fn stack_row_ids_stay_stable_when_async_refresh_inserts_new_items() {
     let mut ids = StackRowIds::new();
     let a_id = ids.id_for(r"C:\Downloads\alpha.pdf");

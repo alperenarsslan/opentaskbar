@@ -38,6 +38,10 @@ gated against it by `cargo xtask gate version`.
 - Show Control Panel and other apps that run inside `explorer.exe` with their own icon and name instead of under File Explorer, also when File Explorer is pinned or in an app group.
 - Give each management console (Device Manager, Services), `rundll32` applet, and Java or Python app with its own identity a separate dock icon instead of one icon for the shared host.
 
+### Pinned app icons
+
+- Show a pinned program that has no icon of its own (such as Vivado) with the icon of its window instead of the stock Windows program icon, and keep it after the app closes.
+
 ### Fullscreen apps
 
 - Show the dock over a fullscreen app again when the Windows key is pressed, and open the window switcher with `Win + Tab` even while the dock is still deciding what the Windows key press means.

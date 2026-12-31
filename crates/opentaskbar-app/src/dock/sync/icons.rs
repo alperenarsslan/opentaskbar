@@ -183,6 +183,7 @@ fn load_icon(
     IconLoadResult {
         key: req.key,
         signature: req.candidates,
+        rep_hwnd: req.rep_hwnd,
         requested_px: req.size_px,
         icon,
     }
@@ -191,12 +192,12 @@ fn load_icon(
 /// The best icon available for `req` and the rank of the candidate it came from.
 fn resolve_icon(req: &IconLoadRequest) -> Option<(usize, RawIcon)> {
     let size_px = req.size_px;
+    let exe = req
+        .candidates
+        .iter()
+        .map(String::as_str)
+        .rfind(|spec| spec.to_ascii_lowercase().ends_with(".exe"));
     let window_icon = || {
-        let exe = req
-            .candidates
-            .iter()
-            .map(String::as_str)
-            .rfind(|spec| spec.to_ascii_lowercase().ends_with(".exe"));
         req.rep_hwnd
             .filter(|&hwnd| hwnd != 0)
             .and_then(|hwnd| icon_cache::extract_hwnd_icon_bgra(hwnd, exe, size_px))
@@ -209,7 +210,20 @@ fn resolve_icon(req: &IconLoadRequest) -> Option<(usize, RawIcon)> {
         }
         icon.map(|icon| (0, icon))
     } else {
-        file_icon().or_else(|| window_icon().map(|icon| (req.candidates.len(), icon)))
+        let from_file = file_icon();
+        if from_file
+            .as_ref()
+            .is_some_and(|(rank, _)| *rank < req.candidates.len())
+        {
+            return from_file;
+        }
+        let Some(icon) = window_icon() else {
+            return from_file;
+        };
+        // A program without an icon keeps the one of its window from now on.
+        exe.filter(|exe| icon_cache::remember_window_icon(exe, &icon))
+            .and_then(|_| file_icon())
+            .or(Some((req.candidates.len(), icon)))
     }
 }
 
@@ -683,9 +697,12 @@ impl DockState {
                 .get(&req.key)
                 .filter(|loaded| loaded.requested_px == req.size_px)
             {
-                // Only candidates that rank above the surface on screen are still open.
+                // Only candidates that rank above the surface on screen are still open, and
+                // the window while none of them has answered.
+                if loaded.upgrade_prefix_len < req.candidates.len() {
+                    req.rep_hwnd = None;
+                }
                 req.candidates.truncate(loaded.upgrade_prefix_len);
-                req.rep_hwnd = None;
                 if req.candidates.is_empty() {
                     continue;
                 }
@@ -760,6 +777,7 @@ impl DockState {
     fn icon_attempt_due(&self, req: &IconLoadRequest, now: Instant) -> bool {
         let failed = self.icon_retries.get(&req.key);
         IconRetryState::should_attempt(failed, &req.candidates, now)
+            || failed.is_some_and(|failed| failed.misses_window(req.rep_hwnd))
             || (!self.icon_surfaces.contains_key(&req.key)
                 && failed.is_some_and(|failed| failed.blank_retry_due(now)))
     }
@@ -791,9 +809,11 @@ impl DockState {
         }
     }
 
-    fn record_icon_failure(&mut self, key: String, signature: Vec<String>) {
-        let next =
-            IconRetryState::record_failure(self.icon_retries.get(&key), signature, Instant::now());
+    fn record_icon_failure(&mut self, key: String, signature: Vec<String>, window: Option<isize>) {
+        let next = IconRetryState {
+            window,
+            ..IconRetryState::record_failure(self.icon_retries.get(&key), signature, Instant::now())
+        };
         self.icon_cache_epoch = self.icon_cache_epoch.wrapping_add(1);
         self.icon_retries.insert(key, next);
     }
@@ -826,7 +846,7 @@ impl DockState {
                     continue;
                 }
                 IconResultUse::Failed => {
-                    self.record_icon_failure(item.key, item.signature);
+                    self.record_icon_failure(item.key, item.signature, item.rep_hwnd);
                     continue;
                 }
                 IconResultUse::Show => {}
@@ -847,10 +867,10 @@ impl DockState {
                     // A better candidate missed its turn; it gets the usual bounded retries.
                     let mut open = item.signature;
                     open.truncate(rank);
-                    self.record_icon_failure(item.key, open);
+                    self.record_icon_failure(item.key, open, item.rep_hwnd);
                 }
             } else {
-                self.record_icon_failure(item.key, item.signature);
+                self.record_icon_failure(item.key, item.signature, item.rep_hwnd);
             }
         }
         if stale {
@@ -1148,10 +1168,38 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_program_without_an_icon_shows_its_window_icon_also_after_it_closes() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            ICON_BIG, IDI_WARNING, LoadIconW, SendMessageW, WM_SETICON,
+        };
+        let dir = std::env::temp_dir().join(format!("opentaskbar-pin-icon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("iconless.exe");
+        std::fs::write(&program, b"no resources").unwrap();
+        let spec = program.to_string_lossy();
+
+        let window = ReplyWindow::new();
+        // SAFETY: the window lives on this thread and the stock icon is shared.
+        unsafe {
+            let icon = LoadIconW(std::ptr::null_mut(), IDI_WARNING);
+            SendMessageW(window.0, WM_SETICON, ICON_BIG as usize, icon as isize);
+        }
+        let mut request = wanted(&spec, &[&spec], 96);
+        request.rep_hwnd = Some(window.0 as isize);
+        let open = load_icon(request, resolve_icon).icon.expect("window icon");
+        assert_eq!((open.0, open.1.width), (0, 96));
+
+        drop(window);
+        assert_eq!(load(&spec, &[&spec]).icon, Some(open));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn late_results_never_replace_a_newer_or_better_icon() {
         let result = |rank: Option<usize>, signature: &[&str], px| IconLoadResult {
             key: "app".to_owned(),
             signature: signature.iter().map(|spec| (*spec).to_owned()).collect(),
+            rep_hwnd: None,
             requested_px: px,
             icon: rank.map(|rank| (rank, art(8, [1, 2, 3]))),
         };

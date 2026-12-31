@@ -64,9 +64,9 @@ use windows_sys::Win32::System::LibraryLoader::{
     LoadLibraryExW, LoadResource, LockResource, SizeofResource,
 };
 use windows_sys::Win32::UI::Shell::{
-    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_USEFILEATTRIBUTES, SHGSI_ICON,
-    SHGSI_LARGEICON, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_RECYCLER,
-    SIID_RECYCLERFULL,
+    ExtractIconExW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_USEFILEATTRIBUTES,
+    SHGSI_ICON, SHGSI_LARGEICON, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO,
+    SIID_RECYCLER, SIID_RECYCLERFULL,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GCLP_HICON, GCLP_HICONSM, GET_CLASS_LONG_INDEX, GetIconInfo, HICON, ICON_BIG,
@@ -83,9 +83,9 @@ pub const ICON_PX: u32 = 64;
 /// surface by this value instead of [`ICON_PX`].
 pub const RECYCLE_BIN_ICON_PX: u32 = 256;
 
-// OTICON11: the header carries a checksum of the pixels. Entries written without
-// one cannot be told apart from damaged ones, so they are extracted again.
-const CACHE_MAGIC: &[u8; 8] = b"OTICON11";
+// OTICON12: the stock picture Windows shows for programs without an icon is no longer
+// stored. Older entries can hold it in place of the program's window icon.
+const CACHE_MAGIC: &[u8; 8] = b"OTICON12";
 const CACHE_HEADER_LEN: usize = 32;
 const MAX_DIM: u32 = 256;
 /// Pre-decode gates for [`decode_image_file`]: legitimately oversized pack
@@ -430,6 +430,9 @@ pub fn lookup_or_extract_sized(exe_path: &str, size: u32) -> Option<RawIcon> {
     }
     if let Some(cached) = lookup_memory_cached_raw(trimmed, size) {
         return Some(cached);
+    }
+    if program_lacks_icon(trimmed) {
+        return remembered_window_icon(trimmed, size).or_else(|| extract_best_sized(trimmed, size));
     }
     let icon = extract_best_sized(trimmed, size)?;
     insert_memory_cache(trimmed, size, &icon);
@@ -1102,24 +1105,66 @@ fn write_lock_for(dst: &Path) -> Arc<Mutex<()>> {
 /// Stores `icon` for the source state `fp`, which must have been read before the extraction:
 /// an app updated meanwhile then misses the entry instead of keeping its old icon for good.
 fn write_cached_sized(spec: &str, size: u32, fp: u64, icon: &RawIcon) {
+    write_cached_at(&cache_path_for_size(spec, size), fp, icon);
+}
+
+fn write_cached_at(dst: &Path, fp: u64, icon: &RawIcon) -> bool {
     let Some(out) = encode_cache_bytes(icon, fp) else {
-        return;
+        return false;
     };
     let dir = cache_dir();
     if fs::create_dir_all(&dir).is_err() {
-        return;
+        return false;
     }
-    let dst = cache_path_for_size(spec, size);
     let tmp = dst.with_extension("tmp");
-    let write_lock = write_lock_for(&dst);
-    let _guard = write_lock
+    let write_lock = write_lock_for(dst);
+    let guard = write_lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if fs::write(&tmp, &out).is_ok() {
-        let _ = fs::rename(&tmp, &dst);
-    }
-    drop(_guard);
+    let written = fs::write(&tmp, &out).is_ok() && fs::rename(&tmp, dst).is_ok();
+    drop(guard);
     maybe_prune_disk_cache();
+    written
+}
+
+/// Whether `spec` is a program without an icon of its own. Windows answers for it with a
+/// stock picture that says nothing about the app.
+fn program_lacks_icon(spec: &str) -> bool {
+    let (path, _) = split_icon_location(spec);
+    if !path.to_ascii_lowercase().ends_with(".exe") || !Path::new(path).is_file() {
+        return false;
+    }
+    let wide_path = wide(path);
+    // SAFETY: with index -1 and no output arrays the call only counts the icons of the
+    // NUL-terminated path.
+    unsafe {
+        ExtractIconExW(
+            wide_path.as_ptr(),
+            -1,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        ) == 0
+    }
+}
+
+fn window_icon_path(program: &str) -> PathBuf {
+    cache_dir().join(format!("{:016x}_window.oticon", hash_key(program)))
+}
+
+/// Keeps the icon a window of `program` shows as that program's artwork, also after it closes.
+/// Does nothing and returns `false` for a program with an icon of its own.
+pub fn remember_window_icon(program: &str, icon: &RawIcon) -> bool {
+    let program = program.trim();
+    program_lacks_icon(program)
+        && fingerprint(program)
+            .is_some_and(|fp| write_cached_at(&window_icon_path(program), fp, icon))
+}
+
+fn remembered_window_icon(program: &str, size: u32) -> Option<RawIcon> {
+    let bytes = fs::read(window_icon_path(program)).ok()?;
+    let icon = decode_cache_bytes(bytes, fingerprint(program)?, None)?;
+    normalize_to_square(icon, size)
 }
 
 /// One `.oticon` entry as seen by the pruner: path, byte size, mtime.
@@ -3446,17 +3491,37 @@ fn fetch_from_worker(
     None
 }
 
-fn resolve_single_with_worker(worker: &mut WorkerLease, spec: &str, size: u32) -> Option<RawIcon> {
+enum Artwork {
+    Own(RawIcon),
+    /// The picture Windows shows for any program without an icon.
+    Stock(RawIcon),
+}
+
+impl Artwork {
+    fn into_icon(self) -> RawIcon {
+        match self {
+            Self::Own(icon) | Self::Stock(icon) => icon,
+        }
+    }
+}
+
+fn resolve_single_with_worker(worker: &mut WorkerLease, spec: &str, size: u32) -> Option<Artwork> {
     let trimmed = spec.trim();
     if trimmed.is_empty() || size == 0 || size > MAX_DIM {
         return None;
     }
     if let Some(hit) = lookup_memory_cached_raw(trimmed, size) {
-        return Some(hit);
+        return Some(Artwork::Own(hit));
     }
     if let Some(cached) = read_cached_sized(trimmed, size) {
         insert_memory_cache(trimmed, size, &cached);
-        return Some(cached);
+        return Some(Artwork::Own(cached));
+    }
+    if program_lacks_icon(trimmed) {
+        // Left out of the caches: a window of the program can still supply its real icon.
+        return remembered_window_icon(trimmed, size)
+            .map(Artwork::Own)
+            .or_else(|| fetch_from_worker_sized(worker, trimmed, size).map(Artwork::Stock));
     }
     let source_state = fingerprint(trimmed);
     let extracted = fetch_from_worker_sized(worker, trimmed, size)?;
@@ -3464,7 +3529,7 @@ fn resolve_single_with_worker(worker: &mut WorkerLease, spec: &str, size: u32) -
         write_cached_sized(trimmed, size, fp, &extracted);
     }
     insert_memory_cache(trimmed, size, &extracted);
-    Some(extracted)
+    Some(Artwork::Own(extracted))
 }
 
 /// Resolves the first candidate spec that yields a valid visible icon at `size x size`.
@@ -3473,14 +3538,26 @@ pub fn resolve_first_valid(specs: &[String], size: u32) -> Option<RawIcon> {
 }
 
 /// Like [`resolve_first_valid`], together with the index of the candidate that answered.
+/// The stock picture of a program without an icon ranks after every candidate.
 pub fn resolve_ranked(specs: &[String], size: u32) -> Option<(usize, RawIcon)> {
     if specs.is_empty() || size == 0 || size > MAX_DIM {
         return None;
     }
     let mut worker = WorkerLease::new();
-    specs.iter().enumerate().find_map(|(rank, spec)| {
-        resolve_single_with_worker(&mut worker, spec, size).map(|icon| (rank, icon))
-    })
+    let mut stock = None;
+    for (rank, spec) in specs.iter().enumerate() {
+        // A shortcut without an icon of its own shows its program's, so it repeats the stock
+        // picture. One with an icon names it as an earlier candidate.
+        if stock.is_some() && spec.trim().to_ascii_lowercase().ends_with(".lnk") {
+            continue;
+        }
+        match resolve_single_with_worker(&mut worker, spec, size) {
+            Some(Artwork::Own(icon)) => return Some((rank, icon)),
+            Some(Artwork::Stock(icon)) => stock = stock.or(Some((specs.len(), icon))),
+            None => {}
+        }
+    }
+    stock
 }
 
 pub fn resolve_batch_raw(specs: &[String]) -> HashMap<String, Option<RawIcon>> {
@@ -3491,7 +3568,7 @@ pub fn resolve_batch_raw(specs: &[String]) -> HashMap<String, Option<RawIcon>> {
         if result.contains_key(spec) {
             continue;
         }
-        let raw = resolve_single_with_worker(&mut worker, spec, ICON_PX);
+        let raw = resolve_single_with_worker(&mut worker, spec, ICON_PX).map(Artwork::into_icon);
         result.insert(spec.clone(), raw);
     }
     result
@@ -3513,8 +3590,8 @@ pub fn resolve_batch_with_fallback(
         if result.contains_key(spec) {
             continue;
         }
-        if let Some(icon) = resolve_single_with_worker(&mut worker, spec, size) {
-            result.insert(spec.clone(), raw_to_tuple(icon));
+        if let Some(artwork) = resolve_single_with_worker(&mut worker, spec, size) {
+            result.insert(spec.clone(), raw_to_tuple(artwork.into_icon()));
             continue;
         }
         let trimmed = spec.trim();

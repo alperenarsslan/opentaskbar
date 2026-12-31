@@ -1397,6 +1397,8 @@ pub struct IconRetryState {
     pub(crate) attempts: u8,
     pub(crate) next_retry: Instant,
     pub(crate) signature: Vec<String>,
+    /// The window that was asked as well.
+    pub(crate) window: Option<isize>,
 }
 
 pub fn icon_retry_backoff(attempts: u8) -> Duration {
@@ -1429,6 +1431,11 @@ impl IconRetryState {
         state.attempts <= ICON_RETRY_MAX_ATTEMPTS && now >= state.next_retry
     }
 
+    /// Whether the app has opened a window since that could supply the icon.
+    pub(crate) fn misses_window(&self, window: Option<isize>) -> bool {
+        window.is_some() && window != self.window
+    }
+
     /// Whether an icon that ran out of retries and still shows nothing gets another try.
     pub(crate) fn blank_retry_due(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.next_retry) >= ICON_BLANK_RETRY_INTERVAL
@@ -1447,6 +1454,7 @@ impl IconRetryState {
             attempts,
             next_retry: now + icon_retry_backoff(attempts),
             signature,
+            window: None,
         }
     }
 }
@@ -1462,6 +1470,7 @@ pub struct IconLoadRequest {
 pub struct IconLoadResult {
     pub(crate) key: String,
     pub(crate) signature: Vec<String>,
+    pub(crate) rep_hwnd: Option<isize>,
     pub(crate) requested_px: u32,
     /// The icon and the rank of the candidate that supplied it.
     pub(crate) icon: Option<(usize, RawIcon)>,

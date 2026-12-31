@@ -611,12 +611,12 @@ fn cache_entries_without_a_checksum_or_visible_pixels_are_rejected() {
         ]),
     };
     let encoded = encode_cache_bytes(&valid, 42).expect("encode valid");
-    assert_eq!(&encoded[..8], b"OTICON11");
+    assert_eq!(&encoded[..8], b"OTICON12");
     let decoded = decode_cache_bytes(encoded.clone(), 42, Some(2)).expect("decode valid");
     assert_eq!((decoded.width, decoded.height), (2, 2));
 
     // Legacy entries lack the checksum, so their icons are extracted again.
-    for old_magic in [b"OTICON10", b"OTICON09", b"OTICON08"] {
+    for old_magic in [b"OTICON11", b"OTICON10", b"OTICON09"] {
         let mut legacy = encoded.clone();
         legacy[..8].copy_from_slice(old_magic);
         assert!(decode_cache_bytes(legacy, 42, Some(2)).is_none());
@@ -1652,5 +1652,50 @@ fn a_minute_of_icon_use_leaks_no_handles_or_memory() {
         )
     {
         assert!(grown <= *limit, "{what} grew by {grown}");
+    }
+}
+
+#[test]
+fn a_program_without_an_icon_keeps_the_one_of_its_window() {
+    let dir = std::env::temp_dir().join(format!("opentaskbar-iconless-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("fixture folder");
+    let program = dir.join("iconless.exe");
+    fs::write(&program, b"no resources").expect("fixture program");
+    let spec = program.to_string_lossy().into_owned();
+    let shown = RawIcon {
+        width: 32,
+        height: 32,
+        pixels: [40, 90, 200, 255].repeat(32 * 32).into(),
+    };
+
+    assert!(remember_window_icon(&spec, &shown));
+    for size in [64, 96] {
+        let (rank, icon) = resolve_ranked(std::slice::from_ref(&spec), size).expect("window icon");
+        assert_eq!((rank, icon.width, icon.height), (0, size, size));
+    }
+
+    // An updated program may bring its own icon, so the remembered one no longer counts.
+    fs::write(&program, b"another version").expect("updated program");
+    assert!(remembered_window_icon(&spec, 64).is_none());
+
+    let _ = fs::remove_file(window_icon_path(&spec));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn only_programs_can_take_their_icon_from_a_window() {
+    let icon = RawIcon {
+        width: 1,
+        height: 1,
+        pixels: Arc::from(vec![1, 2, 3, 255]),
+    };
+    let windows = std::env::var("WINDIR").expect("Windows folder");
+    for spec in [
+        format!(r"{windows}\regedit.exe"),
+        format!(r"{windows}\win.ini"),
+        format!(r"{windows}\missing-program.exe"),
+        r"shell:AppsFolder\Some.App_0000000000000!App".to_owned(),
+    ] {
+        assert!(!remember_window_icon(&spec, &icon), "{spec}");
     }
 }
