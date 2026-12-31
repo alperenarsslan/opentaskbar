@@ -211,7 +211,7 @@ struct ShortcutMeta {
     target_exe: Option<String>,
     aumid: Option<String>,
     icon_location: Option<String>,
-    has_arguments: bool,
+    arguments: String,
 }
 
 fn shortcut_target_from_buffer(buffer: &[u16]) -> Option<String> {
@@ -329,7 +329,7 @@ fn resolve_shortcut(lnk_path: &str) -> ShortcutMeta {
             target_exe,
             aumid,
             icon_location,
-            has_arguments: !arguments.trim().is_empty(),
+            arguments: arguments.trim().to_owned(),
         }
     }
 }
@@ -1595,7 +1595,7 @@ fn find_browser_shortcut(directory: &Path, exe: &str, id: &str, depth: usize) ->
             && let Some(path) = path.to_str()
         {
             let meta = resolve_shortcut(path);
-            if meta.has_arguments
+            if !meta.arguments.is_empty()
                 && meta
                     .aumid
                     .as_deref()

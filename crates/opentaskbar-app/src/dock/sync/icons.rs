@@ -221,7 +221,8 @@ fn resolve_icon(req: &IconLoadRequest) -> Option<(usize, RawIcon)> {
             return from_file;
         };
         // A program without an icon keeps the one of its window from now on.
-        exe.filter(|exe| icon_cache::remember_window_icon(exe, &icon))
+        exe.zip(req.rep_hwnd)
+            .filter(|&(exe, hwnd)| icon_cache::remember_window_icon(exe, hwnd, &icon))
             .and_then(|_| file_icon())
             .or(Some((req.candidates.len(), icon)))
     }

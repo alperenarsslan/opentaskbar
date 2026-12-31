@@ -93,7 +93,7 @@ pub fn is_shell_overlay_for_class(class: &str, start_host: bool) -> bool {
     is_shell_overlay_class(class) && (!class_is_core_window(class) || start_host)
 }
 
-fn window_class(hwnd: HWND) -> Option<String> {
+pub(crate) fn window_class(hwnd: HWND) -> Option<String> {
     let mut buffer = [0u16; 64];
     let units = window_class_utf16(hwnd, &mut buffer);
     (!units.is_empty()).then(|| String::from_utf16_lossy(units))

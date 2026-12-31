@@ -265,7 +265,7 @@ fn chrome_profile_shortcut_round_trips_identity_and_launch_arguments() {
         Some(path.as_str())
     );
     assert_eq!(resolve_app_target(path.clone(), None), path);
-    assert!(resolve_shortcut(&path).has_arguments);
+    assert!(resolve_shortcut(&path).arguments.starts_with("--profile"));
     assert!(find_browser_shortcut(&dir, exe, "Chrome.UserData.Profile8", 0).is_none());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -354,4 +354,47 @@ fn disk_cleanup_target_resolves_cleanmgr_or_falls_back_to_storage_sense() {
         resolve_disk_cleanup_target(Some(Path::new("System32")), Some("C"), |_| true),
         DiskCleanupTarget::StorageSenseFallback
     );
+}
+
+#[test]
+fn a_program_with_a_start_script_opens_through_the_shortcut_that_runs_it() {
+    let _com = crate::com::ComApartment::sta();
+    let dir = std::env::temp_dir().join(format!("opentaskbar-script-{}", std::process::id()));
+    let menu = dir.join("menu").join("Tools");
+    let unwrapped = dir.join("bin").join("unwrapped").join("win64.o");
+    fs::create_dir_all(&menu).expect("start menu");
+    fs::create_dir_all(&unwrapped).expect("program folder");
+    let exe = unwrapped.join("vivado.exe");
+    let starter = unwrapped.join("vvgl.exe");
+    let script = dir.join("bin").join("vivado.bat");
+    for file in [&exe, &starter, &script] {
+        fs::write(file, b"").expect("fixture file");
+    }
+    let menus = [dir.join("menu").to_string_lossy().into_owned()];
+    // The Vivado installer mixes both kinds of slashes.
+    let command = format!("{}/bin\\vivado.bat", dir.display());
+
+    write_shortcut(
+        &menu.join("Vivado Tcl Shell.lnk"),
+        &starter,
+        &format!("/k {command} -mode tcl"),
+    );
+    write_shortcut(
+        &menu.join("Vivado Batch.lnk"),
+        &starter,
+        &format!("{command} -mode batch"),
+    );
+    assert_eq!(start_script_shortcut(&exe, &menus), None);
+
+    let shortcut = menu.join("Vivado.lnk");
+    write_shortcut(&shortcut, &starter, &command);
+    assert_eq!(
+        start_script_shortcut(&exe, &menus).as_deref(),
+        shortcut.to_str()
+    );
+
+    // Without a script of the same name the program opens directly, as before.
+    fs::remove_file(&script).expect("remove script");
+    assert_eq!(start_script_shortcut(&exe, &menus), None);
+    let _ = fs::remove_dir_all(&dir);
 }

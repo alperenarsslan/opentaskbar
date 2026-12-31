@@ -611,12 +611,12 @@ fn cache_entries_without_a_checksum_or_visible_pixels_are_rejected() {
         ]),
     };
     let encoded = encode_cache_bytes(&valid, 42).expect("encode valid");
-    assert_eq!(&encoded[..8], b"OTICON12");
+    assert_eq!(&encoded[..8], b"OTICON13");
     let decoded = decode_cache_bytes(encoded.clone(), 42, Some(2)).expect("decode valid");
     assert_eq!((decoded.width, decoded.height), (2, 2));
 
     // Legacy entries lack the checksum, so their icons are extracted again.
-    for old_magic in [b"OTICON11", b"OTICON10", b"OTICON09"] {
+    for old_magic in [b"OTICON12", b"OTICON11", b"OTICON10"] {
         let mut legacy = encoded.clone();
         legacy[..8].copy_from_slice(old_magic);
         assert!(decode_cache_bytes(legacy, 42, Some(2)).is_none());
@@ -1668,7 +1668,7 @@ fn a_program_without_an_icon_keeps_the_one_of_its_window() {
         pixels: [40, 90, 200, 255].repeat(32 * 32).into(),
     };
 
-    assert!(remember_window_icon(&spec, &shown));
+    assert!(remember_window_icon(&spec, 0, &shown));
     for size in [64, 96] {
         let (rank, icon) = resolve_ranked(std::slice::from_ref(&spec), size).expect("window icon");
         assert_eq!((rank, icon.width, icon.height), (0, size, size));
@@ -1696,6 +1696,56 @@ fn only_programs_can_take_their_icon_from_a_window() {
         format!(r"{windows}\missing-program.exe"),
         r"shell:AppsFolder\Some.App_0000000000000!App".to_owned(),
     ] {
-        assert!(!remember_window_icon(&spec, &icon), "{spec}");
+        assert!(!remember_window_icon(&spec, 0, &icon), "{spec}");
     }
+}
+
+#[test]
+fn a_console_window_does_not_lend_its_icon_to_the_program() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, RegisterClassW,
+        UnregisterClassW, WNDCLASSW,
+    };
+    let program =
+        std::env::temp_dir().join(format!("opentaskbar-console-{}.exe", std::process::id()));
+    fs::write(&program, b"no resources").expect("fixture program");
+    let icon = RawIcon {
+        width: 1,
+        height: 1,
+        pixels: Arc::from(vec![1, 2, 3, 255]),
+    };
+    let class_name = windows_sys::w!("ConsoleWindowClass");
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(DefWindowProcW),
+        lpszClassName: class_name,
+        // SAFETY: WNDCLASSW is plain data; zero is valid for every other field.
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: the class name is 'static; the window is only queried, then destroyed.
+    unsafe {
+        assert_ne!(RegisterClassW(&raw const class), 0);
+        let hwnd = CreateWindowExW(
+            0,
+            class_name,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        assert!(!hwnd.is_null());
+        assert!(!remember_window_icon(
+            &program.to_string_lossy(),
+            hwnd as isize,
+            &icon
+        ));
+        assert_ne!(DestroyWindow(hwnd), 0);
+        assert_ne!(UnregisterClassW(class_name, std::ptr::null_mut()), 0);
+    }
+    let _ = fs::remove_file(program);
 }

@@ -6,6 +6,7 @@ use std::fs;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use crate::installed_apps::{programs_folders, visit_start_menu_files};
 use crate::win32_helpers::{ProcessElevation, process_elevation};
 use opentaskbar_core::log;
 use windows::Win32::Foundation::HWND;
@@ -43,8 +44,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    APPS_FOLDER_PREFIX, EXPLORER_AUMID, PKEY_APPUSERMODEL_ID, apps_folder_id, is_apps_folder_app,
-    is_packaged_aumid, read_prop_string, resolve_shortcut, resolve_windowsapps_aumid,
+    APPS_FOLDER_PREFIX, EXPLORER_AUMID, PKEY_APPUSERMODEL_ID, ShortcutMeta, apps_folder_id,
+    is_apps_folder_app, is_packaged_aumid, read_prop_string, resolve_shortcut,
+    resolve_windowsapps_aumid,
 };
 
 pub fn launch(target: String) {
@@ -202,7 +204,7 @@ fn resolve_app_target(source: String, window: Option<usize>) -> String {
         .and_then(|meta| {
             meta.aumid.as_deref().filter(|id| {
                 is_packaged_aumid(id)
-                    || (!meta.has_arguments && id.eq_ignore_ascii_case(EXPLORER_AUMID))
+                    || (meta.arguments.is_empty() && id.eq_ignore_ascii_case(EXPLORER_AUMID))
             })
         })
         .map(str::to_owned)
@@ -229,7 +231,10 @@ fn resolve_app_target(source: String, window: Option<usize>) -> String {
     // such as Discord pin `Update.exe --processStart Discord.exe`, and the bare
     // `Update.exe` exits without opening anything. The shell launches the `.lnk`
     // itself with its arguments and working directory (browser profiles included).
-    if shortcut.as_ref().is_some_and(|meta| meta.has_arguments) {
+    if shortcut
+        .as_ref()
+        .is_some_and(|meta| !meta.arguments.is_empty())
+    {
         return source;
     }
     if let Some(exe) = executable
@@ -251,7 +256,8 @@ fn resolve_app_target(source: String, window: Option<usize>) -> String {
     // shell, which can fail when the shortcut's target was moved or points at a
     // hosted/frame app.
     if let Some(exe) = executable.filter(|exe| !is_helper(Path::new(exe))) {
-        return exe.to_owned();
+        return start_script_shortcut(Path::new(exe), &programs_folders())
+            .unwrap_or_else(|| exe.to_owned());
     }
     source
 }
@@ -382,6 +388,53 @@ fn resolve_helper_target(exe: &Path) -> Option<PathBuf> {
     best.map(|(_, path)| path).or(launcher)
 }
 
+/// The Start-menu shortcut that starts `exe` through its start script. Vivado's
+/// `bin\vivado.bat` sets the DLL folders that `bin\unwrapped\win64.o\vivado.exe` needs,
+/// so the program on its own stops with a missing DLL.
+fn start_script_shortcut(exe: &Path, start_menus: &[String]) -> Option<String> {
+    let scripts: Vec<PathBuf> = exe
+        .ancestors()
+        .skip(1)
+        .take(6)
+        .take_while(|dir| dir.file_name().is_some())
+        .flat_map(|dir| {
+            ["bat", "cmd"]
+                .map(|ext| dir.join(exe.with_extension(ext).file_name().unwrap_or_default()))
+        })
+        .filter(|script| script.is_file())
+        .collect();
+    // Few programs have such a script, so the Start menu is rarely read.
+    if scripts.is_empty() {
+        return None;
+    }
+    let mut found = None;
+    for directory in start_menus {
+        visit_start_menu_files(Path::new(directory), "lnk", &mut |path| {
+            if found.is_none()
+                && let Some(shortcut) = path.to_str()
+                && runs_only(&resolve_shortcut(shortcut), &scripts)
+            {
+                found = Some(shortcut.to_owned());
+            }
+        });
+    }
+    found
+}
+
+/// Whether the shortcut runs one of `scripts` without options of its own, which would
+/// start something else, such as a command prompt.
+fn runs_only(shortcut: &ShortcutMeta, scripts: &[PathBuf]) -> bool {
+    let command = if shortcut.arguments.is_empty() {
+        shortcut.target_exe.as_deref().unwrap_or_default()
+    } else {
+        &shortcut.arguments
+    };
+    let command = command.trim_matches('"').replace('/', "\\");
+    scripts
+        .iter()
+        .any(|script| same_path(script, Path::new(&command)))
+}
+
 fn same_path(left: &Path, right: &Path) -> bool {
     left.to_str()
         .zip(right.to_str())
@@ -420,7 +473,8 @@ fn find_launcher_shortcut(
         let Some(target) = meta.target_exe.as_deref().map(Path::new) else {
             continue;
         };
-        let Some(rank) = shortcut_rank(target, ancestors, launcher, meta.has_arguments) else {
+        let has_arguments = !meta.arguments.is_empty();
+        let Some(rank) = shortcut_rank(target, ancestors, launcher, has_arguments) else {
             continue;
         };
         if best.as_ref().is_none_or(|(current, _)| rank < *current) {

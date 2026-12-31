@@ -457,7 +457,7 @@ fn fallback_programs_apps() -> Vec<InstalledApp> {
 }
 
 /// The per-user and common Start-menu program folders.
-fn programs_folders() -> Vec<String> {
+pub(crate) fn programs_folders() -> Vec<String> {
     [FOLDERID_Programs, FOLDERID_CommonPrograms]
         .iter()
         .filter_map(|folder| {
@@ -478,7 +478,11 @@ const MAX_START_MENU_DEPTH: usize = 5;
 
 /// Visits every file with `extension` below a Start-menu folder, with a depth
 /// bound (Start-menu trees are shallow).
-fn visit_start_menu_files(directory: &Path, extension: &str, visit: &mut impl FnMut(&Path)) {
+pub(crate) fn visit_start_menu_files(
+    directory: &Path,
+    extension: &str,
+    visit: &mut impl FnMut(&Path),
+) {
     fn walk(directory: &Path, extension: &str, visit: &mut impl FnMut(&Path), depth: usize) {
         if depth > MAX_START_MENU_DEPTH {
             return;

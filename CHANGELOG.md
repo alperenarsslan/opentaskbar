@@ -41,6 +41,7 @@ gated against it by `cargo xtask gate version`.
 ### Pinned app icons
 
 - Show a pinned program that has no icon of its own (such as Vivado) with the icon of its window instead of the stock Windows program icon, and keep it after the app closes.
+- Open a pinned program that needs its start script (such as Vivado, which stopped with a missing DLL) through the Start menu shortcut that runs the script.
 
 ### Fullscreen apps
 

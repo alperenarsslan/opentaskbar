@@ -39,6 +39,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::com::ComApartment;
 use super::icon_resample::resize_lanczos3;
 use super::pins::{apps_folder_id, package_install_roots, registered_package_entries};
+use super::win32_ex::window_class;
 use super::win32_helpers::{CREATE_NO_WINDOW, wide};
 
 use windows::Win32::Foundation::SIZE;
@@ -83,9 +84,9 @@ pub const ICON_PX: u32 = 64;
 /// surface by this value instead of [`ICON_PX`].
 pub const RECYCLE_BIN_ICON_PX: u32 = 256;
 
-// OTICON12: the stock picture Windows shows for programs without an icon is no longer
-// stored. Older entries can hold it in place of the program's window icon.
-const CACHE_MAGIC: &[u8; 8] = b"OTICON12";
+// OTICON13: neither the stock picture Windows shows for programs without an icon nor the
+// icon of their console window is stored. Older entries can hold one as the app's icon.
+const CACHE_MAGIC: &[u8; 8] = b"OTICON13";
 const CACHE_HEADER_LEN: usize = 32;
 const MAX_DIM: u32 = 256;
 /// Pre-decode gates for [`decode_image_file`]: legitimately oversized pack
@@ -1153,10 +1154,14 @@ fn window_icon_path(program: &str) -> PathBuf {
 }
 
 /// Keeps the icon a window of `program` shows as that program's artwork, also after it closes.
-/// Does nothing and returns `false` for a program with an icon of its own.
-pub fn remember_window_icon(program: &str, icon: &RawIcon) -> bool {
+/// Does nothing and returns `false` for a program with an icon of its own, and for a console
+/// window, whose icon is the one of the Windows console.
+pub fn remember_window_icon(program: &str, hwnd: isize, icon: &RawIcon) -> bool {
     let program = program.trim();
-    program_lacks_icon(program)
+    let is_console = window_class(hwnd as HWND)
+        .is_some_and(|class| class.eq_ignore_ascii_case("ConsoleWindowClass"));
+    !is_console
+        && program_lacks_icon(program)
         && fingerprint(program)
             .is_some_and(|fp| write_cached_at(&window_icon_path(program), fp, icon))
 }
